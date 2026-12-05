@@ -68,6 +68,16 @@ export const TOGGLEABLE_ADMIN_MENUS: AdminMenuOption[] = [
     description: 'Buat, sematkan, dan pantau pengumuman serta catatan piket bersama.',
   },
   {
+    id: 'student_admin',
+    label: 'Pengaturan Akun Siswa',
+    description: 'Pantau siswa online, ubah password siswa, dan atur kolom profil yang dapat diubah siswa.',
+  },
+  {
+    id: 'student_announcements',
+    label: 'Pengumuman Dashboard Siswa',
+    description: 'Atur pengumuman umum & nilai/pesan pribadi per siswa (termasuk import Excel).',
+  },
+  {
     id: 'database',
     label: 'Database & Upload Bersama',
     description: 'Akses upload bersama & cadangan Excel.',
@@ -92,6 +102,10 @@ export const SUPER_ADMIN_ONLY_MENUS = new Set<string>(['siswa', 'sync', 'akses']
 export function getUserAllowedMenus(user: User | null | undefined): Set<string> {
   if (!user) return new Set();
 
+  if (user.role === 'siswa') {
+    return new Set(['dashboard_siswa']);
+  }
+
   if (user.role === 'super_admin') {
     return new Set([
       ...TOGGLEABLE_ADMIN_MENUS.map((m) => m.id),
@@ -105,7 +119,7 @@ export function getUserAllowedMenus(user: User | null | undefined): Set<string> 
     user.role === 'walas' ? DEFAULT_WALAS_MENUS : DEFAULT_REGULAR_ADMIN_MENUS;
 
   const configured = Array.isArray(user.allowedMenus)
-    ? user.allowedMenus.filter((id) => !SUPER_ADMIN_ONLY_MENUS.has(id))
+    ? user.allowedMenus.filter((id) => !SUPER_ADMIN_ONLY_MENUS.has(id) && id !== 'dashboard_siswa')
     : defaultForRole;
 
   if (configured.length === 0) {

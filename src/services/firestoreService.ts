@@ -23,6 +23,9 @@ import {
   StudentOrganization,
   SharedAnnouncement,
   AdminPresenceAlert,
+  StudentAccountRecord,
+  StudentPortalConfig,
+  StudentPersonalAnnouncement,
 } from '../types';
 import {
   STUDENTS_XII_1,
@@ -43,6 +46,9 @@ const UPLOAD_DOC_PREFIX = 'upl-';
 const ORG_DOC_PREFIX = 'org-';
 const ANN_DOC_PREFIX = 'ann-';
 const ALERT_DOC_PREFIX = 'alt-';
+const STU_ACC_DOC_PREFIX = 'stuacc-';
+const STU_ANN_DOC_PREFIX = 'stuann-';
+const STU_PORTAL_CONFIG_DOC_ID = 'student_portal_config';
 
 function toUserDocId(userId: string): string {
   return userId.startsWith(USER_DOC_PREFIX) ? userId : `${USER_DOC_PREFIX}${userId}`;
@@ -62,6 +68,18 @@ function toAnnouncementDocId(annId: string): string {
 
 function toAlertDocId(alertId: string): string {
   return alertId.startsWith(ALERT_DOC_PREFIX) ? alertId : `${ALERT_DOC_PREFIX}${alertId}`;
+}
+
+function toStudentAccountDocId(studentId: string): string {
+  return studentId.startsWith(STU_ACC_DOC_PREFIX)
+    ? studentId
+    : `${STU_ACC_DOC_PREFIX}${studentId}`;
+}
+
+function toStudentAnnouncementDocId(studentId: string): string {
+  return studentId.startsWith(STU_ANN_DOC_PREFIX)
+    ? studentId
+    : `${STU_ANN_DOC_PREFIX}${studentId}`;
 }
 
 function stripUndefined<T>(obj: T): T {
@@ -371,11 +389,96 @@ export const FirestoreService = {
             orgs.push({
               ...orgObj,
               memberStudentIds: Array.isArray(orgObj.memberStudentIds) ? orgObj.memberStudentIds : [],
+              meetings: Array.isArray(orgObj.meetings) ? orgObj.meetings : [],
             });
           }
         });
         orgs.sort((a, b) => a.name.localeCompare(b.name));
         callback(orgs);
+      },
+      (error) => {
+        handleFirestoreError(error, OperationType.LIST, COLLECTIONS.SETTINGS);
+      }
+    );
+  },
+
+  /**
+   * Real-time listener for student portal accounts (settings/stuacc-*)
+   */
+  subscribeStudentAccounts(
+    callback: (accounts: Record<string, StudentAccountRecord>) => void
+  ): () => void {
+    const colRef = collection(db, COLLECTIONS.SETTINGS);
+    return onSnapshot(
+      colRef,
+      (snapshot) => {
+        const accounts: Record<string, StudentAccountRecord> = {};
+        snapshot.forEach((d) => {
+          if (d.id.startsWith(STU_ACC_DOC_PREFIX)) {
+            const raw = d.data() as StudentAccountRecord & { _kind?: string };
+            const { _kind, ...accObj } = raw;
+            void _kind;
+            const key = accObj.studentId || d.id.slice(STU_ACC_DOC_PREFIX.length);
+            accounts[key] = { ...accObj, id: key, studentId: key };
+          }
+        });
+        callback(accounts);
+      },
+      (error) => {
+        handleFirestoreError(error, OperationType.LIST, COLLECTIONS.SETTINGS);
+      }
+    );
+  },
+
+  /**
+   * Real-time listener for student portal config (settings/student_portal_config)
+   */
+  subscribeStudentPortalConfig(callback: (config: StudentPortalConfig) => void): () => void {
+    const docRef = doc(db, COLLECTIONS.SETTINGS, STU_PORTAL_CONFIG_DOC_ID);
+    return onSnapshot(
+      docRef,
+      (snapshot) => {
+        if (snapshot.exists()) {
+          const data = snapshot.data() as StudentPortalConfig;
+          callback({
+            ...data,
+            editableFields: Array.isArray(data.editableFields) ? data.editableFields : [],
+          });
+        } else {
+          callback({ editableFields: [] });
+        }
+      },
+      (error) => {
+        handleFirestoreError(
+          error,
+          OperationType.GET,
+          `${COLLECTIONS.SETTINGS}/${STU_PORTAL_CONFIG_DOC_ID}`
+        );
+      }
+    );
+  },
+
+  /**
+   * Real-time listener for individual student announcements (settings/stuann-*)
+   */
+  subscribeStudentPersonalAnnouncements(
+    callback: (items: Record<string, StudentPersonalAnnouncement>) => void
+  ): () => void {
+    const colRef = collection(db, COLLECTIONS.SETTINGS);
+    return onSnapshot(
+      colRef,
+      (snapshot) => {
+        const map: Record<string, StudentPersonalAnnouncement> = {};
+        snapshot.forEach((d) => {
+          if (d.id.startsWith(STU_ANN_DOC_PREFIX)) {
+            const raw = d.data() as StudentPersonalAnnouncement & { _kind?: string };
+            const { _kind, ...annObj } = raw;
+            void _kind;
+            const key = annObj.studentId || d.id.slice(STU_ANN_DOC_PREFIX.length);
+            map[key] = { ...annObj, id: key, studentId: key };
+          }
+        });
+        callback(map);
       },
       (error) => {
         handleFirestoreError(error, OperationType.LIST, COLLECTIONS.SETTINGS);
@@ -902,6 +1005,165 @@ export const FirestoreService = {
    */
   async deleteAnnouncement(annId: string): Promise<void> {
     const docId = toAnnouncementDocId(annId);
+    try {
+      await deleteDoc(doc(db, COLLECTIONS.SETTINGS, docId));
+    } catch (error) {
+      handleFirestoreError(error, OperationType.DELETE, `${COLLECTIONS.SETTINGS}/${docId}`);
+    }
+  },
+
+  /**
+   * Save or update student account (passwordHash, etc.)
+   */
+  async saveStudentAccount(account: StudentAccountRecord): Promise<void> {
+    const docId = toStudentAccountDocId(account.studentId);
+    try {
+      await setDoc(
+        doc(db, COLLECTIONS.SETTINGS, docId),
+        stripUndefined({ ...account, _kind: 'student_account' }),
+        { merge: true }
+      );
+    } catch (error) {
+      handleFirestoreError(error, OperationType.WRITE, `${COLLECTIONS.SETTINGS}/${docId}`);
+    }
+  },
+
+  /**
+   * Update student online presence atomically
+   */
+  async updateStudentAccountPresence(
+    studentId: string,
+    presence: {
+      isOnline: boolean;
+      lastSeenAt: string;
+      lastLoginAt?: string;
+      activeSessionId?: string;
+      activeSessions?: Record<string, UserSessionInfo>;
+    }
+  ): Promise<void> {
+    const docId = toStudentAccountDocId(studentId);
+    try {
+      await setDoc(
+        doc(db, COLLECTIONS.SETTINGS, docId),
+        stripUndefined({
+          id: studentId,
+          studentId,
+          ...presence,
+          _kind: 'student_account',
+        }),
+        { merge: true }
+      );
+    } catch (error) {
+      handleFirestoreError(error, OperationType.WRITE, `${COLLECTIONS.SETTINGS}/${docId}`);
+    }
+  },
+
+  /**
+   * Keepalive REST update for student presence on tab close / hide
+   */
+  updateStudentAccountPresenceKeepalive(
+    studentId: string,
+    presence: {
+      isOnline: boolean;
+      lastSeenAt: string;
+      activeSessionId?: string;
+      sessionId?: string;
+      sessionInfo?: UserSessionInfo;
+    }
+  ): void {
+    if (typeof fetch === 'undefined') return;
+    const docId = toStudentAccountDocId(studentId);
+    const payload: Record<string, unknown> = {
+      id: studentId,
+      studentId,
+      isOnline: presence.isOnline,
+      lastSeenAt: presence.lastSeenAt,
+      _kind: 'student_account',
+    };
+    const masks = ['id', 'studentId', 'isOnline', 'lastSeenAt', '_kind'];
+
+    if (presence.activeSessionId) {
+      payload.activeSessionId = presence.activeSessionId;
+      masks.push('activeSessionId');
+    }
+    if (presence.sessionId && presence.sessionInfo) {
+      payload.activeSessions = {
+        [presence.sessionId]: presence.sessionInfo,
+      };
+      const safeSegment = /^[A-Za-z_][A-Za-z0-9_]*$/.test(presence.sessionId)
+        ? presence.sessionId
+        : `\`${presence.sessionId}\``;
+      masks.push(`activeSessions.${safeSegment}`);
+    }
+
+    try {
+      fetch(buildSettingsRestUrl(docId, masks), {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ fields: toFirestoreFields(stripUndefined(payload)) }),
+        keepalive: true,
+      }).catch(() => {});
+    } catch {
+      // Best-effort keepalive
+    }
+  },
+
+  /**
+   * Save student portal config (editable profile fields + global student announcement)
+   */
+  async saveStudentPortalConfig(config: StudentPortalConfig): Promise<void> {
+    try {
+      await setDoc(
+        doc(db, COLLECTIONS.SETTINGS, STU_PORTAL_CONFIG_DOC_ID),
+        stripUndefined({ ...config, _kind: 'student_portal_config' })
+      );
+    } catch (error) {
+      handleFirestoreError(
+        error,
+        OperationType.WRITE,
+        `${COLLECTIONS.SETTINGS}/${STU_PORTAL_CONFIG_DOC_ID}`
+      );
+    }
+  },
+
+  /**
+   * Save or update a personal announcement for one student
+   */
+  async saveStudentPersonalAnnouncement(item: StudentPersonalAnnouncement): Promise<void> {
+    const docId = toStudentAnnouncementDocId(item.studentId);
+    try {
+      await setDoc(
+        doc(db, COLLECTIONS.SETTINGS, docId),
+        stripUndefined({ ...item, _kind: 'student_announcement' })
+      );
+    } catch (error) {
+      handleFirestoreError(error, OperationType.WRITE, `${COLLECTIONS.SETTINGS}/${docId}`);
+    }
+  },
+
+  /**
+   * Batch save personal announcements for imported Excel rows
+   */
+  async batchSaveStudentPersonalAnnouncements(items: StudentPersonalAnnouncement[]): Promise<void> {
+    try {
+      if (items.length === 0) return;
+      await commitBatchedWrites(
+        items.map((item) => ({
+          type: 'set',
+          ref: doc(db, COLLECTIONS.SETTINGS, toStudentAnnouncementDocId(item.studentId)),
+          data: { ...item, _kind: 'student_announcement' },
+        }))
+      );
+    } catch (error) {
+      handleFirestoreError(error, OperationType.WRITE, COLLECTIONS.SETTINGS);
+    }
+  },
+
+  /**
+   * Delete a student's personal announcement
+   */
+  async deleteStudentPersonalAnnouncement(studentId: string): Promise<void> {
+    const docId = toStudentAnnouncementDocId(studentId);
     try {
       await deleteDoc(doc(db, COLLECTIONS.SETTINGS, docId));
     } catch (error) {

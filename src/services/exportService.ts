@@ -2,7 +2,256 @@ import * as XLSX from 'xlsx';
 import jsPDF from 'jspdf';
 import autoTable from 'jspdf-autotable';
 import QRCode from 'qrcode';
-import { AttendanceRecord, Student, LetterheadConfig, ExportCustomOptions } from '../types';
+import {
+  AttendanceRecord,
+  AttendanceStatus,
+  Student,
+  LetterheadConfig,
+  ExportCustomOptions,
+  StudentPersonalAnnouncement,
+} from '../types';
+
+export const MONTH_NAMES_ID = [
+  'Januari',
+  'Februari',
+  'Maret',
+  'April',
+  'Mei',
+  'Juni',
+  'Juli',
+  'Agustus',
+  'September',
+  'Oktober',
+  'November',
+  'Desember',
+];
+
+export function parseYmd(dateStr: string): { year: number; month: number; day: number } | null {
+  if (!dateStr || typeof dateStr !== 'string') return null;
+  const parts = dateStr.trim().split('-');
+  if (parts.length !== 3) return null;
+  const year = Number(parts[0]);
+  const month = Number(parts[1]);
+  const day = Number(parts[2]);
+  if (!year || !month || !day) return null;
+  return { year, month, day };
+}
+
+export function statusToShortCode(status?: AttendanceStatus | string): string {
+  switch (status) {
+    case 'hadir':
+      return 'H';
+    case 'terlambat':
+      return 'T';
+    case 'izin':
+      return 'I';
+    case 'sakit':
+      return 'S';
+    case 'alpa':
+      return 'A';
+    default:
+      return '';
+  }
+}
+
+export interface StudentMonthComputation {
+  student: Student;
+  dayMap: Record<number, { status: string; code: string; notes?: string }>;
+  hadir: number;
+  terlambat: number;
+  izin: number;
+  sakit: number;
+  alpa: number;
+  totalRecorded: number;
+  effectivePresent: number;
+  percent: number;
+}
+
+export function computeStudentMonthMatrix(
+  students: Student[],
+  records: AttendanceRecord[],
+  year: number,
+  month: number,
+  categoryId: string = 'all'
+): StudentMonthComputation[] {
+  const daysInMonth = new Date(year, month, 0).getDate();
+
+  return students.map((student) => {
+    const studentMonthRecords = records.filter((r) => {
+      if (r.studentId !== student.id) return false;
+      if (categoryId && categoryId !== 'all' && r.categoryId !== categoryId) return false;
+      const ymd = parseYmd(r.date);
+      if (!ymd) return false;
+      return ymd.year === year && ymd.month === month;
+    });
+
+    const dayMap: Record<number, { status: string; code: string; notes?: string }> = {};
+    for (let day = 1; day <= 31; day++) {
+      if (day > daysInMonth) {
+        dayMap[day] = { status: 'none', code: '' };
+        continue;
+      }
+      const dayStr = `${year}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+      const dayRec = studentMonthRecords.find((r) => r.date === dayStr);
+      if (dayRec) {
+        dayMap[day] = {
+          status: dayRec.status,
+          code: statusToShortCode(dayRec.status),
+          notes: dayRec.notes,
+        };
+      } else {
+        dayMap[day] = { status: 'none', code: '' };
+      }
+    }
+
+    const hadir = studentMonthRecords.filter((r) => r.status === 'hadir').length;
+    const terlambat = studentMonthRecords.filter((r) => r.status === 'terlambat').length;
+    const izin = studentMonthRecords.filter((r) => r.status === 'izin').length;
+    const sakit = studentMonthRecords.filter((r) => r.status === 'sakit').length;
+    const alpa = studentMonthRecords.filter((r) => r.status === 'alpa').length;
+
+    const totalRecorded = hadir + terlambat + izin + sakit + alpa;
+    const effectivePresent = hadir + terlambat;
+    const percent = totalRecorded > 0 ? Math.round((effectivePresent / totalRecorded) * 100) : 0;
+
+    return {
+      student,
+      dayMap,
+      hadir,
+      terlambat,
+      izin,
+      sakit,
+      alpa,
+      totalRecorded,
+      effectivePresent,
+      percent,
+    };
+  });
+}
+
+function resolveStudentsForExport(
+  students: Student[],
+  className?: string,
+  selectedStudentIds?: string[]
+): Student[] {
+  let list = students;
+  if (className && className !== 'all' && className !== 'Semua Kelas') {
+    list = list.filter((s) => s.classId === className);
+  }
+  if (selectedStudentIds && selectedStudentIds.length > 0) {
+    const idSet = new Set(selectedStudentIds);
+    list = list.filter((s) => idSet.has(s.id));
+  }
+  return list;
+}
+
+function drawLandscapeKop(
+  doc: jsPDF,
+  title: string,
+  subtitle: string,
+  letterhead?: LetterheadConfig
+) {
+  const yayasan = letterhead?.yayasanName || 'YAYASAN KESATUAN PENDIDIKAN ISLAM AL ITTIHAD';
+  const school = letterhead?.schoolName || 'SMA IT AL ITTIHAD';
+  const motto = letterhead?.motto || 'Alquran Akhlak Prestasi';
+  const npsn = letterhead?.npsn || '10404435';
+  const nss = letterhead?.nss || '304096008035';
+  const accreditation = letterhead?.accreditation || 'A (Unggul)';
+  const address =
+    letterhead?.address ||
+    'Kompleks Chevron Rumbai, Lembah Damai, Rumbai Pesisir, Pekanbaru, Riau 28265';
+  const phone = letterhead?.phone || '(0761) 51522';
+  const email = letterhead?.email || 'info@alittihad.sch.id';
+  const website = letterhead?.website || 'www.smaitalittihad.sch.id';
+
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(12);
+  doc.setTextColor(6, 95, 70);
+  doc.text(yayasan.toUpperCase(), 148.5, 11, { align: 'center' });
+
+  doc.setFontSize(15);
+  doc.setTextColor(4, 120, 87);
+  doc.text(school.toUpperCase(), 148.5, 17, { align: 'center' });
+
+  doc.setFont('helvetica', 'italic');
+  doc.setFontSize(8.5);
+  doc.setTextColor(180, 83, 9);
+  doc.text(`Motto: "${motto}"`, 148.5, 21.5, { align: 'center' });
+
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(7.5);
+  doc.setTextColor(71, 85, 105);
+  doc.text(`Akreditasi: "${accreditation}" | NSS: ${nss} | NPSN: ${npsn}`, 148.5, 25.5, {
+    align: 'center',
+  });
+  doc.text(address, 148.5, 29, { align: 'center' });
+  doc.text(`Website: ${website} | Email: ${email} | Telp: ${phone}`, 148.5, 32.5, {
+    align: 'center',
+  });
+
+  doc.setDrawColor(4, 120, 87);
+  doc.setLineWidth(1.1);
+  doc.line(10, 35, 287, 35);
+  doc.setDrawColor(217, 119, 6);
+  doc.setLineWidth(0.4);
+  doc.line(10, 36.4, 287, 36.4);
+
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(10.5);
+  doc.setTextColor(30, 41, 59);
+  doc.text(title, 148.5, 42, { align: 'center' });
+
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(8);
+  doc.setTextColor(51, 65, 85);
+  doc.text(subtitle, 148.5, 46.5, { align: 'center' });
+}
+
+function drawLandscapeSignatures(doc: jsPDF, letterhead?: LetterheadConfig) {
+  const school = letterhead?.schoolName || 'SMA IT AL ITTIHAD';
+  const lastY =
+    (doc as unknown as { lastAutoTable?: { finalY: number } }).lastAutoTable?.finalY ?? 60;
+  const sigStart = lastY + 8;
+  if (sigStart + 32 > 198) {
+    doc.addPage();
+  }
+  const sigY = sigStart + 32 > 198 ? 18 : sigStart;
+  const todayFormatted = new Date().toLocaleDateString('id-ID', {
+    day: 'numeric',
+    month: 'long',
+    year: 'numeric',
+  });
+
+  doc.setFontSize(8.5);
+  doc.setTextColor(30, 41, 59);
+  doc.setFont('helvetica', 'normal');
+  doc.text('Mengetahui,', 36, sigY);
+  doc.text('Koordinator Kesiswaan & Ibadah', 36, sigY + 4.5);
+  doc.text(school, 36, sigY + 9);
+  doc.setFont('helvetica', 'bold');
+  doc.text(letterhead?.counselorName || 'Ustadz Ahmad Fauzi, Lc.', 36, sigY + 26);
+  doc.setFont('helvetica', 'normal');
+  doc.text(letterhead?.counselorNiy || 'NIY. 201208 1 042', 36, sigY + 30);
+
+  doc.text(`Pekanbaru, ${todayFormatted}`, 215, sigY);
+  doc.text('Kepala Sekolah', 215, sigY + 4.5);
+  doc.text(school, 215, sigY + 9);
+  doc.setFont('helvetica', 'bold');
+  doc.text(letterhead?.headmasterName || 'Alkis Saputra, S.Pd., M.Kom.', 215, sigY + 26);
+  doc.setFont('helvetica', 'normal');
+  doc.text(letterhead?.headmasterNip || 'NIP. 19880530 201101 1 008', 215, sigY + 30);
+}
+
+function triggerBlobDownload(blob: Blob, fileName: string) {
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = fileName;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  URL.revokeObjectURL(url);
+}
 
 export const ExportService = {
   /**
@@ -26,7 +275,7 @@ export const ExportService = {
       row['Kategori Sesi'] = r.categoryName;
       row['Status'] = r.status.toUpperCase();
       row['Metode Absensi'] = r.method === 'qr_scan' ? 'Scan QR Code' : 'Input Manual';
-      if (options?.includeNotes !== false) row['Keterangan'] = r.notes || '-';
+      if (options?.includeNotes !== false) row['Keterangan'] = r.notes || '';
       row['Petugas'] = r.verifiedBy;
 
       return row;
@@ -41,6 +290,7 @@ export const ExportService = {
 
   /**
    * Generate Monthly Attendance Matrix (Dates 1-31 x Students) Excel Blob
+   * Empty dates are strictly blank (''), matching filtered category & selected students.
    */
   createMonthlyMatrixExcelBlob(
     students: Student[],
@@ -49,91 +299,54 @@ export const ExportService = {
     month: number,
     className?: string,
     _categoryName?: string,
-    letterhead?: LetterheadConfig
+    letterhead?: LetterheadConfig,
+    categoryId: string = 'all',
+    selectedStudentIds?: string[],
+    customLabel?: string
   ): { blob: Blob; fileName: string } {
-    const daysInMonth = new Date(year, month, 0).getDate();
-    const monthNames = [
-      'Januari', 'Februari', 'Maret', 'April', 'Mei', 'Juni',
-      'Juli', 'Agustus', 'September', 'Oktober', 'November', 'Desember'
-    ];
+    const targetStudents = resolveStudentsForExport(students, className, selectedStudentIds);
+    const computed = computeStudentMonthMatrix(targetStudents, records, year, month, categoryId);
 
-    const filteredStudents = className && className !== 'all' && className !== 'Semua Kelas'
-      ? students.filter(s => s.classId === className)
-      : students;
-
-    const rows: Record<string, string | number>[] = [];
-
-    filteredStudents.forEach((student, index) => {
-      const studentRecords = records.filter(
-        r => r.studentId === student.id &&
-             new Date(r.date).getFullYear() === year &&
-             new Date(r.date).getMonth() + 1 === month
-      );
-
-      let hadirCount = 0;
-      let terlambatCount = 0;
-      let izinCount = 0;
-      let sakitCount = 0;
-      let alpaCount = 0;
-
+    const rows: Record<string, string | number>[] = computed.map((item, index) => {
       const rowObj: Record<string, string | number> = {
         No: index + 1,
-        NIS: student.nis,
-        'Nama Siswa': student.name,
-        Kelas: student.classId,
+        NIS: item.student.nis,
+        'Nama Siswa': item.student.name,
+        Kelas: item.student.classId,
       };
 
-      for (let day = 1; day <= daysInMonth; day++) {
-        const dayStr = `${year}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
-        const dayRecord = studentRecords.find(r => r.date === dayStr);
-
-        let code = '-';
-        if (dayRecord) {
-          switch (dayRecord.status) {
-            case 'hadir':
-              code = 'H';
-              hadirCount++;
-              break;
-            case 'terlambat':
-              code = 'T';
-              terlambatCount++;
-              break;
-            case 'izin':
-              code = 'I';
-              izinCount++;
-              break;
-            case 'sakit':
-              code = 'S';
-              sakitCount++;
-              break;
-            case 'alpa':
-              code = 'A';
-              alpaCount++;
-              break;
-          }
-        }
-        rowObj[`Tgl ${day}`] = code;
+      for (let day = 1; day <= 31; day++) {
+        rowObj[`Tgl ${day}`] = item.dayMap[day]?.code || '';
       }
 
-      const totalRecorded = hadirCount + terlambatCount + izinCount + sakitCount + alpaCount;
-      const effectivePresent = hadirCount + terlambatCount;
-      const percentage = totalRecorded > 0 ? Math.round((effectivePresent / totalRecorded) * 100) : 0;
+      rowObj['Hadir (H)'] = item.hadir;
+      rowObj['Terlambat (T)'] = item.terlambat;
+      rowObj['Izin (I)'] = item.izin;
+      rowObj['Sakit (S)'] = item.sakit;
+      rowObj['Alpa (A)'] = item.alpa;
+      rowObj['Total Hadir'] = item.effectivePresent;
+      rowObj['% Kehadiran'] = item.totalRecorded > 0 ? `${item.percent}%` : '0%';
 
-      rowObj['Hadir (H)'] = hadirCount;
-      rowObj['Terlambat (T)'] = terlambatCount;
-      rowObj['Izin (I)'] = izinCount;
-      rowObj['Sakit (S)'] = sakitCount;
-      rowObj['Alpa (A)'] = alpaCount;
-      rowObj['% Kehadiran'] = `${percentage}%`;
-
-      rows.push(rowObj);
+      return rowObj;
     });
 
     const worksheet = XLSX.utils.json_to_sheet(rows);
     const workbook = XLSX.utils.book_new();
-    XLSX.utils.book_append_sheet(workbook, worksheet, `Rekap ${monthNames[month - 1]}`);
+    XLSX.utils.book_append_sheet(workbook, worksheet, `Rekap ${MONTH_NAMES_ID[month - 1]}`);
 
-    const fileName = `Rekap_${(letterhead?.schoolName || 'SMAIT').replace(/\s+/g, '_')}_${monthNames[month - 1]}_${year}_${className || 'Semua'}.xlsx`;
+    const scopeSuffix =
+      customLabel ||
+      (selectedStudentIds && selectedStudentIds.length === 1 && targetStudents[0]
+        ? targetStudents[0].name.replace(/\s+/g, '_')
+        : selectedStudentIds && selectedStudentIds.length > 0
+        ? `${selectedStudentIds.length}_Siswa_Terpilih`
+        : className && className !== 'all'
+        ? className.replace(/\s+/g, '_')
+        : 'Semua_Kelas');
+
+    const fileName = `Rekap_${(letterhead?.schoolName || 'SMAIT').replace(/\s+/g, '_')}_${
+      MONTH_NAMES_ID[month - 1]
+    }_${year}_${scopeSuffix}.xlsx`;
     const arrayBuffer = XLSX.write(workbook, { bookType: 'xlsx', type: 'array' });
     const blob = new Blob([arrayBuffer], {
       type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
@@ -152,7 +365,10 @@ export const ExportService = {
     month: number,
     className?: string,
     categoryName?: string,
-    letterhead?: LetterheadConfig
+    letterhead?: LetterheadConfig,
+    categoryId: string = 'all',
+    selectedStudentIds?: string[],
+    customLabel?: string
   ) {
     const { blob, fileName } = this.createMonthlyMatrixExcelBlob(
       students,
@@ -161,16 +377,634 @@ export const ExportService = {
       month,
       className,
       categoryName,
+      letterhead,
+      categoryId,
+      selectedStudentIds,
+      customLabel
+    );
+    triggerBlobDownload(blob, fileName);
+  },
+
+  /**
+   * Generate Official PDF Attendance Recap Blob with dates 1-31 + totals (blank '' when empty)
+   */
+  createMonthlyRecapPdfBlob(
+    students: Student[],
+    records: AttendanceRecord[],
+    year: number,
+    month: number,
+    className: string = 'Semua Kelas',
+    categoryName: string = 'Semua Sesi',
+    letterhead?: LetterheadConfig,
+    options?: Partial<ExportCustomOptions>,
+    categoryId: string = 'all',
+    selectedStudentIds?: string[],
+    customLabel?: string
+  ): { blob: Blob; fileName: string } {
+    const doc = new jsPDF({
+      orientation: 'landscape',
+      unit: 'mm',
+      format: 'a4',
+    });
+
+    const monthLabel = MONTH_NAMES_ID[month - 1];
+    const school = letterhead?.schoolName || 'SMA IT AL ITTIHAD';
+    const targetStudents = resolveStudentsForExport(students, className, selectedStudentIds);
+    const computed = computeStudentMonthMatrix(targetStudents, records, year, month, categoryId);
+
+    const scopeLabel =
+      customLabel ||
+      (selectedStudentIds && selectedStudentIds.length === 1 && targetStudents[0]
+        ? `${targetStudents[0].name} (${targetStudents[0].classId})`
+        : selectedStudentIds && selectedStudentIds.length > 0
+        ? `${selectedStudentIds.length} Siswa Terpilih`
+        : className);
+
+    drawLandscapeKop(
+      doc,
+      options?.reportTitle || 'LAPORAN REKAPITULASI KEHADIRAN SISWA BULANAN (TGL 1–31)',
+      `Periode: ${monthLabel} ${year}   |   Cakupan: ${scopeLabel}   |   Sesi: ${categoryName}`,
       letterhead
     );
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = fileName;
-    document.body.appendChild(a);
-    a.click();
-    a.remove();
-    URL.revokeObjectURL(url);
+
+    const tableColumns: { header: string; dataKey: string }[] = [
+      { header: 'No', dataKey: 'no' },
+      { header: 'Nama Siswa', dataKey: 'name' },
+    ];
+    if (options?.includeClass !== false) {
+      tableColumns.push({ header: 'Kls', dataKey: 'kelas' });
+    }
+    for (let d = 1; d <= 31; d++) {
+      tableColumns.push({ header: String(d), dataKey: `d${d}` });
+    }
+    if (options?.includeHadir !== false) tableColumns.push({ header: 'H', dataKey: 'hadir' });
+    if (options?.includeTerlambat !== false) tableColumns.push({ header: 'T', dataKey: 'terlambat' });
+    if (options?.includeIzin !== false) tableColumns.push({ header: 'I', dataKey: 'izin' });
+    if (options?.includeSakit !== false) tableColumns.push({ header: 'S', dataKey: 'sakit' });
+    if (options?.includeAlpa !== false) tableColumns.push({ header: 'A', dataKey: 'alpa' });
+    if (options?.includePercentage !== false) tableColumns.push({ header: '%', dataKey: 'persen' });
+
+    const tableRows = computed.map((item, idx) => {
+      const row: Record<string, string | number> = {
+        no: idx + 1,
+        name: `${item.student.name}\n${item.student.nis}`,
+        kelas: item.student.classId,
+      };
+      for (let d = 1; d <= 31; d++) {
+        row[`d${d}`] = item.dayMap[d]?.code || '';
+      }
+      row.hadir = item.hadir;
+      row.terlambat = item.terlambat;
+      row.izin = item.izin;
+      row.sakit = item.sakit;
+      row.alpa = item.alpa;
+      row.persen = `${item.percent}%`;
+      return row;
+    });
+
+    const columnStyles: Record<string, { cellWidth?: number; halign?: 'left' | 'center' | 'right'; fontStyle?: 'normal' | 'bold' }> = {
+      no: { cellWidth: 6.5, halign: 'center' },
+      name: { cellWidth: 31, halign: 'left' },
+      kelas: { cellWidth: 9.5, halign: 'center' },
+      hadir: { cellWidth: 5.8, halign: 'center', fontStyle: 'bold' },
+      terlambat: { cellWidth: 5.8, halign: 'center', fontStyle: 'bold' },
+      izin: { cellWidth: 5.8, halign: 'center', fontStyle: 'bold' },
+      sakit: { cellWidth: 5.8, halign: 'center', fontStyle: 'bold' },
+      alpa: { cellWidth: 5.8, halign: 'center', fontStyle: 'bold' },
+      persen: { cellWidth: 9, halign: 'center', fontStyle: 'bold' },
+    };
+    for (let d = 1; d <= 31; d++) {
+      columnStyles[`d${d}`] = { cellWidth: 5.0, halign: 'center' };
+    }
+
+    autoTable(doc, {
+      startY: 50,
+      columns: tableColumns,
+      body: tableRows,
+      theme: 'grid',
+      styles: {
+        fontSize: 6,
+        cellPadding: 0.7,
+        textColor: [30, 41, 59],
+        valign: 'middle',
+      },
+      headStyles: {
+        fillColor: [6, 95, 70],
+        textColor: [255, 255, 255],
+        fontStyle: 'bold',
+        halign: 'center',
+        fontSize: 6,
+      },
+      columnStyles,
+      alternateRowStyles: {
+        fillColor: [248, 250, 252],
+      },
+      margin: { left: 8, right: 8 },
+    });
+
+    drawLandscapeSignatures(doc, letterhead);
+
+    const fileSuffix =
+      customLabel ||
+      (selectedStudentIds && selectedStudentIds.length === 1 && targetStudents[0]
+        ? targetStudents[0].name.replace(/\s+/g, '_')
+        : selectedStudentIds && selectedStudentIds.length > 0
+        ? `${selectedStudentIds.length}_Siswa_Terpilih`
+        : className.replace(/\s+/g, '_'));
+    const fileName = `Laporan_Presensi_${school.replace(/\s+/g, '_')}_${monthLabel}_${year}_${fileSuffix}.pdf`;
+    const blob = doc.output('blob');
+    return { blob, fileName };
+  },
+
+  /**
+   * Export Official PDF Attendance Recap with 1-31 columns & totals
+   */
+  exportMonthlyRecapPdf(
+    students: Student[],
+    records: AttendanceRecord[],
+    year: number,
+    month: number,
+    className: string = 'Semua Kelas',
+    categoryName: string = 'Semua Sesi',
+    letterhead?: LetterheadConfig,
+    options?: Partial<ExportCustomOptions>,
+    categoryId: string = 'all',
+    selectedStudentIds?: string[],
+    customLabel?: string
+  ) {
+    const { blob, fileName } = this.createMonthlyRecapPdfBlob(
+      students,
+      records,
+      year,
+      month,
+      className,
+      categoryName,
+      letterhead,
+      options,
+      categoryId,
+      selectedStudentIds,
+      customLabel
+    );
+    triggerBlobDownload(blob, fileName);
+  },
+
+  /**
+   * Export Per-Student Selected Month Range (dates 1-31 per month + totals) to Excel
+   */
+  exportStudentMonthRangeToExcel(
+    student: Student,
+    records: AttendanceRecord[],
+    periods: { year: number; month: number }[],
+    categoryId: string = 'all',
+    _categoryName: string = 'Semua Sesi'
+  ) {
+    const rows: Record<string, string | number>[] = [];
+    let totalH = 0;
+    let totalT = 0;
+    let totalI = 0;
+    let totalS = 0;
+    let totalA = 0;
+
+    periods.forEach((p, idx) => {
+      const [comp] = computeStudentMonthMatrix([student], records, p.year, p.month, categoryId);
+      const row: Record<string, string | number> = {
+        No: idx + 1,
+        NIS: student.nis,
+        'Nama Siswa': student.name,
+        Kelas: student.classId,
+        Bulan: `${MONTH_NAMES_ID[p.month - 1]} ${p.year}`,
+      };
+      for (let day = 1; day <= 31; day++) {
+        row[`Tgl ${day}`] = comp.dayMap[day]?.code || '';
+      }
+      row['Hadir (H)'] = comp.hadir;
+      row['Terlambat (T)'] = comp.terlambat;
+      row['Izin (I)'] = comp.izin;
+      row['Sakit (S)'] = comp.sakit;
+      row['Alpa (A)'] = comp.alpa;
+      row['Total Hadir'] = comp.effectivePresent;
+      row['% Hadir'] = comp.totalRecorded > 0 ? `${comp.percent}%` : '0%';
+      rows.push(row);
+
+      totalH += comp.hadir;
+      totalT += comp.terlambat;
+      totalI += comp.izin;
+      totalS += comp.sakit;
+      totalA += comp.alpa;
+    });
+
+    const grandRecorded = totalH + totalT + totalI + totalS + totalA;
+    const grandPresent = totalH + totalT;
+    const grandPercent = grandRecorded > 0 ? Math.round((grandPresent / grandRecorded) * 100) : 0;
+
+    const totalRow: Record<string, string | number> = {
+      No: '',
+      NIS: student.nis,
+      'Nama Siswa': student.name,
+      Kelas: student.classId,
+      Bulan: 'TOTAL AKUMULASI',
+    };
+    for (let day = 1; day <= 31; day++) {
+      totalRow[`Tgl ${day}`] = '';
+    }
+    totalRow['Hadir (H)'] = totalH;
+    totalRow['Terlambat (T)'] = totalT;
+    totalRow['Izin (I)'] = totalI;
+    totalRow['Sakit (S)'] = totalS;
+    totalRow['Alpa (A)'] = totalA;
+    totalRow['Total Hadir'] = grandPresent;
+    totalRow['% Hadir'] = `${grandPercent}%`;
+    rows.push(totalRow);
+
+    const worksheet = XLSX.utils.json_to_sheet(rows);
+    const workbook = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(workbook, worksheet, `Rentang ${student.nis}`);
+    XLSX.writeFile(
+      workbook,
+      `Rekap_Siswa_${student.name.replace(/\s+/g, '_')}_${student.nis}.xlsx`
+    );
+  },
+
+  /**
+   * Export Per-Student Selected Month Range (dates 1-31 per month + totals) to PDF
+   */
+  exportStudentMonthRangePdf(
+    student: Student,
+    records: AttendanceRecord[],
+    periods: { year: number; month: number }[],
+    categoryId: string = 'all',
+    categoryName: string = 'Semua Sesi',
+    letterhead?: LetterheadConfig
+  ) {
+    const doc = new jsPDF({
+      orientation: 'landscape',
+      unit: 'mm',
+      format: 'a4',
+    });
+
+    const first = periods[0];
+    const last = periods[periods.length - 1];
+    const rangeLabel =
+      first && last
+        ? `${MONTH_NAMES_ID[first.month - 1]} ${first.year} – ${MONTH_NAMES_ID[last.month - 1]} ${last.year}`
+        : '';
+
+    drawLandscapeKop(
+      doc,
+      'REKAPITULASI KEHADIRAN PER SISWA (RENTANG BULAN · TGL 1–31)',
+      `Nama: ${student.name} (NIS: ${student.nis} · Kelas: ${student.classId})   |   Periode: ${rangeLabel}   |   Sesi: ${categoryName}`,
+      letterhead
+    );
+
+    const tableColumns: { header: string; dataKey: string }[] = [
+      { header: 'Bulan', dataKey: 'bulan' },
+    ];
+    for (let d = 1; d <= 31; d++) {
+      tableColumns.push({ header: String(d), dataKey: `d${d}` });
+    }
+    tableColumns.push(
+      { header: 'H', dataKey: 'hadir' },
+      { header: 'T', dataKey: 'terlambat' },
+      { header: 'I', dataKey: 'izin' },
+      { header: 'S', dataKey: 'sakit' },
+      { header: 'A', dataKey: 'alpa' },
+      { header: '%', dataKey: 'persen' }
+    );
+
+    let totalH = 0;
+    let totalT = 0;
+    let totalI = 0;
+    let totalS = 0;
+    let totalA = 0;
+
+    const tableRows: Record<string, string | number>[] = periods.map((p) => {
+      const [comp] = computeStudentMonthMatrix([student], records, p.year, p.month, categoryId);
+      totalH += comp.hadir;
+      totalT += comp.terlambat;
+      totalI += comp.izin;
+      totalS += comp.sakit;
+      totalA += comp.alpa;
+
+      const row: Record<string, string | number> = {
+        bulan: `${MONTH_NAMES_ID[p.month - 1].slice(0, 3)} ${p.year}`,
+      };
+      for (let d = 1; d <= 31; d++) {
+        row[`d${d}`] = comp.dayMap[d]?.code || '';
+      }
+      row.hadir = comp.hadir;
+      row.terlambat = comp.terlambat;
+      row.izin = comp.izin;
+      row.sakit = comp.sakit;
+      row.alpa = comp.alpa;
+      row.persen = `${comp.percent}%`;
+      return row;
+    });
+
+    const grandRecorded = totalH + totalT + totalI + totalS + totalA;
+    const grandPresent = totalH + totalT;
+    const grandPercent = grandRecorded > 0 ? Math.round((grandPresent / grandRecorded) * 100) : 0;
+
+    const totalRow: Record<string, string | number> = { bulan: 'TOTAL' };
+    for (let d = 1; d <= 31; d++) totalRow[`d${d}`] = '';
+    totalRow.hadir = totalH;
+    totalRow.terlambat = totalT;
+    totalRow.izin = totalI;
+    totalRow.sakit = totalS;
+    totalRow.alpa = totalA;
+    totalRow.persen = `${grandPercent}%`;
+    tableRows.push(totalRow);
+
+    const columnStyles: Record<string, { cellWidth?: number; halign?: 'left' | 'center' | 'right'; fontStyle?: 'normal' | 'bold' }> = {
+      bulan: { cellWidth: 25, halign: 'left', fontStyle: 'bold' },
+      hadir: { cellWidth: 6.5, halign: 'center', fontStyle: 'bold' },
+      terlambat: { cellWidth: 6.5, halign: 'center', fontStyle: 'bold' },
+      izin: { cellWidth: 6.5, halign: 'center', fontStyle: 'bold' },
+      sakit: { cellWidth: 6.5, halign: 'center', fontStyle: 'bold' },
+      alpa: { cellWidth: 6.5, halign: 'center', fontStyle: 'bold' },
+      persen: { cellWidth: 10, halign: 'center', fontStyle: 'bold' },
+    };
+    for (let d = 1; d <= 31; d++) {
+      columnStyles[`d${d}`] = { cellWidth: 6.2, halign: 'center' };
+    }
+
+    autoTable(doc, {
+      startY: 50,
+      columns: tableColumns,
+      body: tableRows,
+      theme: 'grid',
+      styles: {
+        fontSize: 6.2,
+        cellPadding: 0.9,
+        textColor: [30, 41, 59],
+        valign: 'middle',
+      },
+      headStyles: {
+        fillColor: [6, 95, 70],
+        textColor: [255, 255, 255],
+        fontStyle: 'bold',
+        halign: 'center',
+        fontSize: 6.2,
+      },
+      columnStyles,
+      alternateRowStyles: { fillColor: [248, 250, 252] },
+      margin: { left: 8, right: 8 },
+    });
+
+    drawLandscapeSignatures(doc, letterhead);
+    doc.save(`Rekap_Rentang_${student.name.replace(/\s+/g, '_')}_${student.nis}.pdf`);
+  },
+
+  /**
+   * Export Multi-Month (Semester / Annual) Excel Workbook:
+   * - Sheet 1: Ringkasan Total Semester/Tahunan per siswa
+   * - Sheet 2..N: Matriks Tgl 1-31 per bulan (blank '' if no data)
+   */
+  exportPeriodMatrixToExcel(
+    students: Student[],
+    records: AttendanceRecord[],
+    periods: { year: number; month: number }[],
+    periodTitle: string,
+    className?: string,
+    categoryId: string = 'all',
+    selectedStudentIds?: string[]
+  ) {
+    const targetStudents = resolveStudentsForExport(students, className, selectedStudentIds);
+    const workbook = XLSX.utils.book_new();
+
+    const summaryAccumulator = new Map<
+      string,
+      { student: Student; h: number; t: number; i: number; s: number; a: number }
+    >();
+    targetStudents.forEach((st) => {
+      summaryAccumulator.set(st.id, { student: st, h: 0, t: 0, i: 0, s: 0, a: 0 });
+    });
+
+    const monthlySheets: { name: string; rows: Record<string, string | number>[] }[] = [];
+
+    periods.forEach((p) => {
+      const compList = computeStudentMonthMatrix(targetStudents, records, p.year, p.month, categoryId);
+      const monthRows = compList.map((item, idx) => {
+        const acc = summaryAccumulator.get(item.student.id);
+        if (acc) {
+          acc.h += item.hadir;
+          acc.t += item.terlambat;
+          acc.i += item.izin;
+          acc.s += item.sakit;
+          acc.a += item.alpa;
+        }
+        const rowObj: Record<string, string | number> = {
+          No: idx + 1,
+          NIS: item.student.nis,
+          'Nama Siswa': item.student.name,
+          Kelas: item.student.classId,
+        };
+        for (let day = 1; day <= 31; day++) {
+          rowObj[`Tgl ${day}`] = item.dayMap[day]?.code || '';
+        }
+        rowObj['Hadir (H)'] = item.hadir;
+        rowObj['Terlambat (T)'] = item.terlambat;
+        rowObj['Izin (I)'] = item.izin;
+        rowObj['Sakit (S)'] = item.sakit;
+        rowObj['Alpa (A)'] = item.alpa;
+        rowObj['Total Hadir'] = item.effectivePresent;
+        rowObj['% Kehadiran'] = item.totalRecorded > 0 ? `${item.percent}%` : '0%';
+        return rowObj;
+      });
+      const sheetName = `${MONTH_NAMES_ID[p.month - 1].slice(0, 3)} ${p.year}`.slice(0, 31);
+      monthlySheets.push({ name: sheetName, rows: monthRows });
+    });
+
+    const summaryRows = Array.from(summaryAccumulator.values()).map((acc, idx) => {
+      const totalRec = acc.h + acc.t + acc.i + acc.s + acc.a;
+      const present = acc.h + acc.t;
+      const pct = totalRec > 0 ? Math.round((present / totalRec) * 100) : 0;
+      return {
+        No: idx + 1,
+        NIS: acc.student.nis,
+        'Nama Siswa': acc.student.name,
+        Kelas: acc.student.classId,
+        Periode: periodTitle,
+        'Hadir (H)': acc.h,
+        'Terlambat (T)': acc.t,
+        'Izin (I)': acc.i,
+        'Sakit (S)': acc.s,
+        'Alpa (A)': acc.a,
+        'Total Hadir': present,
+        'Total Hari Terdata': totalRec,
+        '% Kehadiran': `${pct}%`,
+      };
+    });
+
+    XLSX.utils.book_append_sheet(workbook, XLSX.utils.json_to_sheet(summaryRows), 'Ringkasan Total');
+    monthlySheets.forEach((ms) => {
+      XLSX.utils.book_append_sheet(workbook, XLSX.utils.json_to_sheet(ms.rows), ms.name);
+    });
+
+    const safeTitle = periodTitle.replace(/[^a-zA-Z0-9_-]+/g, '_');
+    XLSX.writeFile(workbook, `Rekap_${safeTitle}.xlsx`);
+  },
+
+  /**
+   * Export Multi-Month (Semester / Annual) PDF including Summary + Monthly 1-31 Matrices
+   */
+  exportPeriodMatrixPdf(
+    students: Student[],
+    records: AttendanceRecord[],
+    periods: { year: number; month: number }[],
+    periodTitle: string,
+    className: string = 'Semua Kelas',
+    categoryName: string = 'Semua Sesi',
+    letterhead?: LetterheadConfig,
+    categoryId: string = 'all',
+    selectedStudentIds?: string[]
+  ) {
+    const targetStudents = resolveStudentsForExport(students, className, selectedStudentIds);
+    const doc = new jsPDF({
+      orientation: 'landscape',
+      unit: 'mm',
+      format: 'a4',
+    });
+
+    const accMap = new Map<
+      string,
+      { student: Student; h: number; t: number; i: number; s: number; a: number }
+    >();
+    targetStudents.forEach((st) => accMap.set(st.id, { student: st, h: 0, t: 0, i: 0, s: 0, a: 0 }));
+
+    const perMonthComputed = periods.map((p) => {
+      const list = computeStudentMonthMatrix(targetStudents, records, p.year, p.month, categoryId);
+      list.forEach((item) => {
+        const acc = accMap.get(item.student.id);
+        if (acc) {
+          acc.h += item.hadir;
+          acc.t += item.terlambat;
+          acc.i += item.izin;
+          acc.s += item.sakit;
+          acc.a += item.alpa;
+        }
+      });
+      return { period: p, list };
+    });
+
+    // Page 1: Summary totals across semester/year
+    drawLandscapeKop(
+      doc,
+      `RINGKASAN REKAPITULASI KEHADIRAN — ${periodTitle.toUpperCase()}`,
+      `Rombel: ${className}   |   Sesi: ${categoryName}   |   Jumlah Siswa: ${targetStudents.length}`,
+      letterhead
+    );
+
+    const summaryCols = [
+      { header: 'No', dataKey: 'no' },
+      { header: 'NIS', dataKey: 'nis' },
+      { header: 'Nama Siswa', dataKey: 'name' },
+      { header: 'Kelas', dataKey: 'kelas' },
+      { header: 'Hadir (H)', dataKey: 'h' },
+      { header: 'Terlambat (T)', dataKey: 't' },
+      { header: 'Izin (I)', dataKey: 'i' },
+      { header: 'Sakit (S)', dataKey: 's' },
+      { header: 'Alpa (A)', dataKey: 'a' },
+      { header: 'Total Hadir', dataKey: 'totalHadir' },
+      { header: '% Hadir', dataKey: 'persen' },
+    ];
+    const summaryRows = Array.from(accMap.values()).map((acc, idx) => {
+      const rec = acc.h + acc.t + acc.i + acc.s + acc.a;
+      const present = acc.h + acc.t;
+      const pct = rec > 0 ? Math.round((present / rec) * 100) : 0;
+      return {
+        no: idx + 1,
+        nis: acc.student.nis,
+        name: acc.student.name,
+        kelas: acc.student.classId,
+        h: acc.h,
+        t: acc.t,
+        i: acc.i,
+        s: acc.s,
+        a: acc.a,
+        totalHadir: present,
+        persen: `${pct}%`,
+      };
+    });
+
+    autoTable(doc, {
+      startY: 50,
+      columns: summaryCols,
+      body: summaryRows,
+      theme: 'grid',
+      styles: { fontSize: 8, cellPadding: 1.8, textColor: [30, 41, 59] },
+      headStyles: { fillColor: [6, 95, 70], textColor: [255, 255, 255], halign: 'center' },
+      alternateRowStyles: { fillColor: [248, 250, 252] },
+      margin: { left: 10, right: 10 },
+    });
+
+    // Subsequent pages: per-month 1-31 matrix
+    const matCols: { header: string; dataKey: string }[] = [
+      { header: 'No', dataKey: 'no' },
+      { header: 'Nama Siswa', dataKey: 'name' },
+      { header: 'Kls', dataKey: 'kelas' },
+    ];
+    for (let d = 1; d <= 31; d++) matCols.push({ header: String(d), dataKey: `d${d}` });
+    matCols.push(
+      { header: 'H', dataKey: 'h' },
+      { header: 'T', dataKey: 't' },
+      { header: 'I', dataKey: 'i' },
+      { header: 'S', dataKey: 's' },
+      { header: 'A', dataKey: 'a' },
+      { header: '%', dataKey: 'pct' }
+    );
+
+    const matColStyles: Record<string, { cellWidth?: number; halign?: 'left' | 'center' }> = {
+      no: { cellWidth: 6.5, halign: 'center' },
+      name: { cellWidth: 31, halign: 'left' },
+      kelas: { cellWidth: 9.5, halign: 'center' },
+      h: { cellWidth: 5.8, halign: 'center' },
+      t: { cellWidth: 5.8, halign: 'center' },
+      i: { cellWidth: 5.8, halign: 'center' },
+      s: { cellWidth: 5.8, halign: 'center' },
+      a: { cellWidth: 5.8, halign: 'center' },
+      pct: { cellWidth: 9, halign: 'center' },
+    };
+    for (let d = 1; d <= 31; d++) matColStyles[`d${d}`] = { cellWidth: 5.0, halign: 'center' };
+
+    perMonthComputed.forEach(({ period, list }) => {
+      doc.addPage();
+      drawLandscapeKop(
+        doc,
+        `MATRIKS KEHADIRAN BULAN ${MONTH_NAMES_ID[period.month - 1].toUpperCase()} ${period.year}`,
+        `${periodTitle}   |   Rombel: ${className}   |   Sesi: ${categoryName}`,
+        letterhead
+      );
+      const rows = list.map((item, idx) => {
+        const r: Record<string, string | number> = {
+          no: idx + 1,
+          name: item.student.name,
+          kelas: item.student.classId,
+        };
+        for (let d = 1; d <= 31; d++) r[`d${d}`] = item.dayMap[d]?.code || '';
+        r.h = item.hadir;
+        r.t = item.terlambat;
+        r.i = item.izin;
+        r.s = item.sakit;
+        r.a = item.alpa;
+        r.pct = `${item.percent}%`;
+        return r;
+      });
+      autoTable(doc, {
+        startY: 50,
+        columns: matCols,
+        body: rows,
+        theme: 'grid',
+        styles: { fontSize: 6, cellPadding: 0.7, textColor: [30, 41, 59] },
+        headStyles: { fillColor: [6, 95, 70], textColor: [255, 255, 255], halign: 'center', fontSize: 6 },
+        columnStyles: matColStyles,
+        alternateRowStyles: { fillColor: [248, 250, 252] },
+        margin: { left: 8, right: 8 },
+      });
+    });
+
+    drawLandscapeSignatures(doc, letterhead);
+    const safeTitle = periodTitle.replace(/[^a-zA-Z0-9_-]+/g, '_');
+    doc.save(`Laporan_${safeTitle}.pdf`);
   },
 
   /**
@@ -178,9 +1012,19 @@ export const ExportService = {
    */
   exportSingleStudentYearToExcel(
     student: Student,
-    monthlyBreakdown: { monthName: string; monthNumber: number; hadir: number; terlambat: number; izin: number; sakit: number; alpa: number; totalDays: number; percent: number }[],
+    monthlyBreakdown: {
+      monthName: string;
+      monthNumber: number;
+      hadir: number;
+      terlambat: number;
+      izin: number;
+      sakit: number;
+      alpa: number;
+      totalDays: number;
+      percent: number;
+    }[],
     academicYear: string,
-    letterhead?: LetterheadConfig
+    _letterhead?: LetterheadConfig
   ) {
     const data = monthlyBreakdown.map((m, idx) => ({
       No: idx + 1,
@@ -198,7 +1042,13 @@ export const ExportService = {
     const workbook = XLSX.utils.book_new();
 
     XLSX.utils.book_append_sheet(workbook, worksheet, `Transkrip ${student.nis}`);
-    XLSX.writeFile(workbook, `Transkrip_Presensi_Tahunan_${student.name.replace(/\s+/g, '_')}_${academicYear}.xlsx`);
+    XLSX.writeFile(
+      workbook,
+      `Transkrip_Presensi_Tahunan_${student.name.replace(/\s+/g, '_')}_${academicYear.replace(
+        '/',
+        '-'
+      )}.xlsx`
+    );
   },
 
   /**
@@ -222,7 +1072,10 @@ export const ExportService = {
     const worksheet = XLSX.utils.json_to_sheet(data);
     const workbook = XLSX.utils.book_new();
     XLSX.utils.book_append_sheet(workbook, worksheet, 'Data Siswa');
-    XLSX.writeFile(workbook, `Data_Siswa_SMA_IT_AL_ITTIHAD_${new Date().toISOString().split('T')[0]}.xlsx`);
+    XLSX.writeFile(
+      workbook,
+      `Data_Siswa_SMA_IT_AL_ITTIHAD_${new Date().toISOString().split('T')[0]}.xlsx`
+    );
   },
 
   /**
@@ -249,229 +1102,39 @@ export const ExportService = {
   },
 
   /**
-   * Generate Official PDF Attendance Recap Blob with Dynamic Kop & Customizable Fields
+   * Download pre-filled Excel template for per-student personal announcements / grades
    */
-  createMonthlyRecapPdfBlob(
+  downloadStudentAnnouncementTemplate(
     students: Student[],
-    records: AttendanceRecord[],
-    year: number,
-    month: number,
-    className: string = 'Semua Kelas',
-    categoryName: string = 'Semua Sesi',
-    letterhead?: LetterheadConfig,
-    options?: Partial<ExportCustomOptions>
-  ): { blob: Blob; fileName: string } {
-    const doc = new jsPDF({
-      orientation: 'landscape',
-      unit: 'mm',
-      format: 'a4',
-    });
-
-    const monthNames = [
-      'Januari', 'Februari', 'Maret', 'April', 'Mei', 'Juni',
-      'Juli', 'Agustus', 'September', 'Oktober', 'November', 'Desember'
-    ];
-    const monthLabel = monthNames[month - 1];
-
-    const yayasan = letterhead?.yayasanName || 'YAYASAN KESATUAN PENDIDIKAN ISLAM AL ITTIHAD';
-    const school = letterhead?.schoolName || 'SMA IT AL ITTIHAD';
-    const motto = letterhead?.motto || 'Alquran Akhlak Prestasi';
-    const npsn = letterhead?.npsn || '10404435';
-    const nss = letterhead?.nss || '304096008035';
-    const accreditation = letterhead?.accreditation || 'A (Unggul)';
-    const address = letterhead?.address || 'Kompleks Chevron Rumbai, Lembah Damai, Rumbai Pesisir, Pekanbaru, Riau 28265';
-    const phone = letterhead?.phone || '(0761) 51522';
-    const email = letterhead?.email || 'info@alittihad.sch.id';
-    const website = letterhead?.website || 'www.smaitalittihad.sch.id';
-
-    // --- KOP SURAT DINAMIS ---
-    doc.setFont('helvetica', 'bold');
-    doc.setFontSize(14);
-    doc.setTextColor(6, 95, 70); // Emerald 800
-    doc.text(yayasan.toUpperCase(), 148, 13, { align: 'center' });
-
-    doc.setFontSize(17);
-    doc.setTextColor(4, 120, 87); // Emerald 700
-    doc.text(school.toUpperCase(), 148, 20, { align: 'center' });
-
-    doc.setFont('helvetica', 'italic');
-    doc.setFontSize(9);
-    doc.setTextColor(180, 83, 9); // Amber 700
-    doc.text(`Motto: "${motto}"`, 148, 25, { align: 'center' });
-
-    doc.setFont('helvetica', 'normal');
-    doc.setFontSize(8);
-    doc.setTextColor(71, 85, 105); // Slate 600
-    doc.text(`Akreditasi: "${accreditation}" | NSS: ${nss} | NPSN: ${npsn}`, 148, 29, { align: 'center' });
-    doc.text(address, 148, 33, { align: 'center' });
-    doc.text(`Website: ${website} | Email: ${email} | Telp: ${phone}`, 148, 37, { align: 'center' });
-
-    // Decorative double horizontal header bar
-    doc.setDrawColor(4, 120, 87);
-    doc.setLineWidth(1.2);
-    doc.line(14, 40, 283, 40);
-    doc.setDrawColor(217, 119, 6); // Amber
-    doc.setLineWidth(0.4);
-    doc.line(14, 41.5, 283, 41.5);
-
-    // Document Title & Subtitle
-    doc.setFont('helvetica', 'bold');
-    doc.setFontSize(11);
-    doc.setTextColor(30, 41, 59);
-    doc.text(options?.reportTitle || 'LAPORAN REKAPITULASI KEHADIRAN SISWA BULANAN', 148, 48, { align: 'center' });
-
-    doc.setFont('helvetica', 'normal');
-    doc.setFontSize(8.5);
-    doc.setTextColor(51, 65, 85);
-    doc.text(`Periode: ${monthLabel} ${year}   |   Rombel: ${className}   |   Sesi: ${categoryName}`, 148, 52.5, { align: 'center' });
-
-    // Filter students
-    const filteredStudents = className && className !== 'Semua Kelas' && className !== 'all'
-      ? students.filter(s => s.classId === className)
-      : students;
-
-    // Build dynamic table columns based on options
-    const tableColumns: { header: string; dataKey: string }[] = [{ header: 'No', dataKey: 'no' }];
-
-    if (options?.includeNis !== false) tableColumns.push({ header: 'NIS', dataKey: 'nis' });
-    tableColumns.push({ header: 'Nama Siswa', dataKey: 'name' });
-    if (options?.includeClass !== false) tableColumns.push({ header: 'Kelas', dataKey: 'kelas' });
-
-    if (options?.includeHadir !== false) tableColumns.push({ header: 'Hadir (H)', dataKey: 'hadir' });
-    if (options?.includeTerlambat !== false) tableColumns.push({ header: 'Terlambat (T)', dataKey: 'terlambat' });
-    if (options?.includeIzin !== false) tableColumns.push({ header: 'Izin (I)', dataKey: 'izin' });
-    if (options?.includeSakit !== false) tableColumns.push({ header: 'Sakit (S)', dataKey: 'sakit' });
-    if (options?.includeAlpa !== false) tableColumns.push({ header: 'Alpa (A)', dataKey: 'alpa' });
-
-    tableColumns.push({ header: 'Total Hadir', dataKey: 'totalHadir' });
-    if (options?.includePercentage !== false) tableColumns.push({ header: '% Hadir', dataKey: 'persen' });
-
-    const tableRows = filteredStudents.map((s, idx) => {
-      const studentRecords = records.filter(
-        r => r.studentId === s.id &&
-             new Date(r.date).getFullYear() === year &&
-             new Date(r.date).getMonth() + 1 === month
-      );
-
-      const hadir = studentRecords.filter(r => r.status === 'hadir').length;
-      const terlambat = studentRecords.filter(r => r.status === 'terlambat').length;
-      const izin = studentRecords.filter(r => r.status === 'izin').length;
-      const sakit = studentRecords.filter(r => r.status === 'sakit').length;
-      const alpa = studentRecords.filter(r => r.status === 'alpa').length;
-
-      const totalRecorded = hadir + terlambat + izin + sakit + alpa;
-      const effective = hadir + terlambat;
-      const percent = totalRecorded > 0 ? Math.round((effective / totalRecorded) * 100) : 0;
-
-      return {
-        no: idx + 1,
-        nis: s.nis,
-        name: s.name,
-        kelas: s.classId,
-        hadir,
-        terlambat,
-        izin,
-        sakit,
-        alpa,
-        totalHadir: effective,
-        persen: `${percent}%`,
-      };
-    });
-
-    autoTable(doc, {
-      startY: 56,
-      columns: tableColumns,
-      body: tableRows,
-      theme: 'grid',
-      styles: {
-        fontSize: 8,
-        cellPadding: 2,
-        textColor: [30, 41, 59],
-        valign: 'middle',
-      },
-      headStyles: {
-        fillColor: [6, 95, 70],
-        textColor: [255, 255, 255],
-        fontStyle: 'bold',
-        halign: 'center',
-      },
-      alternateRowStyles: {
-        fillColor: [248, 250, 252],
-      },
-      margin: { left: 14, right: 14 },
-    });
-
-    // Signature Footer
-    const finalY = (doc as unknown as { lastAutoTable: { finalY: number } }).lastAutoTable.finalY + 10;
-
-    if (finalY + 35 > 195) {
-      doc.addPage();
-    }
-
-    const sigY = finalY + 35 > 195 ? 20 : finalY;
-    const todayFormatted = new Date().toLocaleDateString('id-ID', {
-      day: 'numeric',
-      month: 'long',
-      year: 'numeric',
-    });
-
-    doc.setFontSize(8.5);
-    doc.setTextColor(30, 41, 59);
-
-    // Left Signature
-    doc.text('Mengetahui,', 40, sigY);
-    doc.text('Koordinator Kesiswaan & Ibadah', 40, sigY + 5);
-    doc.text(school, 40, sigY + 9);
-    doc.setFont('helvetica', 'bold');
-    doc.text(letterhead?.counselorName || 'Ustadz Ahmad Fauzi, Lc.', 40, sigY + 28);
-    doc.setFont('helvetica', 'normal');
-    doc.text(letterhead?.counselorNiy || 'NIY. 201208 1 042', 40, sigY + 32);
-
-    // Right Signature
-    doc.text(`Pekanbaru, ${todayFormatted}`, 215, sigY);
-    doc.text('Kepala Sekolah', 215, sigY + 5);
-    doc.text(school, 215, sigY + 9);
-    doc.setFont('helvetica', 'bold');
-    doc.text(letterhead?.headmasterName || 'Alkis Saputra, S.Pd., M.Kom.', 215, sigY + 28);
-    doc.setFont('helvetica', 'normal');
-    doc.text(letterhead?.headmasterNip || 'NIP. 19880530 201101 1 008', 215, sigY + 32);
-
-    const fileName = `Laporan_Presensi_${school.replace(/\s+/g, '_')}_${monthLabel}_${year}.pdf`;
-    const blob = doc.output('blob');
-    return { blob, fileName };
-  },
-
-  /**
-   * Export Official PDF Attendance Recap with Dynamic Kop & Customizable Fields
-   */
-  exportMonthlyRecapPdf(
-    students: Student[],
-    records: AttendanceRecord[],
-    year: number,
-    month: number,
-    className: string = 'Semua Kelas',
-    categoryName: string = 'Semua Sesi',
-    letterhead?: LetterheadConfig,
-    options?: Partial<ExportCustomOptions>
+    personalAnnouncements: Record<string, StudentPersonalAnnouncement> = {}
   ) {
-    const { blob, fileName } = this.createMonthlyRecapPdfBlob(
-      students,
-      records,
-      year,
-      month,
-      className,
-      categoryName,
-      letterhead,
-      options
-    );
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = fileName;
-    document.body.appendChild(a);
-    a.click();
-    a.remove();
-    URL.revokeObjectURL(url);
+    const rows =
+      students.length > 0
+        ? students.map((s) => {
+            const existing = personalAnnouncements[s.id];
+            return {
+              NIS: s.nis,
+              'Nama Siswa': s.name,
+              Kelas: s.classId,
+              'Judul Pengumuman': existing?.title || 'Informasi Nilai & Catatan Wali',
+              'Isi Pengumuman / Nilai Pribadi': existing?.content || '',
+            };
+          })
+        : [
+            {
+              NIS: '242510001',
+              'Nama Siswa': 'Contoh Siswa',
+              Kelas: 'XII 1',
+              'Judul Pengumuman': 'Nilai Ujian Tengah Semester',
+              'Isi Pengumuman / Nilai Pribadi':
+                'Tahfidz: 92, Matematika: 88. Pertahankan prestasi ananda.',
+            },
+          ];
+
+    const worksheet = XLSX.utils.json_to_sheet(rows);
+    const workbook = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(workbook, worksheet, 'Pengumuman Siswa');
+    XLSX.writeFile(workbook, 'Template_Pengumuman_Pribadi_Siswa.xlsx');
   },
 
   /**
@@ -479,7 +1142,17 @@ export const ExportService = {
    */
   exportSingleStudentYearPdf(
     student: Student,
-    monthlyBreakdown: { monthName: string; monthNumber: number; hadir: number; terlambat: number; izin: number; sakit: number; alpa: number; totalDays: number; percent: number }[],
+    monthlyBreakdown: {
+      monthName: string;
+      monthNumber: number;
+      hadir: number;
+      terlambat: number;
+      izin: number;
+      sakit: number;
+      alpa: number;
+      totalDays: number;
+      percent: number;
+    }[],
     academicYear: string,
     letterhead?: LetterheadConfig
   ) {
@@ -492,9 +1165,9 @@ export const ExportService = {
     const yayasan = letterhead?.yayasanName || 'YAYASAN KESATUAN PENDIDIKAN ISLAM AL ITTIHAD';
     const school = letterhead?.schoolName || 'SMA IT AL ITTIHAD';
     const motto = letterhead?.motto || 'Alquran Akhlak Prestasi';
-    const address = letterhead?.address || 'Kompleks Chevron Rumbai, Lembah Damai, Pekanbaru, Riau';
+    const address =
+      letterhead?.address || 'Kompleks Chevron Rumbai, Lembah Damai, Pekanbaru, Riau';
 
-    // Kop Surat
     doc.setFont('helvetica', 'bold');
     doc.setFontSize(12);
     doc.setTextColor(6, 95, 70);
@@ -514,7 +1187,6 @@ export const ExportService = {
     doc.setTextColor(71, 85, 105);
     doc.text(address, 105, 29, { align: 'center' });
 
-    // Decorative line
     doc.setDrawColor(4, 120, 87);
     doc.setLineWidth(1.2);
     doc.line(14, 33, 196, 33);
@@ -522,7 +1194,6 @@ export const ExportService = {
     doc.setLineWidth(0.4);
     doc.line(14, 34.5, 196, 34.5);
 
-    // Title
     doc.setFont('helvetica', 'bold');
     doc.setFontSize(12);
     doc.setTextColor(30, 41, 59);
@@ -531,7 +1202,6 @@ export const ExportService = {
     doc.setFont('helvetica', 'normal');
     doc.text(`Tahun Ajaran ${academicYear}`, 105, 47, { align: 'center' });
 
-    // Student identity card
     doc.setDrawColor(226, 232, 240);
     doc.setFillColor(248, 250, 252);
     doc.roundedRect(14, 52, 182, 24, 2, 2, 'FD');
@@ -551,7 +1221,6 @@ export const ExportService = {
     doc.text('Status Siswa', 120, 70);
     doc.text(`:  ${student.status.toUpperCase()}`, 148, 70);
 
-    // Table of Monthly Totals
     const columns = [
       { header: 'No', dataKey: 'no' },
       { header: 'Bulan', dataKey: 'bulan' },
@@ -590,9 +1259,9 @@ export const ExportService = {
 
     const totalDaysRecorded = sumHadir + sumTerlambat + sumIzin + sumSakit + sumAlpa;
     const effectivePresent = sumHadir + sumTerlambat;
-    const overallPercentage = totalDaysRecorded > 0 ? Math.round((effectivePresent / totalDaysRecorded) * 100) : 0;
+    const overallPercentage =
+      totalDaysRecorded > 0 ? Math.round((effectivePresent / totalDaysRecorded) * 100) : 0;
 
-    // Add Total Row
     rows.push({
       no: '-',
       bulan: 'TOTAL AKUMULASI',
@@ -645,7 +1314,6 @@ export const ExportService = {
       year: 'numeric',
     });
 
-    // Signature Block
     doc.setFontSize(8.5);
     doc.text('Mengetahui,', 25, finalY);
     doc.text('Wali Kelas / Guru Piket', 25, finalY + 5);
@@ -661,7 +1329,9 @@ export const ExportService = {
     doc.setFont('helvetica', 'normal');
     doc.text(letterhead?.headmasterNip || 'NIP. 19880530 201101 1 008', 130, finalY + 30);
 
-    doc.save(`Transkrip_Presensi_${student.name.replace(/\s+/g, '_')}_${academicYear}.pdf`);
+    doc.save(
+      `Transkrip_Presensi_${student.name.replace(/\s+/g, '_')}_${academicYear.replace('/', '-')}.pdf`
+    );
   },
 
   /**
@@ -683,8 +1353,6 @@ export const ExportService = {
     const schoolName = (letterhead?.schoolName || 'SMA IT AL ITTIHAD').toUpperCase();
     const motto = letterhead?.motto || 'Alquran Akhlak Prestasi';
 
-    // A4 portrait = 210mm x 297mm
-    // 2 cols x 4 rows => width: 12 + 89 + 8 + 89 + 12 = 210mm; height: 11 + 4*64 + 3*5 + 11 = 293mm
     const marginX = 12;
     const marginY = 11;
     const cardW = 89;
@@ -734,30 +1402,24 @@ export const ExportService = {
       const x = marginX + col * (cardW + gapX);
       const y = marginY + row * (cardH + gapY);
 
-      // Subtle dashed cut guide outside card edge
       doc.setDrawColor(148, 163, 184);
       doc.setLineWidth(0.2);
       doc.setLineDashPattern([1.5, 1.5], 0);
       doc.rect(x - 1, y - 1, cardW + 2, cardH + 2);
       doc.setLineDashPattern([], 0);
 
-      // Card main container
       doc.setFillColor(255, 255, 255);
       doc.setDrawColor(6, 95, 70);
       doc.setLineWidth(0.5);
       doc.roundedRect(x, y, cardW, cardH, 2.5, 2.5, 'FD');
 
-      // Top Emerald Header Band
       doc.setFillColor(6, 95, 70);
       doc.roundedRect(x, y, cardW, 13, 2.5, 2.5, 'F');
-      // Square off bottom corners of header band
       doc.rect(x, y + 9, cardW, 4, 'F');
 
-      // Thin Amber accent strip below header
       doc.setFillColor(217, 119, 6);
       doc.rect(x, y + 13, cardW, 1.1, 'F');
 
-      // School Header Text
       doc.setFont('helvetica', 'bold');
       doc.setFontSize(8.8);
       doc.setTextColor(255, 255, 255);
@@ -768,7 +1430,6 @@ export const ExportService = {
       doc.setTextColor(253, 230, 138);
       doc.text('KARTU TANDA SISWA & PRESENSI DIGITAL', x + cardW / 2, y + 10.2, { align: 'center' });
 
-      // QR Code Frame (left column)
       const qrBoxX = x + 4.5;
       const qrBoxY = y + 17.5;
       const qrSize = 29;
@@ -778,17 +1439,14 @@ export const ExportService = {
       doc.roundedRect(qrBoxX, qrBoxY, qrSize + 2, qrSize + 2, 1.5, 1.5, 'FD');
       doc.addImage(qrUrls[idx], 'PNG', qrBoxX + 1, qrBoxY + 1, qrSize, qrSize);
 
-      // QR payload code under QR box
       doc.setFont('courier', 'bold');
       doc.setFontSize(6.2);
       doc.setTextColor(6, 78, 59);
       doc.text(student.nis, qrBoxX + (qrSize + 2) / 2, qrBoxY + qrSize + 5.2, { align: 'center' });
 
-      // Right Column: Class pill + Student Identity
       const infoX = qrBoxX + qrSize + 5.5;
       const infoMaxW = cardW - (infoX - x) - 4;
 
-      // Class badge
       const classLabel = `KELAS ${student.classId}`;
       doc.setFont('helvetica', 'bold');
       doc.setFontSize(7.2);
@@ -800,7 +1458,6 @@ export const ExportService = {
       doc.setTextColor(6, 95, 70);
       doc.text(classLabel, infoX + badgeW / 2, y + 21.1, { align: 'center' });
 
-      // Student Full Name (wrapped cleanly up to 2 lines)
       doc.setFont('helvetica', 'bold');
       doc.setFontSize(9.2);
       doc.setTextColor(15, 23, 42);
@@ -817,7 +1474,6 @@ export const ExportService = {
       doc.text(`NISN : ${student.nisn || '-'}`, infoX, metaStartY + 4.3);
       doc.text(`JK     : ${student.gender === 'L' ? 'Laki-laki' : 'Perempuan'}`, infoX, metaStartY + 8.6);
 
-      // Card Bottom Footer Bar
       const footerY = y + cardH - 7.5;
       doc.setDrawColor(226, 232, 240);
       doc.setLineWidth(0.25);

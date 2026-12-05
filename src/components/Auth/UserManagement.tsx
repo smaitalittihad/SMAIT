@@ -116,6 +116,7 @@ export function UserManagement({
   const [pendingClassMap, setPendingClassMap] = useState<Record<string, string>>({});
   const [userFilterMode, setUserFilterMode] = useState<'all' | 'online' | 'warning'>('all');
   const [alertFilterMode, setAlertFilterMode] = useState<'all' | 'tab' | 'browser' | 'warning'>('all');
+  const [selectedAlertUserId, setSelectedAlertUserId] = useState<string>('all');
   const [confirmClearLog, setConfirmClearLog] = useState(false);
   const [nowMs, setNowMs] = useState<number>(() => Date.now());
   const [feedbackMsg, setFeedbackMsg] = useState<string | null>(null);
@@ -173,16 +174,43 @@ export function UserManagement({
     [registeredUsers, presenceByUserId]
   );
   const monitoredAlerts = useMemo(
-    () => presenceAlerts.filter((a) => a.userRole !== 'super_admin'),
+    () => presenceAlerts.filter((a) => a.userRole !== 'super_admin' && a.userRole !== 'siswa'),
     [presenceAlerts]
   );
+  const alertAdminOptions = useMemo(() => {
+    const map = new Map<string, { id: string; name: string; role: string }>();
+    registeredUsers.forEach((u) => {
+      if (u.role !== 'super_admin' && u.role !== 'siswa') {
+        map.set(u.id, {
+          id: u.id,
+          name: u.name,
+          role: u.role === 'walas' ? `Walas${u.assignedClassId ? ` ${u.assignedClassId}` : ''}` : u.role.replace('_', ' '),
+        });
+      }
+    });
+    monitoredAlerts.forEach((a) => {
+      if (!map.has(a.userId)) {
+        map.set(a.userId, {
+          id: a.userId,
+          name: a.userName,
+          role: a.userRole.replace('_', ' '),
+        });
+      }
+    });
+    return Array.from(map.values()).sort((a, b) => a.name.localeCompare(b.name));
+  }, [registeredUsers, monitoredAlerts]);
   const unreadAlertsCount = useMemo(
     () => monitoredAlerts.filter((a) => !a.isRead).length,
     [monitoredAlerts]
   );
   const filteredAlerts = useMemo(() => {
+    const byAdmin =
+      selectedAlertUserId === 'all'
+        ? monitoredAlerts
+        : monitoredAlerts.filter((a) => a.userId === selectedAlertUserId);
+
     if (alertFilterMode === 'tab') {
-      return monitoredAlerts.filter(
+      return byAdmin.filter(
         (a) =>
           a.type === 'pindah_tab' ||
           a.type === 'buat_tab_baru' ||
@@ -191,7 +219,7 @@ export function UserManagement({
       );
     }
     if (alertFilterMode === 'browser') {
-      return monitoredAlerts.filter(
+      return byAdmin.filter(
         (a) =>
           a.type === 'keluar_browser' ||
           a.type === 'keluar_aplikasi' ||
@@ -201,7 +229,7 @@ export function UserManagement({
       );
     }
     if (alertFilterMode === 'warning') {
-      return monitoredAlerts.filter(
+      return byAdmin.filter(
         (a) =>
           a.type === 'membagi_layar' ||
           a.type === 'login_ganda' ||
@@ -209,8 +237,8 @@ export function UserManagement({
           a.type === 'keluar_aplikasi'
       );
     }
-    return monitoredAlerts;
-  }, [monitoredAlerts, alertFilterMode]);
+    return byAdmin;
+  }, [monitoredAlerts, alertFilterMode, selectedAlertUserId]);
 
   const latestTabEventByUserId = useMemo(() => {
     const map = new Map<string, AdminPresenceAlert>();
@@ -1109,6 +1137,19 @@ export function UserManagement({
                   Split/2 Tempat
                 </button>
               </div>
+              <select
+                value={selectedAlertUserId}
+                onChange={(e) => setSelectedAlertUserId(e.target.value)}
+                aria-label="Pilih admin log pengawasan"
+                className="px-2.5 py-1 bg-slate-50 border border-slate-200 rounded-lg text-[11px] font-bold text-slate-800 focus:outline-none focus:ring-2 focus:ring-emerald-500"
+              >
+                <option value="all">Semua Admin ({alertAdminOptions.length})</option>
+                {alertAdminOptions.map((adm) => (
+                  <option key={adm.id} value={adm.id}>
+                    {adm.name} ({adm.role})
+                  </option>
+                ))}
+              </select>
             </div>
             <div className="flex flex-wrap items-center gap-2">
               {onMarkAlertsRead && unreadAlertsCount > 0 && (

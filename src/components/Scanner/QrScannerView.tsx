@@ -247,15 +247,21 @@ export function QrScannerView({
 
       const [startH, startM] = activeCategory.startTime.split(':').map(Number);
       const scheduledStartMin = startH * 60 + startM;
+      const toleranceMinutes = Math.max(0, activeCategory.lateToleranceMinutes || 0);
+      const lateCutoffMin = scheduledStartMin + toleranceMinutes;
       const currentMin = now.getHours() * 60 + now.getMinutes();
 
       let status: AttendanceRecord['status'] = 'hadir';
       let notes: string | undefined = undefined;
 
-      if (currentMin > scheduledStartMin) {
+      if (currentMin > lateCutoffMin) {
         status = 'terlambat';
-        const lateDiff = currentMin - scheduledStartMin;
-        notes = `Terlambat ${lateDiff} menit setelah jadwal (${activeCategory.startTime})`;
+        const lateDiff = currentMin - lateCutoffMin;
+        const cutoffHH = String(Math.floor(lateCutoffMin / 60) % 24).padStart(2, '0');
+        const cutoffMM = String(lateCutoffMin % 60).padStart(2, '0');
+        notes = `Terlambat ${lateDiff} menit melewati batas ${cutoffHH}:${cutoffMM} (Jadwal ${activeCategory.startTime}${
+          toleranceMinutes > 0 ? ` + toleransi ${toleranceMinutes} mnt` : ''
+        })`;
         if (soundEnabled) soundFx.playWarning();
       } else {
         if (soundEnabled) soundFx.playSuccess();
@@ -994,38 +1000,44 @@ export function QrScannerView({
 
         {/* Right: Session Info & Real-Time Scan Name History (5 cols) */}
         <div className="lg:col-span-5 space-y-4">
-          {activeCategory && (
-            <div className="bg-gradient-to-br from-emerald-800 to-teal-950 text-white p-5 rounded-2xl shadow-md border border-emerald-700/50">
-              <div className="flex items-center justify-between">
-                <span className="text-[11px] font-bold uppercase tracking-wider text-amber-300">
-                  Sesi Wajib Terpilih
-                </span>
-                <span className="px-2 py-0.5 rounded-md text-[10px] font-semibold bg-emerald-600/60 border border-emerald-500">
-                  Tanpa Toleransi
-                </span>
-              </div>
-
-              <h3 className="text-lg font-black mt-1 text-white">{activeCategory.name}</h3>
-              <p className="text-xs text-emerald-200/90 mt-1 line-clamp-2">
-                {activeCategory.description || 'Pencatatan kehadiran tertib dan berkah.'}
-              </p>
-
-              <div className="mt-4 grid grid-cols-2 gap-2 text-center">
-                <div className="p-2.5 bg-white/10 rounded-xl border border-white/10">
-                  <span className="text-[10px] uppercase text-emerald-300 font-medium">Jam Mulai</span>
-                  <p className="text-base font-black font-mono tabular-nums text-white mt-0.5">
-                    {activeCategory.startTime} WIB
-                  </p>
+          {activeCategory && (() => {
+            const tol = Math.max(0, activeCategory.lateToleranceMinutes || 0);
+            const [sH, sM] = (activeCategory.startTime || '07:00').split(':').map(Number);
+            const totalMin = (sH || 0) * 60 + (sM || 0) + tol;
+            const cutoffStr = `${String(Math.floor(totalMin / 60) % 24).padStart(2, '0')}:${String(totalMin % 60).padStart(2, '0')}`;
+            return (
+              <div className="bg-gradient-to-br from-emerald-800 to-teal-950 text-white p-5 rounded-2xl shadow-md border border-emerald-700/50">
+                <div className="flex items-center justify-between">
+                  <span className="text-[11px] font-bold uppercase tracking-wider text-amber-300">
+                    Sesi Wajib Terpilih
+                  </span>
+                  <span className="px-2 py-0.5 rounded-md text-[10px] font-semibold bg-emerald-600/60 border border-emerald-500 tabular-nums">
+                    {tol > 0 ? `Toleransi ${tol} Menit` : 'Tanpa Toleransi'}
+                  </span>
                 </div>
-                <div className="p-2.5 bg-white/10 rounded-xl border border-white/10">
-                  <span className="text-[10px] uppercase text-emerald-300 font-medium">Batas Terlambat</span>
-                  <p className="text-base font-black font-mono tabular-nums text-amber-300 mt-0.5">
-                    {activeCategory.startTime} WIB
-                  </p>
+
+                <h3 className="text-lg font-black mt-1 text-white">{activeCategory.name}</h3>
+                <p className="text-xs text-emerald-200/90 mt-1 line-clamp-2">
+                  {activeCategory.description || 'Pencatatan kehadiran tertib dan berkah.'}
+                </p>
+
+                <div className="mt-4 grid grid-cols-2 gap-2 text-center">
+                  <div className="p-2.5 bg-white/10 rounded-xl border border-white/10">
+                    <span className="text-[10px] uppercase text-emerald-300 font-medium">Jam Mulai</span>
+                    <p className="text-base font-black font-mono tabular-nums text-white mt-0.5">
+                      {activeCategory.startTime} WIB
+                    </p>
+                  </div>
+                  <div className="p-2.5 bg-white/10 rounded-xl border border-white/10">
+                    <span className="text-[10px] uppercase text-emerald-300 font-medium">Batas Terlambat</span>
+                    <p className="text-base font-black font-mono tabular-nums text-amber-300 mt-0.5">
+                      {cutoffStr} WIB
+                    </p>
+                  </div>
                 </div>
               </div>
-            </div>
-          )}
+            );
+          })()}
 
           {/* Live Scan Name History for selected session */}
           <div className="bg-white p-5 rounded-2xl border border-slate-200 shadow-sm">

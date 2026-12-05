@@ -215,6 +215,8 @@ export function Navbar({
                 <p className="text-[10px] text-slate-400 font-semibold capitalize">
                   {currentUser.role === 'walas'
                     ? `Walas${currentUser.assignedClassId ? ` (${currentUser.assignedClassId})` : ''}`
+                    : currentUser.role === 'siswa'
+                    ? `Siswa${currentUser.assignedClassId ? ` (${currentUser.assignedClassId})` : ''}`
                     : currentUser.role.replace('_', ' ')}
                 </p>
               </div>
@@ -229,6 +231,8 @@ export function Navbar({
                   <span className="inline-block mt-1 px-2 py-0.5 rounded text-[10px] font-bold bg-emerald-100 text-emerald-800 uppercase">
                     {currentUser.role === 'walas'
                       ? `WALAS${currentUser.assignedClassId ? ` · KELAS ${currentUser.assignedClassId}` : ''}`
+                      : currentUser.role === 'siswa'
+                      ? `SISWA${currentUser.assignedClassId ? ` · ${currentUser.assignedClassId}` : ''}`
                       : currentUser.role.replace('_', ' ')}
                   </span>
                 </div>
@@ -257,7 +261,7 @@ export function Navbar({
                     className="w-full text-left px-3 py-2 rounded-xl text-rose-600 hover:bg-rose-50 flex items-center gap-2 transition font-medium cursor-pointer"
                   >
                     <LogOut className="w-4 h-4" />
-                    <span>Keluar Portal Admin</span>
+                    <span>{currentUser.role === 'siswa' ? 'Keluar Portal Siswa' : 'Keluar Portal Admin'}</span>
                   </button>
                 </div>
               </div>

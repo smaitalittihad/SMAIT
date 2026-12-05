@@ -1,4 +1,4 @@
-export type UserRole = 'super_admin' | 'guru' | 'staf_tu' | 'walas';
+export type UserRole = 'super_admin' | 'guru' | 'staf_tu' | 'walas' | 'siswa';
 
 export interface UserSessionInfo {
   sessionId: string;
@@ -16,6 +16,7 @@ export interface User {
   username: string;
   name: string;
   role: UserRole;
+  studentId?: string;
   assignedClassId?: string;
   isAdmin?: boolean;
   approvalStatus?: 'pending' | 'approved' | 'rejected';
@@ -34,11 +35,23 @@ export interface User {
   activeSessions?: Record<string, UserSessionInfo>;
 }
 
+export interface OrganizationMeeting {
+  id: string;
+  title: string;
+  date: string; // YYYY-MM-DD
+  startTime: string; // HH:mm
+  endTime: string; // HH:mm
+  location?: string;
+  notes?: string;
+  createdAt: string;
+}
+
 export interface StudentOrganization {
   id: string;
   name: string;
   description?: string;
   memberStudentIds: string[];
+  meetings?: OrganizationMeeting[];
   createdAt: string;
 }
 
@@ -81,8 +94,10 @@ export interface AttendanceRecord {
   studentNis: string;
   studentName: string;
   classId: string;
-  categoryId: string; // references AttendanceCategory
+  categoryId: string; // references AttendanceCategory or org-*
   categoryName: string;
+  meetingId?: string;
+  meetingTitle?: string;
   date: string; // YYYY-MM-DD
   time: string; // HH:mm:ss
   status: AttendanceStatus;
@@ -220,4 +235,45 @@ export interface ExportCustomOptions {
   includeNotes: boolean;
   reportTitle: string;
   periodLabel: string;
+}
+
+export type StudentEditableField =
+  | 'name'
+  | 'nisn'
+  | 'gender'
+  | 'parentName'
+  | 'parentPhone'
+  | 'address';
+
+export interface StudentAccountRecord {
+  id: string; // same as studentId
+  studentId: string;
+  passwordHash?: string;
+  isCustomPassword?: boolean;
+  isOnline?: boolean;
+  lastLoginAt?: string;
+  lastSeenAt?: string;
+  activeSessionId?: string;
+  activeSessions?: Record<string, UserSessionInfo>;
+  updatedAt?: string;
+}
+
+export interface StudentPortalConfig {
+  editableFields: StudentEditableField[];
+  globalAnnouncementTitle?: string;
+  globalAnnouncementContent?: string;
+  globalAnnouncementUpdatedAt?: string;
+  globalAnnouncementAuthor?: string;
+}
+
+export interface StudentPersonalAnnouncement {
+  id: string; // same as studentId
+  studentId: string;
+  studentNis: string;
+  studentName: string;
+  classId: string;
+  title: string;
+  content: string;
+  updatedAt: string;
+  updatedBy: string;
 }

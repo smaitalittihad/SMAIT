@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { User, UserRole } from '../../types';
+import { Student, StudentAccountRecord, User, UserRole } from '../../types';
 import { SchoolLogo } from '../common/SchoolLogo';
 import { hashPassword, sanitizeDocId } from '../../services/crypto';
 import { DEFAULT_USERS } from '../../services/storage';
@@ -30,6 +30,8 @@ interface LoginModalProps {
   onRegisterUser?: (user: User) => Promise<void> | void;
   onGoogleAdminLogin?: () => Promise<{ email: string; accessToken: string } | null>;
   users: User[];
+  students?: Student[];
+  studentAccounts?: Record<string, StudentAccountRecord>;
   availableClasses?: string[];
   isDbSyncing?: boolean;
   schoolName?: string;
@@ -42,6 +44,8 @@ export function LoginModal({
   onRegisterUser,
   onGoogleAdminLogin,
   users,
+  students = [],
+  studentAccounts = {},
   availableClasses = [],
   isDbSyncing = false,
   schoolName = 'SMA IT AL ITTIHAD',
@@ -132,7 +136,40 @@ export function LoginModal({
       }
 
       if (!matched) {
-        setErrorMsg('Akun tidak ditemukan. Silakan periksa email/username atau daftar akun baru.');
+        // Check active student account by NIS
+        const matchedStudent = students.find(
+          (s) => s.status === 'aktif' && s.nis.trim().toLowerCase() === trimmedInput
+        );
+
+        if (matchedStudent) {
+          const acc = studentAccounts[matchedStudent.id];
+          if (acc?.isCustomPassword && acc?.passwordHash) {
+            const enteredHash = await hashPassword(password);
+            if (enteredHash !== acc.passwordHash) {
+              setErrorMsg('NIS atau kata sandi siswa tidak sesuai.');
+              return;
+            }
+          } else if (password.trim() !== matchedStudent.nis.trim()) {
+            setErrorMsg('NIS atau kata sandi awal siswa (gunakan NIS) tidak sesuai.');
+            return;
+          }
+
+          onLoginSuccess({
+            id: `stuacc-${matchedStudent.id}`,
+            username: matchedStudent.nis,
+            name: matchedStudent.name,
+            role: 'siswa',
+            studentId: matchedStudent.id,
+            assignedClassId: matchedStudent.classId,
+            isAdmin: false,
+            approvalStatus: 'approved',
+            allowedMenus: ['dashboard_siswa'],
+            lastLoginAt: new Date().toISOString(),
+          });
+          return;
+        }
+
+        setErrorMsg('Akun tidak ditemukan. Silakan periksa email/username/NIS atau daftar akun baru.');
         return;
       }
 
@@ -459,7 +496,7 @@ export function LoginModal({
               <form onSubmit={handleSubmit} className="space-y-4">
                 <div>
                   <label className="block text-xs font-bold text-slate-700 mb-1.5">
-                    Email atau Username
+                    Email / Username Admin atau NIS Siswa
                   </label>
                   <div className="relative">
                     <UserIcon className="w-4 h-4 text-slate-400 absolute left-3.5 top-3" />
@@ -468,7 +505,7 @@ export function LoginModal({
                       autoComplete="username"
                       value={usernameOrEmail}
                       onChange={(e) => setUsernameOrEmail(e.target.value)}
-                      placeholder="Masukkan email atau username..."
+                      placeholder="Masukkan email, username, atau NIS siswa..."
                       className="w-full pl-10 pr-3 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-sm text-slate-900 focus:bg-white focus:outline-none focus:ring-2 focus:ring-emerald-500"
                     />
                   </div>
@@ -498,6 +535,10 @@ export function LoginModal({
                     </button>
                   </div>
                 </div>
+
+                <p className="text-[11px] text-slate-500 bg-slate-50 px-3 py-2 rounded-xl border border-slate-200/80">
+                  Siswa aktif dapat langsung masuk menggunakan <b>NIS</b> sebagai username dan kata sandi awal.
+                </p>
 
                 <button
                   type="submit"

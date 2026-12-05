@@ -113,8 +113,17 @@ export function CategoryManager({
 
                   <div className="flex justify-between items-center text-slate-600">
                     <span>Batas Terlambat:</span>
-                    <span className="font-mono font-bold text-amber-600">
-                      Tanpa Toleransi ({cat.startTime} WIB)
+                    <span className="font-mono font-bold text-amber-600 tabular-nums">
+                      {(() => {
+                        const tol = Math.max(0, cat.lateToleranceMinutes || 0);
+                        const [h, m] = (cat.startTime || '07:00').split(':').map(Number);
+                        const total = (h || 0) * 60 + (m || 0) + tol;
+                        const hh = String(Math.floor(total / 60) % 24).padStart(2, '0');
+                        const mm = String(total % 60).padStart(2, '0');
+                        return tol > 0
+                          ? `+${tol} Mnt (${hh}:${mm} WIB)`
+                          : `Tanpa Toleransi (${cat.startTime} WIB)`;
+                      })()}
                     </span>
                   </div>
 

@@ -4,6 +4,7 @@ export const PRESENCE_STALE_MS = 45_000;
 
 export const TAB_DISPLAY_LABELS: Record<string, string> = {
   dashboard: 'Dashboard & Monitoring',
+  dashboard_siswa: 'Dashboard Siswa',
   walas: 'Menu Wali Kelas',
   scanner: 'Pindai QR Code',
   presensi: 'Presensi Harian',
@@ -11,6 +12,8 @@ export const TAB_DISPLAY_LABELS: Record<string, string> = {
   izin_sakit_alpa: 'Input Izin / Sakit / Alpa',
   rekap: 'Rekap Bulanan (PDF/XLS)',
   pengumuman: 'Pengumuman & Catatan',
+  student_admin: 'Pengaturan Akun Siswa',
+  student_announcements: 'Pengumuman Dashboard Siswa',
   database: 'Database & Upload Bersama',
   drive: 'Arsip Google Drive',
   siswa: 'Pengelolaan Siswa',

@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { useState, useEffect, useCallback, useRef } from 'react';
+import { useState, useEffect, useCallback, useRef, useMemo } from 'react';
 import {
   Student,
   AttendanceRecord,
@@ -20,6 +20,10 @@ import {
   AdminAlertType,
   AdminPresenceAlert,
   UserSessionInfo,
+  StudentEditableField,
+  StudentAccountRecord,
+  StudentPortalConfig,
+  StudentPersonalAnnouncement,
 } from './types';
 import { StorageService } from './services/storage';
 import { ApiSyncService } from './services/apiSyncService';
@@ -71,6 +75,9 @@ import { AbsentInputView } from './components/Attendance/AbsentInputView';
 import { OrganizationAttendanceView } from './components/Organization/OrganizationAttendanceView';
 import { WalasView } from './components/Walas/WalasView';
 import { AnnouncementsView } from './components/Announcements/AnnouncementsView';
+import { StudentDashboardView } from './components/StudentPortal/StudentDashboardView';
+import { StudentAccountManagerView } from './components/StudentPortal/StudentAccountManagerView';
+import { StudentAnnouncementManagerView } from './components/StudentPortal/StudentAnnouncementManagerView';
 
 const DEFAULT_ORGANIZATIONS: StudentOrganization[] = [
   {
@@ -96,6 +103,13 @@ export default function App() {
   const [syncLogs, setSyncLogs] = useState<SyncLog[]>(() => StorageService.getSyncLogs());
   const [notifications, setNotifications] = useState<NotificationLog[]>(() => StorageService.getNotifications());
   const [letterhead, setLetterhead] = useState<LetterheadConfig>(() => StorageService.getLetterhead());
+  const [studentAccounts, setStudentAccounts] = useState<Record<string, StudentAccountRecord>>({});
+  const [studentPortalConfig, setStudentPortalConfig] = useState<StudentPortalConfig>({
+    editableFields: [],
+  });
+  const [studentPersonalAnnouncements, setStudentPersonalAnnouncements] = useState<
+    Record<string, StudentPersonalAnnouncement>
+  >({});
 
   // Sync & UI States
   const [isDbSyncing, setIsDbSyncing] = useState<boolean>(true);
@@ -129,6 +143,8 @@ export default function App() {
   currentUserRef.current = currentUser;
   const usersRef = useRef<User[]>(users);
   usersRef.current = users;
+  const studentAccountsRef = useRef<Record<string, StudentAccountRecord>>(studentAccounts);
+  studentAccountsRef.current = studentAccounts;
   const isDriveLoggingInRef = useRef<boolean>(isDriveLoggingIn);
   isDriveLoggingInRef.current = isDriveLoggingIn;
   const isPrintingRef = useRef<boolean>(false);
@@ -157,7 +173,7 @@ export default function App() {
         keepalive?: boolean;
       }
     ) => {
-      if (targetUser.role === 'super_admin') return;
+      if (targetUser.role === 'super_admin' || targetUser.role === 'siswa') return;
       const now = Date.now();
       const dedupeKey = `${targetUser.id}:${type}`;
       const lastSent = lastAlertSentAtRef.current[dedupeKey] || 0;
@@ -239,6 +255,57 @@ export default function App() {
         lastSeenAt: nowIso,
         screenInfo: splitCheck.screenInfo,
       };
+
+      if (userObj.role === 'siswa' && userObj.studentId) {
+        const studentId = userObj.studentId;
+        const existingAcc = studentAccountsRef.current[studentId];
+        const nextStuSessions: Record<string, UserSessionInfo> = {
+          ...(existingAcc?.activeSessions || {}),
+          [sessionIdRef.current]: sessionObj,
+        };
+        const hasAnyActiveStu = Object.values(nextStuSessions).some((s) => s?.isActive);
+
+        setStudentAccounts((prev) => {
+          const prevAcc = prev[studentId] || {
+            id: studentId,
+            studentId,
+            isCustomPassword: false,
+          };
+          return {
+            ...prev,
+            [studentId]: {
+              ...prevAcc,
+              isOnline: hasAnyActiveStu,
+              lastSeenAt: nowIso,
+              activeSessionId: sessionIdRef.current,
+              activeSessions: {
+                ...(prevAcc.activeSessions || {}),
+                [sessionIdRef.current]: sessionObj,
+              },
+            },
+          };
+        });
+
+        FirestoreService.updateStudentAccountPresence(studentId, {
+          isOnline: hasAnyActiveStu,
+          lastSeenAt: nowIso,
+          activeSessionId: sessionIdRef.current,
+          activeSessions: {
+            [sessionIdRef.current]: sessionObj,
+          },
+        }).catch(console.warn);
+
+        if (!isActiveNow || useKeepalive) {
+          FirestoreService.updateStudentAccountPresenceKeepalive(studentId, {
+            isOnline: hasAnyActiveStu,
+            lastSeenAt: nowIso,
+            activeSessionId: sessionIdRef.current,
+            sessionId: sessionIdRef.current,
+            sessionInfo: sessionObj,
+          });
+        }
+        return splitCheck;
+      }
 
       const existingMap = userObj.activeSessions || {};
       const nextSessionsMap: Record<string, UserSessionInfo> = {
@@ -608,9 +675,9 @@ export default function App() {
     };
   }, [currentUser?.id, emitPresenceAlert]);
 
-  // Detect dual/multi-place login (2+ active sessions on the same account)
+  // Detect dual/multi-place login (2+ active sessions on the same admin account)
   useEffect(() => {
-    if (!currentUser?.id) return;
+    if (!currentUser?.id || currentUser.role === 'siswa') return;
     const me = users.find((u) => u.id === currentUser.id) || currentUser;
     const summary = getUserPresenceSummary(me, currentUser.id);
     if (summary.isMultiLogin && !lastMultiLoginRef.current) {
@@ -733,6 +800,7 @@ export default function App() {
         // Keep currentUser metadata in sync if updated by another admin
         setCurrentUser((prev) => {
           if (!prev) return null;
+          if (prev.role === 'siswa') return prev;
           const updated = remoteUsers.find((u) => u.id === prev.id);
           if (!updated) return null;
           if (
@@ -750,6 +818,24 @@ export default function App() {
 
     const unsubStudents = FirestoreService.subscribeStudents((remoteStudents) => {
       setStudents(remoteStudents);
+      setCurrentUser((prev) => {
+        if (!prev || prev.role !== 'siswa' || !prev.studentId) return prev;
+        const matched = remoteStudents.find((s) => s.id === prev.studentId);
+        if (!matched || matched.status !== 'aktif') return null;
+        if (
+          matched.name !== prev.name ||
+          matched.classId !== prev.assignedClassId ||
+          matched.nis !== prev.username
+        ) {
+          return {
+            ...prev,
+            name: matched.name,
+            username: matched.nis,
+            assignedClassId: matched.classId,
+          };
+        }
+        return prev;
+      });
     });
 
     const unsubAttendance = FirestoreService.subscribeAttendance((remoteAttendance) => {
@@ -784,6 +870,20 @@ export default function App() {
       }
     });
 
+    const unsubStudentAccounts = FirestoreService.subscribeStudentAccounts((remoteAccs) => {
+      setStudentAccounts(remoteAccs);
+    });
+
+    const unsubStudentPortalConfig = FirestoreService.subscribeStudentPortalConfig((remoteCfg) => {
+      setStudentPortalConfig(remoteCfg);
+    });
+
+    const unsubStudentPersonalAnnouncements = FirestoreService.subscribeStudentPersonalAnnouncements(
+      (remoteAnns) => {
+        setStudentPersonalAnnouncements(remoteAnns);
+      }
+    );
+
     return () => {
       active = false;
       unsubUsers();
@@ -795,6 +895,9 @@ export default function App() {
       unsubAnnouncements();
       unsubPresenceAlerts();
       unsubLetterhead();
+      unsubStudentAccounts();
+      unsubStudentPortalConfig();
+      unsubStudentPersonalAnnouncements();
     };
   }, []);
 
@@ -854,14 +957,23 @@ export default function App() {
     return () => clearInterval(timer);
   }, [currentUser, apiConfig, students, attendanceRecords]);
 
-  const totalAlpaToday = attendanceRecords.filter(
+  // Keep organization/OSIS attendance strictly isolated inside the Organization menu
+  const academicRecords = useMemo(
+    () => attendanceRecords.filter((r) => !r.categoryId.startsWith('org-')),
+    [attendanceRecords]
+  );
+
+  const totalAlpaToday = academicRecords.filter(
     (r) => r.date === todayStr && r.status === 'alpa' && !r.notifiedParent
   ).length;
 
-  // Attendance Handlers (deterministic 1 record per student + category + date)
+  // Attendance Handlers (deterministic 1 record per student + category/meeting + date)
   const handleAddAttendance = useCallback((recordData: Omit<AttendanceRecord, 'id'>) => {
+    const scopeKey = recordData.meetingId
+      ? `${recordData.categoryId}_${recordData.meetingId}`
+      : recordData.categoryId;
     const deterministicId = sanitizeDocId(
-      `${recordData.studentId}_${recordData.categoryId}_${recordData.date}`,
+      `${recordData.studentId}_${scopeKey}_${recordData.date}`,
       'att'
     );
     const newRecord: AttendanceRecord = {
@@ -875,6 +987,7 @@ export default function App() {
           !(
             r.studentId === newRecord.studentId &&
             r.categoryId === newRecord.categoryId &&
+            (r.meetingId || '') === (newRecord.meetingId || '') &&
             r.date === newRecord.date
           )
       );
@@ -885,10 +998,13 @@ export default function App() {
 
   const handleBatchAddAttendance = useCallback(async (recordsData: Omit<AttendanceRecord, 'id'>[]) => {
     if (recordsData.length === 0) return;
-    const newRecords: AttendanceRecord[] = recordsData.map((rec) => ({
-      ...rec,
-      id: sanitizeDocId(`${rec.studentId}_${rec.categoryId}_${rec.date}`, 'att'),
-    }));
+    const newRecords: AttendanceRecord[] = recordsData.map((rec) => {
+      const scopeKey = rec.meetingId ? `${rec.categoryId}_${rec.meetingId}` : rec.categoryId;
+      return {
+        ...rec,
+        id: sanitizeDocId(`${rec.studentId}_${scopeKey}_${rec.date}`, 'att'),
+      };
+    });
     const newIdSet = new Set(newRecords.map((r) => r.id));
     setAttendanceRecords((prev) => {
       const remaining = prev.filter((r) => !newIdSet.has(r.id));
@@ -1167,6 +1283,104 @@ export default function App() {
     await FirestoreService.deleteAnnouncement(annId).catch(console.warn);
   }, []);
 
+  // Student Portal & Accounts Handlers
+  const handleSaveStudentAccount = useCallback(async (account: StudentAccountRecord) => {
+    setStudentAccounts((prev) => ({
+      ...prev,
+      [account.studentId]: account,
+    }));
+    await FirestoreService.saveStudentAccount(account).catch(console.warn);
+  }, []);
+
+  const handleSaveStudentPortalConfig = useCallback(async (config: StudentPortalConfig) => {
+    setStudentPortalConfig(config);
+    await FirestoreService.saveStudentPortalConfig(config).catch(console.warn);
+  }, []);
+
+  const handleSavePersonalAnnouncement = useCallback(
+    async (item: StudentPersonalAnnouncement) => {
+      setStudentPersonalAnnouncements((prev) => ({
+        ...prev,
+        [item.studentId]: item,
+      }));
+      await FirestoreService.saveStudentPersonalAnnouncement(item).catch(console.warn);
+    },
+    []
+  );
+
+  const handleBatchSavePersonalAnnouncements = useCallback(
+    async (items: StudentPersonalAnnouncement[]) => {
+      if (items.length === 0) return;
+      setStudentPersonalAnnouncements((prev) => {
+        const next = { ...prev };
+        items.forEach((it) => {
+          next[it.studentId] = it;
+        });
+        return next;
+      });
+      await FirestoreService.batchSaveStudentPersonalAnnouncements(items).catch(console.warn);
+    },
+    []
+  );
+
+  const handleDeletePersonalAnnouncement = useCallback(async (studentId: string) => {
+    setStudentPersonalAnnouncements((prev) => {
+      const next = { ...prev };
+      delete next[studentId];
+      return next;
+    });
+    await FirestoreService.deleteStudentPersonalAnnouncement(studentId).catch(console.warn);
+  }, []);
+
+  const handleStudentChangePassword = useCallback(
+    async (studentId: string, newPasswordHash: string) => {
+      const existing = studentAccountsRef.current[studentId] || {
+        id: studentId,
+        studentId,
+        isCustomPassword: false,
+      };
+      const updatedAcc: StudentAccountRecord = {
+        ...existing,
+        id: studentId,
+        studentId,
+        isCustomPassword: true,
+        passwordHash: newPasswordHash,
+        updatedAt: new Date().toISOString(),
+      };
+      await handleSaveStudentAccount(updatedAcc);
+    },
+    [handleSaveStudentAccount]
+  );
+
+  const handleStudentUpdateOwnProfile = useCallback(
+    async (studentId: string, updates: Partial<Student>) => {
+      const allowedSet = new Set<StudentEditableField>(studentPortalConfig.editableFields || []);
+      const safeUpdates: Partial<Student> = {};
+      if (allowedSet.has('name') && updates.name !== undefined) safeUpdates.name = updates.name;
+      if (allowedSet.has('nisn') && updates.nisn !== undefined) safeUpdates.nisn = updates.nisn;
+      if (allowedSet.has('gender') && updates.gender !== undefined) safeUpdates.gender = updates.gender;
+      if (allowedSet.has('parentName') && updates.parentName !== undefined) {
+        safeUpdates.parentName = updates.parentName;
+      }
+      if (allowedSet.has('parentPhone') && updates.parentPhone !== undefined) {
+        safeUpdates.parentPhone = updates.parentPhone;
+      }
+      if (allowedSet.has('address') && updates.address !== undefined) {
+        safeUpdates.address = updates.address;
+      }
+      if (Object.keys(safeUpdates).length === 0) return;
+      handleUpdateStudent(studentId, safeUpdates);
+      if (safeUpdates.name) {
+        setCurrentUser((prev) =>
+          prev && prev.role === 'siswa' && prev.studentId === studentId
+            ? { ...prev, name: safeUpdates.name || prev.name }
+            : prev
+        );
+      }
+    },
+    [studentPortalConfig.editableFields, handleUpdateStudent]
+  );
+
   // Category Handlers
   const handleAddCategory = useCallback((cat: Omit<AttendanceCategory, 'id'>) => {
     const newCat: AttendanceCategory = {
@@ -1266,51 +1480,90 @@ export default function App() {
   const handleLogout = useCallback(() => {
     if (currentUser?.id) {
       const nowIso = new Date().toISOString();
-      const existingSessions = currentUser.activeSessions || {};
-      const updatedSessions: Record<string, UserSessionInfo> = {
-        ...existingSessions,
-        [sessionIdRef.current]: {
-          sessionId: sessionIdRef.current,
-          deviceLabel: deviceLabelRef.current,
-          isActive: false,
-          isSplitScreen: false,
+      if (currentUser.role === 'siswa' && currentUser.studentId) {
+        const studentId = currentUser.studentId;
+        const existingStuAcc = studentAccountsRef.current[studentId];
+        const updatedStuSessions: Record<string, UserSessionInfo> = {
+          ...(existingStuAcc?.activeSessions || {}),
+          [sessionIdRef.current]: {
+            sessionId: sessionIdRef.current,
+            deviceLabel: deviceLabelRef.current,
+            isActive: false,
+            isSplitScreen: false,
+            lastSeenAt: nowIso,
+          },
+        };
+        const hasOtherActive = Object.values(updatedStuSessions).some((s) => s?.isActive);
+        setStudentAccounts((prev) => {
+          const prevAcc = prev[studentId] || {
+            id: studentId,
+            studentId,
+            isCustomPassword: false,
+          };
+          return {
+            ...prev,
+            [studentId]: {
+              ...prevAcc,
+              isOnline: hasOtherActive,
+              lastSeenAt: nowIso,
+              activeSessions: updatedStuSessions,
+            },
+          };
+        });
+        FirestoreService.updateStudentAccountPresence(studentId, {
+          isOnline: hasOtherActive,
           lastSeenAt: nowIso,
-        },
-      };
-      const summary = getUserPresenceSummary(
-        { ...currentUser, activeSessions: updatedSessions },
-        currentUser.id,
-        Date.now(),
-        false
-      );
+          activeSessions: {
+            [sessionIdRef.current]: updatedStuSessions[sessionIdRef.current],
+          },
+        }).catch(console.warn);
+      } else {
+        const existingSessions = currentUser.activeSessions || {};
+        const updatedSessions: Record<string, UserSessionInfo> = {
+          ...existingSessions,
+          [sessionIdRef.current]: {
+            sessionId: sessionIdRef.current,
+            deviceLabel: deviceLabelRef.current,
+            isActive: false,
+            isSplitScreen: false,
+            lastSeenAt: nowIso,
+          },
+        };
+        const summary = getUserPresenceSummary(
+          { ...currentUser, activeSessions: updatedSessions },
+          currentUser.id,
+          Date.now(),
+          false
+        );
 
-      setUsers((prev) =>
-        prev.map((u) =>
-          u.id === currentUser.id
-            ? {
-                ...u,
-                isOnline: summary.isOnline,
-                isSplitScreen: summary.isSplitScreen,
-                lastSeenAt: nowIso,
-                activeSessions: updatedSessions,
-              }
-            : u
-        )
-      );
-      FirestoreService.updateUserPresence(currentUser.id, {
-        isOnline: summary.isOnline,
-        isSplitScreen: summary.isSplitScreen,
-        lastSeenAt: nowIso,
-        activeSessions: {
-          [sessionIdRef.current]: updatedSessions[sessionIdRef.current],
-        },
-      }).catch(console.warn);
-      emitPresenceAlert(
-        currentUser,
-        'logout',
-        `${currentUser.name} keluar (Logout) dari sesi portal.`,
-        { force: true }
-      );
+        setUsers((prev) =>
+          prev.map((u) =>
+            u.id === currentUser.id
+              ? {
+                  ...u,
+                  isOnline: summary.isOnline,
+                  isSplitScreen: summary.isSplitScreen,
+                  lastSeenAt: nowIso,
+                  activeSessions: updatedSessions,
+                }
+              : u
+          )
+        );
+        FirestoreService.updateUserPresence(currentUser.id, {
+          isOnline: summary.isOnline,
+          isSplitScreen: summary.isSplitScreen,
+          lastSeenAt: nowIso,
+          activeSessions: {
+            [sessionIdRef.current]: updatedSessions[sessionIdRef.current],
+          },
+        }).catch(console.warn);
+        emitPresenceAlert(
+          currentUser,
+          'logout',
+          `${currentUser.name} keluar (Logout) dari sesi portal.`,
+          { force: true }
+        );
+      }
     }
     setCurrentUser(null);
     setCurrentTab('dashboard');
@@ -1329,11 +1582,13 @@ export default function App() {
   const isSuperAdmin = currentUser?.role === 'super_admin';
   const allowedMenus = getUserAllowedMenus(currentUser);
   const canAccessTab = (tab: string): boolean => {
-    if (isSuperAdmin) return true;
+    if (isSuperAdmin) return tab !== 'dashboard_siswa';
     return allowedMenus.has(tab);
   };
   const fallbackTab =
-    currentUser?.role === 'walas' && allowedMenus.has('walas')
+    currentUser?.role === 'siswa'
+      ? 'dashboard_siswa'
+      : currentUser?.role === 'walas' && allowedMenus.has('walas')
       ? 'walas'
       : Array.from(allowedMenus)[0] || 'dashboard';
   const effectiveTab =
@@ -1372,6 +1627,39 @@ export default function App() {
       lastSeenAt: nowIso,
       screenInfo: splitRes.screenInfo,
     };
+
+    if (currentUser.role === 'siswa' && currentUser.studentId) {
+      const studentId = currentUser.studentId;
+      setStudentAccounts((prev) => {
+        const prevAcc = prev[studentId] || {
+          id: studentId,
+          studentId,
+          isCustomPassword: false,
+        };
+        return {
+          ...prev,
+          [studentId]: {
+            ...prevAcc,
+            isOnline: isVisible,
+            lastSeenAt: nowIso,
+            activeSessionId: sessionIdRef.current,
+            activeSessions: {
+              ...(prevAcc.activeSessions || {}),
+              [sessionIdRef.current]: sessionObj,
+            },
+          },
+        };
+      });
+      FirestoreService.updateStudentAccountPresence(studentId, {
+        isOnline: isVisible,
+        lastSeenAt: nowIso,
+        activeSessionId: sessionIdRef.current,
+        activeSessions: {
+          [sessionIdRef.current]: sessionObj,
+        },
+      }).catch(console.warn);
+      return;
+    }
 
     setUsers((prev) =>
       prev.map((u) =>
@@ -1416,7 +1704,9 @@ export default function App() {
 
   const availableClasses = Array.from(new Set(students.map((s) => s.classId))).sort();
   const pendingUsersCount = users.filter((u) => u.approvalStatus === 'pending').length;
-  const monitoredPresenceAlerts = presenceAlerts.filter((a) => a.userRole !== 'super_admin');
+  const monitoredPresenceAlerts = presenceAlerts.filter(
+    (a) => a.userRole !== 'super_admin' && a.userRole !== 'siswa'
+  );
   const unreadAlertsCount = monitoredPresenceAlerts.filter((a) => !a.isRead).length;
   const livePopupAlert = isSuperAdmin
     ? monitoredPresenceAlerts.find(
@@ -1476,6 +1766,8 @@ export default function App() {
     return (
       <LoginModal
         users={users}
+        students={students}
+        studentAccounts={studentAccounts}
         availableClasses={availableClasses}
         isDbSyncing={isDbSyncing}
         schoolName={letterhead.schoolName}
@@ -1494,6 +1786,52 @@ export default function App() {
             lastSeenAt: nowIso,
             screenInfo: splitCheck.screenInfo,
           };
+
+          if (loggedAdmin.role === 'siswa' && loggedAdmin.studentId) {
+            const studentId = loggedAdmin.studentId;
+            const studentUser: User = {
+              ...loggedAdmin,
+              isOnline: true,
+              lastLoginAt: nowIso,
+              lastSeenAt: nowIso,
+              activeSessionId: sessionIdRef.current,
+              activeSessions: { [sessionIdRef.current]: freshSession },
+            };
+            setCurrentUser(studentUser);
+            setCurrentTab('dashboard_siswa');
+            setStudentAccounts((prev) => {
+              const prevAcc = prev[studentId] || {
+                id: studentId,
+                studentId,
+                isCustomPassword: false,
+              };
+              return {
+                ...prev,
+                [studentId]: {
+                  ...prevAcc,
+                  isOnline: true,
+                  lastLoginAt: nowIso,
+                  lastSeenAt: nowIso,
+                  activeSessionId: sessionIdRef.current,
+                  activeSessions: {
+                    ...(prevAcc.activeSessions || {}),
+                    [sessionIdRef.current]: freshSession,
+                  },
+                },
+              };
+            });
+            FirestoreService.updateStudentAccountPresence(studentId, {
+              isOnline: true,
+              lastLoginAt: nowIso,
+              lastSeenAt: nowIso,
+              activeSessionId: sessionIdRef.current,
+              activeSessions: {
+                [sessionIdRef.current]: freshSession,
+              },
+            }).catch(console.warn);
+            return;
+          }
+
           const mergedSessions: Record<string, UserSessionInfo> = {
             ...(loggedAdmin.activeSessions || {}),
             [sessionIdRef.current]: freshSession,
@@ -1700,11 +2038,33 @@ export default function App() {
             isDesktopSidebarOpen ? 'lg:pl-64' : 'lg:pl-0'
           } p-4 md:p-6 lg:p-8 w-full transition-[padding] duration-200`}
         >
+          {effectiveTab === 'dashboard_siswa' && canAccessTab('dashboard_siswa') && (
+            <StudentDashboardView
+              currentUser={currentUser}
+              student={
+                students.find((s) => s.id === currentUser.studentId) || null
+              }
+              studentAccount={
+                currentUser.studentId ? studentAccounts[currentUser.studentId] : undefined
+              }
+              attendanceRecords={academicRecords}
+              categories={categories}
+              portalConfig={studentPortalConfig}
+              personalAnnouncement={
+                currentUser.studentId
+                  ? studentPersonalAnnouncements[currentUser.studentId] || null
+                  : null
+              }
+              onChangePassword={handleStudentChangePassword}
+              onUpdateOwnProfile={handleStudentUpdateOwnProfile}
+            />
+          )}
+
           {effectiveTab === 'dashboard' && canAccessTab('dashboard') && (
             <DashboardView
               students={students}
               categories={categories}
-              attendanceRecords={attendanceRecords}
+              attendanceRecords={academicRecords}
               announcements={announcements}
               currentUser={currentUser}
               onNavigate={(tab) => setCurrentTab(tab)}
@@ -1730,7 +2090,7 @@ export default function App() {
               currentUser={currentUser}
               students={students}
               categories={categories}
-              attendanceRecords={attendanceRecords}
+              attendanceRecords={academicRecords}
               onAddAttendance={handleAddAttendance}
               onSendWhatsApp={handleSendSingleWhatsApp}
               onNavigateRekap={
@@ -1743,7 +2103,7 @@ export default function App() {
             <QrScannerView
               students={students}
               categories={categories.filter((c) => c.isActive)}
-              attendanceRecords={attendanceRecords}
+              attendanceRecords={academicRecords}
               onAddAttendance={handleAddAttendance}
               currentUserRole={currentUser.name}
             />
@@ -1751,7 +2111,7 @@ export default function App() {
 
           {effectiveTab === 'presensi' && canAccessTab('presensi') && (
             <AttendanceTable
-              records={attendanceRecords}
+              records={academicRecords}
               students={students}
               categories={categories}
               currentUserId={currentUser.name}
@@ -1794,7 +2154,7 @@ export default function App() {
             <AbsentInputView
               students={students}
               categories={categories}
-              attendanceRecords={attendanceRecords}
+              attendanceRecords={academicRecords}
               currentUserId={currentUser.name}
               initialClassFilter={absentClassFilter}
               onAddRecord={handleAddAttendance}
@@ -1808,7 +2168,7 @@ export default function App() {
           {effectiveTab === 'rekap' && canAccessTab('rekap') && (
             <MonthlyRecapMatrix
               students={students}
-              records={attendanceRecords}
+              records={academicRecords}
               categories={categories}
               letterhead={letterhead}
               onUpdateLetterhead={handleUpdateLetterhead}
@@ -1832,7 +2192,7 @@ export default function App() {
           {effectiveTab === 'database' && canAccessTab('database') && (
             <DatabaseManagerView
               students={students}
-              attendanceRecords={attendanceRecords}
+              attendanceRecords={academicRecords}
               categories={categories}
               users={users}
               uploads={uploads}
@@ -1852,7 +2212,7 @@ export default function App() {
               onSignIn={handleDriveSignIn}
               onSignOut={handleDriveSignOut}
               students={students}
-              records={attendanceRecords}
+              records={academicRecords}
               categories={categories}
               letterhead={letterhead}
             />
@@ -1862,7 +2222,7 @@ export default function App() {
             <StudentList
               students={students}
               letterhead={letterhead}
-              attendanceRecords={attendanceRecords}
+              attendanceRecords={academicRecords}
               onAddStudent={handleAddStudent}
               onUpdateStudent={handleUpdateStudent}
               onDeleteStudent={handleDeleteStudent}
@@ -1885,11 +2245,35 @@ export default function App() {
           {effectiveTab === 'notifikasi' && canAccessTab('notifikasi') && (
             <ParentNotificationCenter
               students={students}
-              records={attendanceRecords}
+              records={academicRecords}
               categories={categories}
               notifications={notifications}
               onSendBatchNotification={handleSendBatchWhatsApp}
               onSendSingleNotification={handleSendSingleWhatsApp}
+            />
+          )}
+
+          {effectiveTab === 'student_admin' && canAccessTab('student_admin') && (
+            <StudentAccountManagerView
+              students={students}
+              studentAccounts={studentAccounts}
+              portalConfig={studentPortalConfig}
+              isSuperAdmin={isSuperAdmin}
+              onSaveStudentAccount={handleSaveStudentAccount}
+              onSavePortalConfig={handleSaveStudentPortalConfig}
+            />
+          )}
+
+          {effectiveTab === 'student_announcements' && canAccessTab('student_announcements') && (
+            <StudentAnnouncementManagerView
+              students={students}
+              portalConfig={studentPortalConfig}
+              personalAnnouncements={studentPersonalAnnouncements}
+              currentUserName={currentUser.name}
+              onSavePortalConfig={handleSaveStudentPortalConfig}
+              onSavePersonalAnnouncement={handleSavePersonalAnnouncement}
+              onBatchSavePersonalAnnouncements={handleBatchSavePersonalAnnouncements}
+              onDeletePersonalAnnouncement={handleDeletePersonalAnnouncement}
             />
           )}
 
@@ -1898,7 +2282,7 @@ export default function App() {
               config={apiConfig}
               logs={syncLogs}
               students={students}
-              attendance={attendanceRecords}
+              attendance={academicRecords}
               onSaveConfig={(cfg) => setApiConfig(cfg)}
               onSyncComplete={(cfg) => {
                 setApiConfig(cfg);
@@ -1911,7 +2295,7 @@ export default function App() {
             <UserManagement
               users={users}
               students={students}
-              attendanceRecords={attendanceRecords}
+              attendanceRecords={academicRecords}
               currentUser={currentUser}
               presenceAlerts={monitoredPresenceAlerts}
               proctorSoundEnabled={proctorSoundEnabled}

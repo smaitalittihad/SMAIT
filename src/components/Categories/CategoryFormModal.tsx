@@ -69,7 +69,7 @@ export function CategoryFormModal({ category, onSave, onClose }: CategoryFormMod
     onSave({
       ...(category ? { id: category.id } : {}),
       ...formData,
-      lateToleranceMinutes: 0,
+      lateToleranceMinutes: Math.max(0, Math.min(180, Number(formData.lateToleranceMinutes) || 0)),
       code: formData.code.toUpperCase().replace(/\s+/g, '_'),
     });
   };
@@ -167,11 +167,21 @@ export function CategoryFormModal({ category, onSave, onClose }: CategoryFormMod
 
             <div>
               <label className="block text-xs font-semibold text-slate-700 mb-1">
-                Batas Keterlambatan
+                Toleransi Telat (Menit)
               </label>
-              <div className="px-3 py-2 bg-amber-50 border border-amber-200 rounded-xl text-xs font-bold text-amber-800">
-                Tanpa Toleransi (0 Mnt)
-              </div>
+              <input
+                type="number"
+                min={0}
+                max={180}
+                value={formData.lateToleranceMinutes}
+                onChange={(e) =>
+                  setFormData({
+                    ...formData,
+                    lateToleranceMinutes: Math.max(0, Math.min(180, Number(e.target.value) || 0)),
+                  })
+                }
+                className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-sm font-mono tabular-nums focus:outline-none focus:ring-2 focus:ring-emerald-500"
+              />
             </div>
           </div>
 

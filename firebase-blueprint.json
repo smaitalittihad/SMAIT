@@ -33,6 +33,8 @@
         "classId": { "type": "string", "maxLength": 50 },
         "categoryId": { "type": "string", "maxLength": 128 },
         "categoryName": { "type": "string", "maxLength": 150 },
+        "meetingId": { "type": "string", "maxLength": 128 },
+        "meetingTitle": { "type": "string", "maxLength": 150 },
         "date": { "type": "string", "maxLength": 30 },
         "time": { "type": "string", "maxLength": 30 },
         "status": { "type": "string", "enum": ["hadir", "terlambat", "izin", "sakit", "alpa"] },
@@ -101,7 +103,7 @@
     },
     "/settings/{settingId}": {
       "schema": { "$ref": "#/entities/LetterheadConfig" },
-      "description": "Kop surat, system init, synced admin accounts (usr-*), shared upload batches (upl-*), organizations (org-*), shared announcements/notes (ann-*), and admin session alerts (alt-*)"
+      "description": "Kop surat, system init, synced admin accounts (usr-*), shared upload batches (upl-*), organizations & meetings (org-*), shared announcements/notes (ann-*), admin session alerts (alt-*), student portal accounts (stuacc-*), student personal announcements (stuann-*), and student_portal_config"
     }
   }
 }

@@ -19,6 +19,7 @@ import {
   Award,
   GraduationCap,
   Megaphone,
+  UserCog,
 } from 'lucide-react';
 
 interface SidebarProps {
@@ -54,6 +55,13 @@ export function Sidebar({
   const allowedMenus = getUserAllowedMenus(currentUser);
 
   const navItems = [
+    {
+      id: 'dashboard_siswa',
+      label: 'Dashboard Siswa',
+      icon: <GraduationCap className="w-4 h-4 text-amber-400" />,
+      badge: currentUser.assignedClassId || undefined,
+      superAdminOnly: false,
+    },
     {
       id: 'dashboard',
       label: 'Dashboard & Monitoring',
@@ -155,6 +163,20 @@ export function Sidebar({
       superAdminOnly: true,
     },
     {
+      id: 'student_admin',
+      label: 'Pengaturan Akun Siswa',
+      icon: <UserCog className="w-4 h-4 text-emerald-400" />,
+      badge: undefined,
+      superAdminOnly: false,
+    },
+    {
+      id: 'student_announcements',
+      label: 'Pengumuman Siswa',
+      icon: <Megaphone className="w-4 h-4 text-emerald-400" />,
+      badge: undefined,
+      superAdminOnly: false,
+    },
+    {
       id: 'akses',
       label: 'Kontrol & Kelola Admin',
       icon: <ShieldCheck className="w-4 h-4" />,
@@ -168,7 +190,15 @@ export function Sidebar({
           : undefined,
       superAdminOnly: true,
     },
-  ].filter((item) => isSuperAdmin || (!item.superAdminOnly && allowedMenus.has(item.id)));
+  ].filter((item) => {
+    if (currentUser.role === 'siswa') {
+      return item.id === 'dashboard_siswa';
+    }
+    if (item.id === 'dashboard_siswa') {
+      return false;
+    }
+    return isSuperAdmin || (!item.superAdminOnly && allowedMenus.has(item.id));
+  });
 
   return (
     <>
@@ -283,6 +313,8 @@ export function Sidebar({
               <p className="text-[10px] text-amber-400 font-medium capitalize truncate">
                 {currentUser.role === 'walas'
                   ? `Walas${currentUser.assignedClassId ? ` · Kelas ${currentUser.assignedClassId}` : ''}`
+                  : currentUser.role === 'siswa'
+                  ? `Siswa${currentUser.assignedClassId ? ` · ${currentUser.assignedClassId}` : ''}`
                   : currentUser.role.replace('_', ' ')}
               </p>
             </div>
