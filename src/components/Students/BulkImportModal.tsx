@@ -70,6 +70,17 @@ export function BulkImportModal({ onImport, onClose }: BulkImportModalProps) {
         const parentName = String(row['Nama Orang Tua'] || row['Nama Wali'] || row['Ortu'] || '-').trim();
         const parentPhone = String(row['No WhatsApp Ortu'] || row['No WA'] || row['Telepon'] || row['No HP'] || '081234567890').trim();
         const address = String(row['Alamat'] || row['Domisili'] || '').trim();
+        const rawStatus = String(row['Status'] || row['status'] || 'aktif').trim().toLowerCase();
+        const status: Student['status'] =
+          rawStatus === 'lulus' || rawStatus === 'alumni' || rawStatus === 'sudah lulus'
+            ? 'lulus'
+            : rawStatus === 'mutasi' || rawStatus === 'pindah'
+            ? 'mutasi'
+            : rawStatus === 'nonaktif' || rawStatus === 'non-aktif' || rawStatus === 'cuti'
+            ? 'nonaktif'
+            : 'aktif';
+        const graduationYear = String(row['Tahun Lulus'] || row['Angkatan Lulus'] || '').trim();
+        const graduationNote = String(row['Keterangan Lulus'] || row['Keterangan Kelulusan'] || '').trim();
 
         if (name && nis) {
           studentsList.push({
@@ -81,7 +92,15 @@ export function BulkImportModal({ onImport, onClose }: BulkImportModalProps) {
             parentName,
             parentPhone,
             address,
-            status: 'aktif',
+            status,
+            ...(status === 'lulus'
+              ? {
+                  graduationYear: graduationYear || String(new Date().getFullYear()),
+                  graduationNote:
+                    graduationNote ||
+                    `Lulus Tahun ${graduationYear || new Date().getFullYear()}`,
+                }
+              : {}),
           });
         }
       }

@@ -2,9 +2,15 @@ import React, { useState, useEffect } from 'react';
 import { Student, StudentAccountRecord, User, UserRole } from '../../types';
 import { SchoolLogo } from '../common/SchoolLogo';
 import { hashPassword, sanitizeDocId } from '../../services/crypto';
+import { FirestoreService } from '../../services/firestoreService';
 import { DEFAULT_USERS } from '../../services/storage';
 import { DEFAULT_REGULAR_ADMIN_MENUS, DEFAULT_WALAS_MENUS } from '../../utils/permissions';
 import { getLocalDateStr } from '../../utils/dateUtils';
+import {
+  MAX_REGISTRATIONS_PER_DEVICE_PER_DAY,
+  readLocalDailyRegistrations,
+  writeLocalDailyRegistrations,
+} from '../../utils/deviceRegistrationLimit';
 import {
   Lock,
   User as UserIcon,
@@ -20,6 +26,8 @@ import {
   CheckCircle,
   Maximize2,
   Minimize2,
+  GraduationCap,
+  ShieldAlert,
 } from 'lucide-react';
 
 const PRIMARY_ADMIN_EMAIL = 'alkis.saputra48@guru.sma.belajar.id';
@@ -28,6 +36,11 @@ const PRIMARY_ALKIS_DIGEST = '1485345f298cbc9e7381a18f4d08710fd30e67da5f0613d713
 interface LoginModalProps {
   onLoginSuccess: (user: User, driveToken?: string) => void;
   onRegisterUser?: (user: User) => Promise<void> | void;
+  onRegisterStudent?: (payload: {
+    existingStudent?: Student;
+    newStudentData?: Omit<Student, 'id' | 'qrCodeData' | 'createdDate'>;
+    passwordHash: string;
+  }) => Promise<Student | void> | Student | void;
   onGoogleAdminLogin?: () => Promise<{ email: string; accessToken: string } | null>;
   users: User[];
   students?: Student[];
@@ -42,6 +55,7 @@ interface LoginModalProps {
 export function LoginModal({
   onLoginSuccess,
   onRegisterUser,
+  onRegisterStudent,
   onGoogleAdminLogin,
   users,
   students = [],
@@ -61,6 +75,7 @@ export function LoginModal({
   const [isGoogleLoading, setIsGoogleLoading] = useState(false);
 
   // Registration states
+  const [regAccountCategory, setRegAccountCategory] = useState<'staff' | 'siswa'>('staff');
   const [regName, setRegName] = useState('');
   const [regEmail, setRegEmail] = useState('');
   const [regUsername, setRegUsername] = useState('');
@@ -69,7 +84,15 @@ export function LoginModal({
   const [regRole, setRegRole] = useState<UserRole>('guru');
   const [regClassId, setRegClassId] = useState(availableClasses[0] || '');
   const [regCustomClass, setRegCustomClass] = useState('');
+  const [regNis, setRegNis] = useState('');
+  const [regNisn, setRegNisn] = useState('');
+  const [regStudentGender, setRegStudentGender] = useState<'L' | 'P'>('L');
+  const [regParentName, setRegParentName] = useState('');
+  const [regParentPhone, setRegParentPhone] = useState('');
   const [showRegPassword, setShowRegPassword] = useState(false);
+
+  // Per-device daily registration limit state
+  const [deviceQuota, setDeviceQuota] = useState(() => readLocalDailyRegistrations());
 
   // Feedback states
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -82,6 +105,32 @@ export function LoginModal({
     document.addEventListener('fullscreenchange', syncFs);
     return () => document.removeEventListener('fullscreenchange', syncFs);
   }, []);
+
+  useEffect(() => {
+    let active = true;
+    const today = getLocalDateStr();
+    const local = readLocalDailyRegistrations(today);
+    setDeviceQuota(local);
+    FirestoreService.getDeviceRegistrationCount(local.deviceId, today)
+      .then((remoteCount) => {
+        if (!active) return;
+        const merged = Math.max(local.count, remoteCount);
+        if (merged !== local.count) {
+          writeLocalDailyRegistrations(local.deviceId, today, merged);
+        }
+        setDeviceQuota({ deviceId: local.deviceId, date: today, count: merged });
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [authMode]);
+
+  const remainingDeviceQuota = Math.max(
+    0,
+    MAX_REGISTRATIONS_PER_DEVICE_PER_DAY - deviceQuota.count
+  );
+  const isDeviceQuotaReached = deviceQuota.count >= MAX_REGISTRATIONS_PER_DEVICE_PER_DAY;
 
   const tryEnterFullscreen = async () => {
     try {
@@ -222,73 +271,220 @@ export function LoginModal({
     setSuccessMsg(null);
     void tryEnterFullscreen();
 
-    const cleanName = regName.trim();
-    const cleanEmail = regEmail.trim().toLowerCase();
-    const derivedUsername =
-      (regUsername.trim() || cleanEmail.split('@')[0] || '')
+    const today = getLocalDateStr();
+    const localSnapshot = readLocalDailyRegistrations(today);
+    setIsSubmitting(true);
+
+    try {
+      const remoteCount = await FirestoreService.getDeviceRegistrationCount(
+        localSnapshot.deviceId,
+        today
+      );
+      const effectiveCount = Math.max(localSnapshot.count, remoteCount);
+      setDeviceQuota({ deviceId: localSnapshot.deviceId, date: today, count: effectiveCount });
+
+      if (effectiveCount >= MAX_REGISTRATIONS_PER_DEVICE_PER_DAY) {
+        writeLocalDailyRegistrations(localSnapshot.deviceId, today, effectiveCount);
+        setErrorMsg(
+          `Batas pendaftaran di perangkat ini sudah mencapai maksimal ${MAX_REGISTRATIONS_PER_DEVICE_PER_DAY} akun per hari. Silakan coba lagi besok atau hubungi Super Admin.`
+        );
+        return;
+      }
+
+      if (regAccountCategory === 'siswa') {
+        const cleanNis = regNis.trim();
+        const cleanNisn = regNisn.trim();
+        const cleanName = regName.trim();
+        const cleanParentName = regParentName.trim();
+        const cleanParentPhone = regParentPhone.trim();
+        const chosenClassId = (
+          regClassId === '__custom__' || availableClasses.length === 0
+            ? regCustomClass
+            : regClassId
+        ).trim();
+
+        if (!cleanNis || !cleanName || !chosenClassId || !regPassword) {
+          setErrorMsg(
+            'Lengkapi NIS, Nama Lengkap, Kelas, dan Kata Sandi untuk mendaftar akun siswa.'
+          );
+          return;
+        }
+
+        if (!/^[a-zA-Z0-9_-]{3,30}$/.test(cleanNis)) {
+          setErrorMsg('NIS harus terdiri dari 3–30 karakter huruf/angka tanpa spasi.');
+          return;
+        }
+
+        if (regPassword.length < 4) {
+          setErrorMsg('Kata sandi minimal 4 karakter.');
+          return;
+        }
+
+        if (regPassword !== regConfirmPassword) {
+          setErrorMsg('Konfirmasi kata sandi tidak cocok.');
+          return;
+        }
+
+        if (users.some((u) => u.username.toLowerCase() === cleanNis.toLowerCase())) {
+          setErrorMsg('NIS ini bentrok dengan username admin. Hubungi Super Admin.');
+          return;
+        }
+
+        const existingStudent = students.find(
+          (s) => s.nis.trim().toLowerCase() === cleanNis.toLowerCase()
+        );
+
+        if (existingStudent) {
+          if (existingStudent.status !== 'aktif') {
+            setErrorMsg(
+              `Data siswa untuk NIS ${cleanNis} tidak berstatus aktif dan tidak dapat didaftarkan.`
+            );
+            return;
+          }
+
+          if (studentAccounts[existingStudent.id]?.isCustomPassword) {
+            setErrorMsg(
+              `Akun siswa dengan NIS ${cleanNis} sudah terdaftar. Silakan masuk melalui tab Masuk Akun.`
+            );
+            return;
+          }
+
+          const classMatches =
+            existingStudent.classId.trim().toLowerCase() === chosenClassId.toLowerCase();
+          const nameMatches =
+            existingStudent.name.trim().toLowerCase() === cleanName.toLowerCase();
+          const nisnMatches =
+            Boolean(cleanNisn) && existingStudent.nisn.trim() === cleanNisn;
+
+          if (!classMatches || (!nameMatches && !nisnMatches)) {
+            setErrorMsg(
+              'NIS sudah terdaftar di data sekolah, namun Nama Lengkap / Kelas / NISN tidak sesuai dengan data siswa tersebut.'
+            );
+            return;
+          }
+        } else if (!cleanParentPhone) {
+          setErrorMsg(
+            'Masukkan No. WhatsApp Orang Tua / Wali untuk pendaftaran siswa baru.'
+          );
+          return;
+        }
+
+        const passwordHash = await hashPassword(regPassword);
+        if (onRegisterStudent) {
+          await onRegisterStudent(
+            existingStudent
+              ? { existingStudent, passwordHash }
+              : {
+                  newStudentData: {
+                    nis: cleanNis,
+                    nisn: cleanNisn || cleanNis,
+                    name: cleanName,
+                    gender: regStudentGender,
+                    classId: chosenClassId,
+                    parentName: cleanParentName || '-',
+                    parentPhone: cleanParentPhone,
+                    address: '',
+                    status: 'aktif',
+                  },
+                  passwordHash,
+                }
+          );
+        }
+
+        const nextCount = effectiveCount + 1;
+        writeLocalDailyRegistrations(localSnapshot.deviceId, today, nextCount);
+        setDeviceQuota({ deviceId: localSnapshot.deviceId, date: today, count: nextCount });
+        await FirestoreService.recordDeviceRegistration(
+          localSnapshot.deviceId,
+          today,
+          nextCount,
+          'siswa',
+          cleanNis
+        ).catch(console.warn);
+
+        setRegName('');
+        setRegNis('');
+        setRegNisn('');
+        setRegParentName('');
+        setRegParentPhone('');
+        setRegPassword('');
+        setRegConfirmPassword('');
+        setRegClassId(availableClasses[0] || '');
+        setRegCustomClass('');
+        setAuthMode('login');
+        setUsernameOrEmail(cleanNis);
+        setSuccessMsg(
+          `Akun siswa "${cleanName}" (NIS: ${cleanNis}) berhasil didaftarkan! Silakan masuk menggunakan NIS dan kata sandi Anda.`
+        );
+        return;
+      }
+
+      const cleanName = regName.trim();
+      const cleanEmail = regEmail.trim().toLowerCase();
+      const derivedUsername = (regUsername.trim() || cleanEmail.split('@')[0] || '')
         .toLowerCase()
         .replace(/[^a-z0-9._-]/g, '');
 
-    if (!cleanName || !cleanEmail || !regPassword) {
-      setErrorMsg('Lengkapi Nama Lengkap, Email, dan Kata Sandi untuk mendaftar.');
-      return;
-    }
-
-    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
-      setErrorMsg('Format alamat email tidak valid.');
-      return;
-    }
-
-    if (regPassword.length < 4) {
-      setErrorMsg('Kata sandi minimal 4 karakter.');
-      return;
-    }
-
-    if (regPassword !== regConfirmPassword) {
-      setErrorMsg('Konfirmasi kata sandi tidak cocok.');
-      return;
-    }
-
-    if (!derivedUsername) {
-      setErrorMsg('Username tidak valid.');
-      return;
-    }
-
-    const existingByEmail = users.find(
-      (u) => u.email && u.email.toLowerCase() === cleanEmail
-    );
-    if (existingByEmail) {
-      if (existingByEmail.approvalStatus === 'pending') {
-        setErrorMsg('Email ini sudah didaftarkan dan sedang menunggu ACC Super Admin.');
-      } else {
-        setErrorMsg('Email ini sudah terdaftar. Silakan langsung masuk melalui tab Masuk.');
+      if (!cleanName || !cleanEmail || !regPassword) {
+        setErrorMsg('Lengkapi Nama Lengkap, Email, dan Kata Sandi untuk mendaftar.');
+        return;
       }
-      return;
-    }
 
-    const existingByUsername = users.find(
-      (u) => u.username.toLowerCase() === derivedUsername
-    );
-    if (existingByUsername) {
-      setErrorMsg(`Username "@${derivedUsername}" sudah digunakan. Silakan gunakan username lain.`);
-      return;
-    }
+      if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+        setErrorMsg('Format alamat email tidak valid.');
+        return;
+      }
 
-    const chosenClassId =
-      regRole === 'walas'
-        ? (regClassId === '__custom__' || availableClasses.length === 0
-            ? regCustomClass
-            : regClassId
-          ).trim()
-        : undefined;
+      if (regPassword.length < 4) {
+        setErrorMsg('Kata sandi minimal 4 karakter.');
+        return;
+      }
 
-    if (regRole === 'walas' && !chosenClassId) {
-      setErrorMsg('Pilih atau masukkan Kelas Binaan untuk pendaftaran Wali Kelas.');
-      return;
-    }
+      if (regPassword !== regConfirmPassword) {
+        setErrorMsg('Konfirmasi kata sandi tidak cocok.');
+        return;
+      }
 
-    setIsSubmitting(true);
-    try {
+      if (!derivedUsername) {
+        setErrorMsg('Username tidak valid.');
+        return;
+      }
+
+      const existingByEmail = users.find(
+        (u) => u.email && u.email.toLowerCase() === cleanEmail
+      );
+      if (existingByEmail) {
+        if (existingByEmail.approvalStatus === 'pending') {
+          setErrorMsg('Email ini sudah didaftarkan dan sedang menunggu ACC Super Admin.');
+        } else {
+          setErrorMsg('Email ini sudah terdaftar. Silakan langsung masuk melalui tab Masuk.');
+        }
+        return;
+      }
+
+      const existingByUsername = users.find(
+        (u) => u.username.toLowerCase() === derivedUsername
+      );
+      if (existingByUsername) {
+        setErrorMsg(
+          `Username "@${derivedUsername}" sudah digunakan. Silakan gunakan username lain.`
+        );
+        return;
+      }
+
+      const chosenClassId =
+        regRole === 'walas'
+          ? (regClassId === '__custom__' || availableClasses.length === 0
+              ? regCustomClass
+              : regClassId
+            ).trim()
+          : undefined;
+
+      if (regRole === 'walas' && !chosenClassId) {
+        setErrorMsg('Pilih atau masukkan Kelas Binaan untuk pendaftaran Wali Kelas.');
+        return;
+      }
+
       const passwordHash = await hashPassword(regPassword);
       const newPendingUser: User = {
         id: sanitizeDocId(`${derivedUsername}-${Date.now()}`, 'usr'),
@@ -302,12 +498,23 @@ export function LoginModal({
         allowedMenus:
           regRole === 'walas' ? DEFAULT_WALAS_MENUS : DEFAULT_REGULAR_ADMIN_MENUS,
         passwordHash,
-        createdAt: getLocalDateStr(),
+        createdAt: today,
       };
 
       if (onRegisterUser) {
         await onRegisterUser(newPendingUser);
       }
+
+      const nextCount = effectiveCount + 1;
+      writeLocalDailyRegistrations(localSnapshot.deviceId, today, nextCount);
+      setDeviceQuota({ deviceId: localSnapshot.deviceId, date: today, count: nextCount });
+      await FirestoreService.recordDeviceRegistration(
+        localSnapshot.deviceId,
+        today,
+        nextCount,
+        regRole,
+        cleanEmail
+      ).catch(console.warn);
 
       setRegName('');
       setRegEmail('');
@@ -592,91 +799,300 @@ export function LoginModal({
             </>
           ) : (
             <form onSubmit={handleRegisterSubmit} className="space-y-3">
-              <div>
-                <label className="block text-xs font-bold text-slate-700 mb-1">
-                  Nama Lengkap &amp; Gelar *
-                </label>
-                <div className="relative">
-                  <UserIcon className="w-4 h-4 text-slate-400 absolute left-3 top-2.5" />
-                  <input
-                    type="text"
-                    value={regName}
-                    onChange={(e) => setRegName(e.target.value)}
-                    placeholder="Contoh: Ust. Ahmad Fauzi, S.Pd"
-                    className="w-full pl-9 pr-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs text-slate-900 focus:bg-white focus:outline-none focus:ring-2 focus:ring-emerald-500"
-                    required
+              {/* Per-Device Daily Quota Status */}
+              <div
+                className={`p-2.5 rounded-xl border text-[11px] flex items-center justify-between gap-2 ${
+                  isDeviceQuotaReached
+                    ? 'bg-rose-50 border-rose-200 text-rose-800'
+                    : 'bg-emerald-50/70 border-emerald-200 text-emerald-900'
+                }`}
+              >
+                <div className="flex items-center gap-1.5 font-semibold">
+                  <ShieldAlert
+                    className={`w-3.5 h-3.5 shrink-0 ${
+                      isDeviceQuotaReached ? 'text-rose-600' : 'text-emerald-700'
+                    }`}
                   />
+                  <span>
+                    {isDeviceQuotaReached
+                      ? 'Batas pendaftaran harian perangkat ini habis (3/3 akun hari ini).'
+                      : `Batas pendaftaran perangkat ini: ${deviceQuota.count}/${MAX_REGISTRATIONS_PER_DEVICE_PER_DAY} akun hari ini`}
+                  </span>
                 </div>
+                <span className="font-mono font-bold shrink-0">
+                  Sisa: {remainingDeviceQuota}
+                </span>
               </div>
 
+              {/* Account Category Switcher: Staff vs Siswa */}
               <div>
-                <label className="block text-xs font-bold text-slate-700 mb-1">
-                  Email Aktif *
+                <label className="block text-[11px] font-bold text-slate-600 uppercase tracking-wider mb-1.5">
+                  Jenis Akun yang Didaftarkan
                 </label>
-                <div className="relative">
-                  <Mail className="w-4 h-4 text-slate-400 absolute left-3 top-2.5" />
-                  <input
-                    type="email"
-                    value={regEmail}
-                    onChange={(e) => setRegEmail(e.target.value)}
-                    placeholder="nama@guru.sma.belajar.id"
-                    className="w-full pl-9 pr-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs text-slate-900 focus:bg-white focus:outline-none focus:ring-2 focus:ring-emerald-500"
-                    required
-                  />
-                </div>
-              </div>
-
-              <div className="grid grid-cols-2 gap-2.5">
-                <div>
-                  <label className="block text-xs font-bold text-slate-700 mb-1">
-                    Username (Opsional)
-                  </label>
-                  <input
-                    type="text"
-                    value={regUsername}
-                    onChange={(e) => setRegUsername(e.target.value)}
-                    placeholder="otomatis dari email"
-                    className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-mono text-slate-900 focus:bg-white focus:outline-none focus:ring-2 focus:ring-emerald-500"
-                  />
-                </div>
-
-                <div>
-                  <label className="block text-xs font-bold text-slate-700 mb-1">
-                    Peran Diajukan
-                  </label>
-                  <select
-                    value={regRole}
-                    onChange={(e) => setRegRole(e.target.value as UserRole)}
-                    className="w-full px-2.5 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-semibold text-slate-800 focus:bg-white focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                <div className="grid grid-cols-2 gap-1.5 p-1 bg-slate-100 rounded-xl">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setRegAccountCategory('staff');
+                      setErrorMsg(null);
+                    }}
+                    className={`py-2 px-2 rounded-lg text-xs font-bold transition flex items-center justify-center gap-1.5 cursor-pointer ${
+                      regAccountCategory === 'staff'
+                        ? 'bg-white text-emerald-800 shadow-xs'
+                        : 'text-slate-500 hover:text-slate-700'
+                    }`}
                   >
-                    <option value="walas">Wali Kelas (Walas)</option>
-                    <option value="guru">Guru Piket</option>
-                    <option value="staf_tu">Staf Tata Usaha</option>
-                  </select>
+                    <ShieldCheck className="w-3.5 h-3.5" />
+                    <span>Guru / Walas / Staf</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setRegAccountCategory('siswa');
+                      setErrorMsg(null);
+                    }}
+                    className={`py-2 px-2 rounded-lg text-xs font-bold transition flex items-center justify-center gap-1.5 cursor-pointer ${
+                      regAccountCategory === 'siswa'
+                        ? 'bg-white text-emerald-800 shadow-xs'
+                        : 'text-slate-500 hover:text-slate-700'
+                    }`}
+                  >
+                    <GraduationCap className="w-3.5 h-3.5" />
+                    <span>Siswa / Santri</span>
+                  </button>
                 </div>
               </div>
 
-              {regRole === 'walas' && (
-                <div>
-                  <label className="block text-xs font-bold text-slate-700 mb-1">
-                    Kelas Binaan (Khusus Wali Kelas) *
-                  </label>
-                  {availableClasses.length > 0 ? (
-                    <div className="space-y-1.5">
+              {regAccountCategory === 'siswa' ? (
+                <>
+                  <div className="grid grid-cols-2 gap-2.5">
+                    <div>
+                      <label className="block text-xs font-bold text-slate-700 mb-1">
+                        NIS (Username Login) *
+                      </label>
+                      <input
+                        type="text"
+                        value={regNis}
+                        onChange={(e) => setRegNis(e.target.value)}
+                        placeholder="Contoh: 242510119"
+                        className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-mono text-slate-900 focus:bg-white focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                        required
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-bold text-slate-700 mb-1">
+                        NISN (Opsional)
+                      </label>
+                      <input
+                        type="text"
+                        value={regNisn}
+                        onChange={(e) => setRegNisn(e.target.value)}
+                        placeholder="Nomor NISN..."
+                        className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-mono text-slate-900 focus:bg-white focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                      />
+                    </div>
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-bold text-slate-700 mb-1">
+                      Nama Lengkap Siswa *
+                    </label>
+                    <div className="relative">
+                      <UserIcon className="w-4 h-4 text-slate-400 absolute left-3 top-2.5" />
+                      <input
+                        type="text"
+                        value={regName}
+                        onChange={(e) => setRegName(e.target.value)}
+                        placeholder="Contoh: Muhammad Ihsan Pratama"
+                        className="w-full pl-9 pr-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs text-slate-900 focus:bg-white focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                        required
+                      />
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-2.5">
+                    <div>
+                      <label className="block text-xs font-bold text-slate-700 mb-1">
+                        Kelas / Rombel *
+                      </label>
+                      {availableClasses.length > 0 ? (
+                        <div className="space-y-1.5">
+                          <select
+                            value={regClassId}
+                            onChange={(e) => setRegClassId(e.target.value)}
+                            className="w-full px-2.5 py-2 bg-emerald-50/70 border border-emerald-200 rounded-xl text-xs font-bold text-emerald-950 focus:bg-white focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                            required
+                          >
+                            <option value="">-- Pilih Kelas --</option>
+                            {availableClasses.map((cls) => (
+                              <option key={cls} value={cls}>
+                                Kelas {cls}
+                              </option>
+                            ))}
+                            <option value="__custom__">Ketik Kelas Lain...</option>
+                          </select>
+                          {regClassId === '__custom__' && (
+                            <input
+                              type="text"
+                              value={regCustomClass}
+                              onChange={(e) => setRegCustomClass(e.target.value)}
+                              placeholder="Contoh: X 1"
+                              className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-semibold text-slate-900"
+                              required
+                            />
+                          )}
+                        </div>
+                      ) : (
+                        <input
+                          type="text"
+                          value={regCustomClass}
+                          onChange={(e) => setRegCustomClass(e.target.value)}
+                          placeholder="Contoh: X 1"
+                          className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-semibold text-slate-900"
+                          required
+                        />
+                      )}
+                    </div>
+
+                    <div>
+                      <label className="block text-xs font-bold text-slate-700 mb-1">
+                        Jenis Kelamin *
+                      </label>
                       <select
-                        value={regClassId}
-                        onChange={(e) => setRegClassId(e.target.value)}
-                        className="w-full px-3 py-2 bg-emerald-50/70 border border-emerald-200 rounded-xl text-xs font-bold text-emerald-950 focus:bg-white focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                        value={regStudentGender}
+                        onChange={(e) => setRegStudentGender(e.target.value as 'L' | 'P')}
+                        className="w-full px-2.5 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-semibold text-slate-800 focus:bg-white focus:outline-none focus:ring-2 focus:ring-emerald-500"
                       >
-                        <option value="">-- Pilih Kelas Binaan --</option>
-                        {availableClasses.map((cls) => (
-                          <option key={cls} value={cls}>
-                            Kelas {cls}
-                          </option>
-                        ))}
-                        <option value="__custom__">Ketik Nama Kelas Lain...</option>
+                        <option value="L">Laki-laki (Ikhwan)</option>
+                        <option value="P">Perempuan (Akhwat)</option>
                       </select>
-                      {regClassId === '__custom__' && (
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-2.5">
+                    <div>
+                      <label className="block text-xs font-bold text-slate-700 mb-1">
+                        Nama Wali / Ortu
+                      </label>
+                      <input
+                        type="text"
+                        value={regParentName}
+                        onChange={(e) => setRegParentName(e.target.value)}
+                        placeholder="Nama orang tua..."
+                        className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs text-slate-900 focus:bg-white focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-bold text-slate-700 mb-1">
+                        No. WhatsApp Wali
+                      </label>
+                      <input
+                        type="text"
+                        value={regParentPhone}
+                        onChange={(e) => setRegParentPhone(e.target.value)}
+                        placeholder="081234567890"
+                        className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-mono text-slate-900 focus:bg-white focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                      />
+                    </div>
+                  </div>
+                </>
+              ) : (
+                <>
+                  <div>
+                    <label className="block text-xs font-bold text-slate-700 mb-1">
+                      Nama Lengkap &amp; Gelar *
+                    </label>
+                    <div className="relative">
+                      <UserIcon className="w-4 h-4 text-slate-400 absolute left-3 top-2.5" />
+                      <input
+                        type="text"
+                        value={regName}
+                        onChange={(e) => setRegName(e.target.value)}
+                        placeholder="Contoh: Ust. Ahmad Fauzi, S.Pd"
+                        className="w-full pl-9 pr-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs text-slate-900 focus:bg-white focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                        required
+                      />
+                    </div>
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-bold text-slate-700 mb-1">
+                      Email Aktif *
+                    </label>
+                    <div className="relative">
+                      <Mail className="w-4 h-4 text-slate-400 absolute left-3 top-2.5" />
+                      <input
+                        type="email"
+                        value={regEmail}
+                        onChange={(e) => setRegEmail(e.target.value)}
+                        placeholder="nama@guru.sma.belajar.id"
+                        className="w-full pl-9 pr-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs text-slate-900 focus:bg-white focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                        required
+                      />
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-2.5">
+                    <div>
+                      <label className="block text-xs font-bold text-slate-700 mb-1">
+                        Username (Opsional)
+                      </label>
+                      <input
+                        type="text"
+                        value={regUsername}
+                        onChange={(e) => setRegUsername(e.target.value)}
+                        placeholder="otomatis dari email"
+                        className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-mono text-slate-900 focus:bg-white focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                      />
+                    </div>
+
+                    <div>
+                      <label className="block text-xs font-bold text-slate-700 mb-1">
+                        Peran Diajukan
+                      </label>
+                      <select
+                        value={regRole}
+                        onChange={(e) => setRegRole(e.target.value as UserRole)}
+                        className="w-full px-2.5 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-semibold text-slate-800 focus:bg-white focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                      >
+                        <option value="walas">Wali Kelas (Walas)</option>
+                        <option value="guru">Guru Piket</option>
+                        <option value="staf_tu">Staf Tata Usaha</option>
+                      </select>
+                    </div>
+                  </div>
+
+                  {regRole === 'walas' && (
+                    <div>
+                      <label className="block text-xs font-bold text-slate-700 mb-1">
+                        Kelas Binaan (Khusus Wali Kelas) *
+                      </label>
+                      {availableClasses.length > 0 ? (
+                        <div className="space-y-1.5">
+                          <select
+                            value={regClassId}
+                            onChange={(e) => setRegClassId(e.target.value)}
+                            className="w-full px-3 py-2 bg-emerald-50/70 border border-emerald-200 rounded-xl text-xs font-bold text-emerald-950 focus:bg-white focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                          >
+                            <option value="">-- Pilih Kelas Binaan --</option>
+                            {availableClasses.map((cls) => (
+                              <option key={cls} value={cls}>
+                                Kelas {cls}
+                              </option>
+                            ))}
+                            <option value="__custom__">Ketik Nama Kelas Lain...</option>
+                          </select>
+                          {regClassId === '__custom__' && (
+                            <input
+                              type="text"
+                              value={regCustomClass}
+                              onChange={(e) => setRegCustomClass(e.target.value)}
+                              placeholder="Contoh: XII 1"
+                              className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-semibold text-slate-900"
+                            />
+                          )}
+                        </div>
+                      ) : (
                         <input
                           type="text"
                           value={regCustomClass}
@@ -686,16 +1102,8 @@ export function LoginModal({
                         />
                       )}
                     </div>
-                  ) : (
-                    <input
-                      type="text"
-                      value={regCustomClass}
-                      onChange={(e) => setRegCustomClass(e.target.value)}
-                      placeholder="Contoh: XII 1"
-                      className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-semibold text-slate-900"
-                    />
                   )}
-                </div>
+                </>
               )}
 
               <div className="grid grid-cols-2 gap-2.5">
@@ -740,20 +1148,30 @@ export function LoginModal({
               </div>
 
               <p className="text-[11px] text-slate-500 bg-slate-50 p-2.5 rounded-xl border border-slate-200">
-                Pendaftaran baru akan diperiksa dan di-<b>ACC oleh Super Admin</b> sebelum akun dapat digunakan masuk ke sistem.
+                {regAccountCategory === 'siswa'
+                  ? 'Akun siswa langsung aktif dan dapat masuk memakai NIS serta kata sandi baru untuk membuka Dashboard Siswa. Maksimal 3 pendaftaran akun per perangkat setiap hari.'
+                  : 'Pendaftaran akun guru/walas/staf akan diperiksa dan di-ACC oleh Super Admin sebelum digunakan. Maksimal 3 pendaftaran akun per perangkat setiap hari.'}
               </p>
 
               <button
                 type="submit"
-                disabled={isSubmitting}
-                className="w-full py-2.5 bg-emerald-700 hover:bg-emerald-800 disabled:opacity-60 text-white rounded-xl font-bold text-xs shadow-md shadow-emerald-700/20 transition active:scale-95 flex items-center justify-center gap-2 cursor-pointer"
+                disabled={isSubmitting || isDeviceQuotaReached}
+                className="w-full py-2.5 bg-emerald-700 hover:bg-emerald-800 disabled:opacity-50 disabled:cursor-not-allowed text-white rounded-xl font-bold text-xs shadow-md shadow-emerald-700/20 transition active:scale-95 flex items-center justify-center gap-2 cursor-pointer"
               >
                 {isSubmitting ? (
                   <Loader2 className="w-4 h-4 animate-spin" />
                 ) : (
                   <UserPlus className="w-4 h-4" />
                 )}
-                <span>{isSubmitting ? 'Mengirim Pendaftaran...' : 'Daftar Akun (Menunggu ACC)'}</span>
+                <span>
+                  {isDeviceQuotaReached
+                    ? 'Batas Harian Perangkat Tercapai (3/3)'
+                    : isSubmitting
+                    ? 'Memproses Pendaftaran...'
+                    : regAccountCategory === 'siswa'
+                    ? 'Daftar Akun Siswa'
+                    : 'Daftar Akun (Menunggu ACC)'}
+                </span>
               </button>
             </form>
           )}

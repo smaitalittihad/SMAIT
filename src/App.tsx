@@ -24,13 +24,14 @@ import {
   StudentAccountRecord,
   StudentPortalConfig,
   StudentPersonalAnnouncement,
+  SchoolClass,
 } from './types';
 import { StorageService } from './services/storage';
 import { ApiSyncService } from './services/apiSyncService';
 import { FirestoreService } from './services/firestoreService';
 import { sanitizeDocId } from './services/crypto';
 import { getLocalDateStr } from './utils/dateUtils';
-import { getUserAllowedMenus } from './utils/permissions';
+import { getUserAllowedMenus, DEFAULT_WALAS_MENUS } from './utils/permissions';
 import {
   getUserPresenceSummary,
   detectSplitScreen,
@@ -78,6 +79,7 @@ import { AnnouncementsView } from './components/Announcements/AnnouncementsView'
 import { StudentDashboardView } from './components/StudentPortal/StudentDashboardView';
 import { StudentAccountManagerView } from './components/StudentPortal/StudentAccountManagerView';
 import { StudentAnnouncementManagerView } from './components/StudentPortal/StudentAnnouncementManagerView';
+import { ClassManagerView } from './components/Classes/ClassManagerView';
 
 const DEFAULT_ORGANIZATIONS: StudentOrganization[] = [
   {
@@ -94,6 +96,7 @@ export default function App() {
   const [currentUser, setCurrentUser] = useState<User | null>(null);
   const [users, setUsers] = useState<User[]>(() => StorageService.getUsers());
   const [students, setStudents] = useState<Student[]>(() => StorageService.getStudents());
+  const [schoolClasses, setSchoolClasses] = useState<SchoolClass[]>([]);
   const [categories, setCategories] = useState<AttendanceCategory[]>(() => StorageService.getCategories());
   const [attendanceRecords, setAttendanceRecords] = useState<AttendanceRecord[]>(() => StorageService.getAttendance());
   const [uploads, setUploads] = useState<SharedUploadBatch[]>([]);
@@ -884,6 +887,10 @@ export default function App() {
       }
     );
 
+    const unsubSchoolClasses = FirestoreService.subscribeSchoolClasses((remoteClasses) => {
+      setSchoolClasses(remoteClasses);
+    });
+
     return () => {
       active = false;
       unsubUsers();
@@ -898,6 +905,7 @@ export default function App() {
       unsubStudentAccounts();
       unsubStudentPortalConfig();
       unsubStudentPersonalAnnouncements();
+      unsubSchoolClasses();
     };
   }, []);
 
@@ -1332,6 +1340,154 @@ export default function App() {
     await FirestoreService.deleteStudentPersonalAnnouncement(studentId).catch(console.warn);
   }, []);
 
+  const syncWalasForClass = useCallback(
+    async (className: string, walasUserId?: string, previousClassName?: string) => {
+      const updatedUsers: User[] = [];
+      const nextUsersList = usersRef.current.map((u) => {
+        const wasThisClass =
+          u.assignedClassId === className ||
+          (previousClassName ? u.assignedClassId === previousClassName : false);
+
+        if (walasUserId && u.id === walasUserId) {
+          const existingMenus = Array.isArray(u.allowedMenus)
+            ? u.allowedMenus
+            : DEFAULT_WALAS_MENUS;
+          const nextMenus =
+            u.role === 'super_admin'
+              ? u.allowedMenus
+              : existingMenus.includes('walas')
+              ? existingMenus
+              : ['walas', ...existingMenus];
+          const updated: User = {
+            ...u,
+            role: u.role === 'super_admin' ? 'super_admin' : 'walas',
+            assignedClassId: className,
+            allowedMenus: nextMenus,
+          };
+          updatedUsers.push(updated);
+          return updated;
+        }
+
+        if (wasThisClass) {
+          const updated: User = {
+            ...u,
+            assignedClassId: undefined,
+          };
+          updatedUsers.push(updated);
+          return updated;
+        }
+
+        return u;
+      });
+
+      if (updatedUsers.length > 0) {
+        setUsers(nextUsersList);
+        await FirestoreService.batchSaveUsers(updatedUsers).catch(console.warn);
+      }
+    },
+    []
+  );
+
+  const handleSaveSchoolClass = useCallback(
+    async (cls: SchoolClass, previousName?: string) => {
+      setSchoolClasses((prev) => {
+        const exists = prev.some((c) => c.id === cls.id);
+        const next = exists ? prev.map((c) => (c.id === cls.id ? cls : c)) : [...prev, cls];
+        return next.sort((a, b) => a.name.localeCompare(b.name));
+      });
+      await FirestoreService.saveSchoolClass(cls).catch(console.warn);
+
+      if (previousName && previousName !== cls.name) {
+        const affectedStudents = students
+          .filter((s) => s.classId === previousName)
+          .map((s) => ({ ...s, classId: cls.name }));
+        if (affectedStudents.length > 0) {
+          const idSet = new Set(affectedStudents.map((s) => s.id));
+          setStudents((prev) =>
+            prev.map((s) => (idSet.has(s.id) ? { ...s, classId: cls.name } : s))
+          );
+          await FirestoreService.batchSaveStudents(affectedStudents).catch(console.warn);
+        }
+
+        const affectedRecords = attendanceRecords
+          .filter((r) => r.classId === previousName)
+          .map((r) => ({ ...r, classId: cls.name }));
+        if (affectedRecords.length > 0) {
+          const recIdSet = new Set(affectedRecords.map((r) => r.id));
+          setAttendanceRecords((prev) =>
+            prev.map((r) => (recIdSet.has(r.id) ? { ...r, classId: cls.name } : r))
+          );
+          await FirestoreService.batchSaveAttendanceRecords(affectedRecords).catch(console.warn);
+        }
+      }
+
+      await syncWalasForClass(cls.name, cls.walasUserId, previousName);
+    },
+    [students, attendanceRecords, syncWalasForClass]
+  );
+
+  const handleDeleteSchoolClass = useCallback(async (cls: SchoolClass) => {
+    setSchoolClasses((prev) => prev.filter((c) => c.id !== cls.id));
+    await FirestoreService.deleteSchoolClass(cls.id).catch(console.warn);
+  }, []);
+
+  const handleChangeClassWalas = useCallback(
+    async (className: string, walasUserId: string, customWalasName?: string) => {
+      const existing = schoolClasses.find((c) => c.name === className);
+      const selectedStaff = walasUserId
+        ? usersRef.current.find((u) => u.id === walasUserId)
+        : undefined;
+      const nowIso = new Date().toISOString();
+      const clsDoc: SchoolClass = {
+        id:
+          existing?.id ||
+          sanitizeDocId(className.toLowerCase().replace(/[^a-z0-9]+/g, '-'), 'cls'),
+        name: className,
+        level: existing?.level,
+        academicYear: existing?.academicYear || '2025/2026',
+        walasUserId: selectedStaff ? selectedStaff.id : undefined,
+        walasName: selectedStaff ? selectedStaff.name : customWalasName?.trim() || undefined,
+        notes: existing?.notes,
+        createdAt: existing?.createdAt || nowIso,
+        updatedAt: nowIso,
+      };
+
+      setSchoolClasses((prev) => {
+        const exists = prev.some((c) => c.id === clsDoc.id);
+        const next = exists ? prev.map((c) => (c.id === clsDoc.id ? clsDoc : c)) : [...prev, clsDoc];
+        return next.sort((a, b) => a.name.localeCompare(b.name));
+      });
+      await FirestoreService.saveSchoolClass(clsDoc).catch(console.warn);
+      await syncWalasForClass(className, selectedStaff?.id);
+    },
+    [schoolClasses, syncWalasForClass]
+  );
+
+  const handleGraduateStudents = useCallback(
+    async (studentIds: string[], graduationYear: string, graduationNote: string) => {
+      if (studentIds.length === 0) return;
+      const idSet = new Set(studentIds);
+      const updatedList: Student[] = [];
+      setStudents((prev) =>
+        prev.map((s) => {
+          if (!idSet.has(s.id)) return s;
+          const updated: Student = {
+            ...s,
+            status: 'lulus',
+            graduationYear,
+            graduationNote,
+          };
+          updatedList.push(updated);
+          return updated;
+        })
+      );
+      if (updatedList.length > 0) {
+        await FirestoreService.batchSaveStudents(updatedList).catch(console.warn);
+      }
+    },
+    []
+  );
+
   const handleStudentChangePassword = useCallback(
     async (studentId: string, newPasswordHash: string) => {
       const existing = studentAccountsRef.current[studentId] || {
@@ -1348,6 +1504,55 @@ export default function App() {
         updatedAt: new Date().toISOString(),
       };
       await handleSaveStudentAccount(updatedAcc);
+    },
+    [handleSaveStudentAccount]
+  );
+
+  const handleRegisterStudentAccount = useCallback(
+    async (payload: {
+      existingStudent?: Student;
+      newStudentData?: Omit<Student, 'id' | 'qrCodeData' | 'createdDate'>;
+      passwordHash: string;
+    }): Promise<Student | void> => {
+      const nowIso = new Date().toISOString();
+      if (payload.existingStudent) {
+        const stu = payload.existingStudent;
+        const existingAcc = studentAccountsRef.current[stu.id];
+        await handleSaveStudentAccount({
+          ...(existingAcc || { id: stu.id, studentId: stu.id }),
+          id: stu.id,
+          studentId: stu.id,
+          isCustomPassword: true,
+          passwordHash: payload.passwordHash,
+          updatedAt: nowIso,
+        });
+        return stu;
+      }
+
+      if (payload.newStudentData) {
+        const d = payload.newStudentData;
+        const newStudent: Student = {
+          ...d,
+          id: sanitizeDocId(d.nis, 'std'),
+          qrCodeData: `SMAIT-${d.nis}-${d.nisn}`,
+          createdDate: getLocalDateStr(),
+        };
+        setStudents((prev) => {
+          const exists = prev.some((s) => s.id === newStudent.id);
+          return exists
+            ? prev.map((s) => (s.id === newStudent.id ? newStudent : s))
+            : [newStudent, ...prev];
+        });
+        await FirestoreService.saveStudent(newStudent).catch(console.warn);
+        await handleSaveStudentAccount({
+          id: newStudent.id,
+          studentId: newStudent.id,
+          isCustomPassword: true,
+          passwordHash: payload.passwordHash,
+          updatedAt: nowIso,
+        });
+        return newStudent;
+      }
     },
     [handleSaveStudentAccount]
   );
@@ -1702,7 +1907,21 @@ export default function App() {
     });
   }, []);
 
-  const availableClasses = Array.from(new Set(students.map((s) => s.classId))).sort();
+  const availableClasses = useMemo(
+    () =>
+      Array.from(
+        new Set([
+          ...schoolClasses.map((c) => c.name),
+          ...students.map((s) => s.classId),
+          ...users
+            .map((u) => u.assignedClassId)
+            .filter((x): x is string => Boolean(x)),
+        ])
+      )
+        .filter(Boolean)
+        .sort(),
+    [schoolClasses, students, users]
+  );
   const pendingUsersCount = users.filter((u) => u.approvalStatus === 'pending').length;
   const monitoredPresenceAlerts = presenceAlerts.filter(
     (a) => a.userRole !== 'super_admin' && a.userRole !== 'siswa'
@@ -1774,6 +1993,7 @@ export default function App() {
         yayasanName={letterhead.yayasanName}
         motto={letterhead.motto}
         onRegisterUser={handleAddUser}
+        onRegisterStudent={handleRegisterStudentAccount}
         onGoogleAdminLogin={handleGoogleAdminLogin}
         onLoginSuccess={(loggedAdmin, driveToken) => {
           const nowIso = new Date().toISOString();
@@ -2221,14 +2441,28 @@ export default function App() {
           {isSuperAdmin && effectiveTab === 'siswa' && (
             <StudentList
               students={students}
+              availableClasses={availableClasses}
               letterhead={letterhead}
               attendanceRecords={academicRecords}
               onAddStudent={handleAddStudent}
               onUpdateStudent={handleUpdateStudent}
               onDeleteStudent={handleDeleteStudent}
               onDeleteStudentsBulk={handleDeleteStudentsBulk}
+              onGraduateStudents={handleGraduateStudents}
               onBulkImport={handleBulkImportStudents}
               userRole={currentUser.role}
+            />
+          )}
+
+          {effectiveTab === 'kelas' && canAccessTab('kelas') && (
+            <ClassManagerView
+              schoolClasses={schoolClasses}
+              students={students}
+              users={users}
+              onSaveClass={handleSaveSchoolClass}
+              onDeleteClass={handleDeleteSchoolClass}
+              onChangeClassWalas={handleChangeClassWalas}
+              onGraduateStudents={handleGraduateStudents}
             />
           )}
 
@@ -2295,6 +2529,7 @@ export default function App() {
             <UserManagement
               users={users}
               students={students}
+              availableClasses={availableClasses}
               attendanceRecords={academicRecords}
               currentUser={currentUser}
               presenceAlerts={monitoredPresenceAlerts}

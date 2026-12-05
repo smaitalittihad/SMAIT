@@ -83,9 +83,23 @@ export interface Student {
   address?: string;
   photoUrl?: string;
   qrCodeData: string; // unique token / NISN
-  status: 'aktif' | 'nonaktif' | 'mutasi';
+  status: 'aktif' | 'nonaktif' | 'mutasi' | 'lulus';
+  graduationYear?: string;
+  graduationNote?: string;
   createdDate: string;
   uploadBatchId?: string;
+}
+
+export interface SchoolClass {
+  id: string;
+  name: string;
+  level?: string;
+  academicYear?: string;
+  walasUserId?: string;
+  walasName?: string;
+  notes?: string;
+  createdAt: string;
+  updatedAt?: string;
 }
 
 export interface AttendanceRecord {

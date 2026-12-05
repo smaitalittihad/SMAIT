@@ -18,28 +18,38 @@ import {
   Phone,
   Printer,
   Calendar,
+  GraduationCap,
+  X,
 } from 'lucide-react';
 
 interface StudentListProps {
   students: Student[];
+  availableClasses?: string[];
   letterhead: LetterheadConfig;
   attendanceRecords: AttendanceRecord[];
   onAddStudent: (data: Omit<Student, 'id' | 'qrCodeData' | 'createdDate'>) => void;
   onUpdateStudent: (id: string, data: Partial<Student>) => void;
   onDeleteStudent: (id: string) => void;
   onDeleteStudentsBulk?: (ids: string[]) => void;
+  onGraduateStudents?: (
+    studentIds: string[],
+    graduationYear: string,
+    graduationNote: string
+  ) => Promise<void> | void;
   onBulkImport: (students: Omit<Student, 'id' | 'qrCodeData' | 'createdDate'>[], fileName?: string) => void;
   userRole: string;
 }
 
 export function StudentList({
   students,
+  availableClasses = [],
   letterhead,
   attendanceRecords,
   onAddStudent,
   onUpdateStudent,
   onDeleteStudent,
   onDeleteStudentsBulk,
+  onGraduateStudents,
   onBulkImport,
   userRole,
 }: StudentListProps) {
@@ -47,6 +57,7 @@ export function StudentList({
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedClass, setSelectedClass] = useState<string>('all');
   const [selectedGender, setSelectedGender] = useState<string>('all');
+  const [selectedStatus, setSelectedStatus] = useState<string>('all');
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
 
   const [isAddModalOpen, setIsAddModalOpen] = useState(false);
@@ -56,26 +67,46 @@ export function StudentList({
   const [viewingCardStudent, setViewingCardStudent] = useState<Student | null>(null);
   const [viewingYearStudent, setViewingYearStudent] = useState<Student | null>(null);
 
-  // Extract unique classes
+  const [isBulkGradModalOpen, setIsBulkGradModalOpen] = useState(false);
+  const [bulkGradYear, setBulkGradYear] = useState(() => String(new Date().getFullYear()));
+  const [bulkGradNote, setBulkGradNote] = useState(
+    () => `Lulus Tahun ${new Date().getFullYear()}`
+  );
+
+  // Extract unique classes merged with configured classes
   const classes = useMemo(() => {
-    const clsSet = new Set(students.map(s => s.classId));
+    const clsSet = new Set<string>(availableClasses.filter(Boolean));
+    students.forEach((s) => {
+      if (s.classId) clsSet.add(s.classId);
+    });
     return Array.from(clsSet).sort();
-  }, [students]);
+  }, [students, availableClasses]);
+
+  const activeCount = useMemo(
+    () => students.filter((s) => s.status === 'aktif').length,
+    [students]
+  );
+  const graduatedCount = useMemo(
+    () => students.filter((s) => s.status === 'lulus').length,
+    [students]
+  );
 
   const filteredStudents = useMemo(() => {
-    return students.filter(student => {
+    return students.filter((student) => {
       const matchSearch =
         student.name.toLowerCase().includes(searchQuery.toLowerCase()) ||
         student.nis.includes(searchQuery) ||
         student.nisn.includes(searchQuery) ||
-        student.parentName.toLowerCase().includes(searchQuery.toLowerCase());
+        student.parentName.toLowerCase().includes(searchQuery.toLowerCase()) ||
+        (student.graduationNote || '').toLowerCase().includes(searchQuery.toLowerCase());
 
       const matchClass = selectedClass === 'all' || student.classId === selectedClass;
       const matchGender = selectedGender === 'all' || student.gender === selectedGender;
+      const matchStatus = selectedStatus === 'all' || student.status === selectedStatus;
 
-      return matchSearch && matchClass && matchGender;
+      return matchSearch && matchClass && matchGender && matchStatus;
     });
-  }, [students, searchQuery, selectedClass, selectedGender]);
+  }, [students, searchQuery, selectedClass, selectedGender, selectedStatus]);
 
   const allFilteredSelected =
     filteredStudents.length > 0 && filteredStudents.every((s) => selectedIds.has(s.id));
@@ -137,19 +168,30 @@ export function StudentList({
           </span>
           <h2 className="text-xl font-bold text-slate-900 mt-1">Pengelolaan Data & Kartu Presensi QR</h2>
           <p className="text-slate-500 text-xs mt-0.5">
-            Total {students.length} santri terdaftar & tersinkron cloud.
+            Total {students.length} santri terdaftar (Aktif: <b>{activeCount}</b> · Sudah Lulus:{' '}
+            <b className="text-indigo-700">{graduatedCount}</b>).
           </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
           {selectedIds.size > 0 && (
-            <button
-              onClick={handleBulkDelete}
-              className="flex items-center gap-1.5 px-3.5 py-2 bg-rose-600 hover:bg-rose-700 text-white font-bold text-xs rounded-xl shadow-sm transition active:scale-95 cursor-pointer"
-            >
-              <Trash2 className="w-4 h-4" />
-              <span>Hapus Terpilih ({selectedIds.size})</span>
-            </button>
+            <>
+              <button
+                type="button"
+                onClick={() => setIsBulkGradModalOpen(true)}
+                className="flex items-center gap-1.5 px-3.5 py-2 bg-indigo-600 hover:bg-indigo-700 text-white font-bold text-xs rounded-xl shadow-sm transition active:scale-95 cursor-pointer"
+              >
+                <GraduationCap className="w-4 h-4" />
+                <span>Tandai Lulus ({selectedIds.size})</span>
+              </button>
+              <button
+                onClick={handleBulkDelete}
+                className="flex items-center gap-1.5 px-3.5 py-2 bg-rose-600 hover:bg-rose-700 text-white font-bold text-xs rounded-xl shadow-sm transition active:scale-95 cursor-pointer"
+              >
+                <Trash2 className="w-4 h-4" />
+                <span>Hapus Terpilih ({selectedIds.size})</span>
+              </button>
+            </>
           )}
 
           {/* Cetak QR Massal */}
@@ -191,13 +233,13 @@ export function StudentList({
 
       {/* Filter and Search Bar */}
       <div className="bg-white p-4 rounded-2xl border border-slate-200/80 shadow-sm grid grid-cols-1 md:grid-cols-12 gap-3 items-center">
-        <div className="md:col-span-5 relative">
+        <div className="md:col-span-4 relative">
           <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-3" />
           <input
             type="text"
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
-            placeholder="Cari nama siswa, NIS, NISN, atau orang tua..."
+            placeholder="Cari nama siswa, NIS, NISN, atau keterangan..."
             className="w-full pl-10 pr-4 py-2 bg-slate-50 border border-slate-200 rounded-xl text-sm focus:bg-white focus:outline-none focus:ring-2 focus:ring-emerald-500 transition"
           />
         </div>
@@ -229,9 +271,23 @@ export function StudentList({
           </select>
         </div>
 
-        <div className="md:col-span-2 text-right">
+        <div className="md:col-span-2">
+          <select
+            value={selectedStatus}
+            onChange={(e) => setSelectedStatus(e.target.value)}
+            className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-sm font-semibold text-slate-700 focus:outline-none focus:ring-2 focus:ring-emerald-500"
+          >
+            <option value="all">Semua Status</option>
+            <option value="aktif">Aktif Belajar</option>
+            <option value="lulus">Sudah Lulus</option>
+            <option value="nonaktif">Non-aktif / Cuti</option>
+            <option value="mutasi">Mutasi / Pindah</option>
+          </select>
+        </div>
+
+        <div className="md:col-span-1 text-right">
           <span className="text-xs text-slate-500 font-medium">
-            Ditemukan: <b>{filteredStudents.length}</b> santri
+            <b>{filteredStudents.length}</b> santri
           </span>
         </div>
       </div>
@@ -319,15 +375,31 @@ export function StudentList({
                     </a>
                   </td>
                   <td className="py-3 px-4 text-center">
-                    <span
-                      className={`inline-block px-2.5 py-0.5 rounded-full text-[11px] font-bold capitalize ${
-                        student.status === 'aktif'
-                          ? 'bg-emerald-100 text-emerald-800'
-                          : 'bg-slate-100 text-slate-600'
-                      }`}
-                    >
-                      {student.status}
-                    </span>
+                    <div className="flex flex-col items-center gap-0.5">
+                      <span
+                        className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-bold capitalize ${
+                          student.status === 'aktif'
+                            ? 'bg-emerald-100 text-emerald-800'
+                            : student.status === 'lulus'
+                            ? 'bg-indigo-100 text-indigo-800 border border-indigo-200'
+                            : student.status === 'mutasi'
+                            ? 'bg-amber-100 text-amber-800'
+                            : 'bg-slate-100 text-slate-600'
+                        }`}
+                      >
+                        {student.status === 'lulus' && <GraduationCap className="w-3 h-3" />}
+                        <span>
+                          {student.status === 'lulus'
+                            ? `Sudah Lulus${student.graduationYear ? ` (${student.graduationYear})` : ''}`
+                            : student.status}
+                        </span>
+                      </span>
+                      {student.status === 'lulus' && student.graduationNote && (
+                        <span className="text-[10px] text-indigo-700 font-medium max-w-[160px] truncate">
+                          {student.graduationNote}
+                        </span>
+                      )}
+                    </div>
                   </td>
                   <td className="py-3 px-4 text-center">
                     <div className="flex items-center justify-center gap-1.5">
@@ -446,6 +518,95 @@ export function StudentList({
           letterhead={letterhead}
           onClose={() => setViewingYearStudent(null)}
         />
+      )}
+
+      {/* Bulk Graduate Confirmation Modal */}
+      {isBulkGradModalOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-sm">
+          <div className="relative w-full max-w-md bg-white rounded-2xl shadow-2xl border border-slate-200 overflow-hidden">
+            <div className="flex items-center justify-between px-5 py-4 border-b border-slate-100 bg-indigo-50">
+              <div className="flex items-center gap-2">
+                <GraduationCap className="w-5 h-5 text-indigo-700" />
+                <h3 className="font-bold text-indigo-950 text-sm">
+                  Tandai {selectedIds.size} Siswa Sudah Lulus
+                </h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setIsBulkGradModalOpen(false)}
+                className="p-1.5 rounded-lg text-slate-400 hover:text-slate-600 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <form
+              onSubmit={async (e) => {
+                e.preventDefault();
+                const ids = Array.from(selectedIds);
+                const yr = bulkGradYear.trim() || String(new Date().getFullYear());
+                const note = bulkGradNote.trim() || `Lulus Tahun ${yr}`;
+                if (onGraduateStudents) {
+                  await onGraduateStudents(ids, yr, note);
+                } else {
+                  ids.forEach((id) =>
+                    onUpdateStudent(id, {
+                      status: 'lulus',
+                      graduationYear: yr,
+                      graduationNote: note,
+                    })
+                  );
+                }
+                setSelectedIds(new Set());
+                setIsBulkGradModalOpen(false);
+              }}
+              className="p-5 space-y-4"
+            >
+              <p className="text-xs text-slate-600">
+                Siswa terpilih akan diubah statusnya menjadi <b>Sudah Lulus</b> dengan keterangan alumni berikut:
+              </p>
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  Tahun Lulus
+                </label>
+                <input
+                  type="text"
+                  value={bulkGradYear}
+                  onChange={(e) => setBulkGradYear(e.target.value)}
+                  placeholder="Contoh: 2026"
+                  className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-bold focus:ring-2 focus:ring-indigo-500"
+                  required
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  Keterangan Kelulusan
+                </label>
+                <input
+                  type="text"
+                  value={bulkGradNote}
+                  onChange={(e) => setBulkGradNote(e.target.value)}
+                  placeholder="Contoh: Lulus Angkatan 2026"
+                  className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs focus:ring-2 focus:ring-indigo-500"
+                />
+              </div>
+              <div className="pt-2 flex items-center justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setIsBulkGradModalOpen(false)}
+                  className="px-4 py-2 border border-slate-200 text-slate-700 rounded-xl text-xs font-semibold cursor-pointer"
+                >
+                  Batal
+                </button>
+                <button
+                  type="submit"
+                  className="px-4 py-2 bg-indigo-700 hover:bg-indigo-800 text-white rounded-xl text-xs font-bold cursor-pointer"
+                >
+                  Simpan Status Lulus
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
       )}
     </div>
   );

@@ -26,6 +26,7 @@ import {
   StudentAccountRecord,
   StudentPortalConfig,
   StudentPersonalAnnouncement,
+  SchoolClass,
 } from '../types';
 import {
   STUDENTS_XII_1,
@@ -48,6 +49,8 @@ const ANN_DOC_PREFIX = 'ann-';
 const ALERT_DOC_PREFIX = 'alt-';
 const STU_ACC_DOC_PREFIX = 'stuacc-';
 const STU_ANN_DOC_PREFIX = 'stuann-';
+const CLASS_DOC_PREFIX = 'cls-';
+const DEV_REG_DOC_PREFIX = 'devreg-';
 const STU_PORTAL_CONFIG_DOC_ID = 'student_portal_config';
 
 function toUserDocId(userId: string): string {
@@ -80,6 +83,15 @@ function toStudentAnnouncementDocId(studentId: string): string {
   return studentId.startsWith(STU_ANN_DOC_PREFIX)
     ? studentId
     : `${STU_ANN_DOC_PREFIX}${studentId}`;
+}
+
+function toClassDocId(classId: string): string {
+  return classId.startsWith(CLASS_DOC_PREFIX) ? classId : `${CLASS_DOC_PREFIX}${classId}`;
+}
+
+function toDeviceRegDocId(deviceId: string): string {
+  const clean = deviceId.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 64) || 'unknown';
+  return clean.startsWith(DEV_REG_DOC_PREFIX) ? clean : `${DEV_REG_DOC_PREFIX}${clean}`;
 }
 
 function stripUndefined<T>(obj: T): T {
@@ -479,6 +491,35 @@ export const FirestoreService = {
           }
         });
         callback(map);
+      },
+      (error) => {
+        handleFirestoreError(error, OperationType.LIST, COLLECTIONS.SETTINGS);
+      }
+    );
+  },
+
+  /**
+   * Real-time listener for school classes & assigned homeroom teachers (settings/cls-*)
+   */
+  subscribeSchoolClasses(callback: (classes: SchoolClass[]) => void): () => void {
+    const colRef = collection(db, COLLECTIONS.SETTINGS);
+    return onSnapshot(
+      colRef,
+      (snapshot) => {
+        const list: SchoolClass[] = [];
+        snapshot.forEach((d) => {
+          if (d.id.startsWith(CLASS_DOC_PREFIX)) {
+            const raw = d.data() as SchoolClass & { _kind?: string };
+            const { _kind, ...clsObj } = raw;
+            void _kind;
+            list.push({
+              ...clsObj,
+              id: clsObj.id || d.id,
+            });
+          }
+        });
+        list.sort((a, b) => a.name.localeCompare(b.name));
+        callback(list);
       },
       (error) => {
         handleFirestoreError(error, OperationType.LIST, COLLECTIONS.SETTINGS);
@@ -1168,6 +1209,98 @@ export const FirestoreService = {
       await deleteDoc(doc(db, COLLECTIONS.SETTINGS, docId));
     } catch (error) {
       handleFirestoreError(error, OperationType.DELETE, `${COLLECTIONS.SETTINGS}/${docId}`);
+    }
+  },
+
+  /**
+   * Save or update a school class and its homeroom teacher metadata
+   */
+  async saveSchoolClass(cls: SchoolClass): Promise<void> {
+    const docId = toClassDocId(cls.id);
+    try {
+      await setDoc(
+        doc(db, COLLECTIONS.SETTINGS, docId),
+        stripUndefined({ ...cls, _kind: 'school_class' })
+      );
+    } catch (error) {
+      handleFirestoreError(error, OperationType.WRITE, `${COLLECTIONS.SETTINGS}/${docId}`);
+    }
+  },
+
+  /**
+   * Delete a school class document
+   */
+  async deleteSchoolClass(classDocId: string): Promise<void> {
+    const docId = toClassDocId(classDocId);
+    try {
+      await deleteDoc(doc(db, COLLECTIONS.SETTINGS, docId));
+    } catch (error) {
+      handleFirestoreError(error, OperationType.DELETE, `${COLLECTIONS.SETTINGS}/${docId}`);
+    }
+  },
+
+  /**
+   * Batch save users (for walas assignment or class rename cascading)
+   */
+  async batchSaveUsers(usersList: User[]): Promise<void> {
+    try {
+      if (usersList.length === 0) return;
+      await commitBatchedWrites(
+        usersList.map((u) => ({
+          type: 'set',
+          ref: doc(db, COLLECTIONS.SETTINGS, toUserDocId(u.id)),
+          data: { ...u, _kind: 'user' },
+        }))
+      );
+    } catch (error) {
+      handleFirestoreError(error, OperationType.WRITE, COLLECTIONS.SETTINGS);
+    }
+  },
+
+  /**
+   * Read per-device daily registration count from Firestore
+   */
+  async getDeviceRegistrationCount(deviceId: string, today: string): Promise<number> {
+    const docId = toDeviceRegDocId(deviceId);
+    try {
+      const snap = await getDoc(doc(db, COLLECTIONS.SETTINGS, docId));
+      if (!snap.exists()) return 0;
+      const data = snap.data() as { date?: string; count?: number };
+      if (data.date === today && typeof data.count === 'number' && data.count >= 0) {
+        return data.count;
+      }
+      return 0;
+    } catch {
+      return 0;
+    }
+  },
+
+  /**
+   * Record per-device daily registration count in Firestore
+   */
+  async recordDeviceRegistration(
+    deviceId: string,
+    today: string,
+    count: number,
+    lastRole: string,
+    lastLabel: string
+  ): Promise<void> {
+    const docId = toDeviceRegDocId(deviceId);
+    try {
+      await setDoc(
+        doc(db, COLLECTIONS.SETTINGS, docId),
+        stripUndefined({
+          deviceId,
+          date: today,
+          count,
+          lastRole,
+          lastLabel,
+          updatedAt: new Date().toISOString(),
+          _kind: 'device_reg_quota',
+        })
+      );
+    } catch (error) {
+      handleFirestoreError(error, OperationType.WRITE, `${COLLECTIONS.SETTINGS}/${docId}`);
     }
   },
 

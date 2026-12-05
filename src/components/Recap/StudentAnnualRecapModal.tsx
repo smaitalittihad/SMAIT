@@ -230,7 +230,14 @@ export function StudentAnnualRecapModal({
             <div className="text-left sm:text-right border-t sm:border-t-0 sm:border-l border-white/10 pt-2 sm:pt-0 sm:pl-4 text-xs space-y-1">
               <p className="text-emerald-300">Wali: <span className="font-bold text-white">{student.parentName}</span></p>
               <p className="text-emerald-300 font-mono">WA: <span className="font-bold text-white">{student.parentPhone}</span></p>
-              <p className="text-[11px] text-emerald-200">Status: <b className="text-amber-300 uppercase">{student.status}</b></p>
+              <p className="text-[11px] text-emerald-200">
+                Status:{' '}
+                <b className="text-amber-300 uppercase">
+                  {student.status === 'lulus'
+                    ? `Sudah Lulus${student.graduationYear ? ` (${student.graduationYear})` : ''}`
+                    : student.status}
+                </b>
+              </p>
             </div>
           </div>
 

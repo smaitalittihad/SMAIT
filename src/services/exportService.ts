@@ -1333,7 +1333,9 @@ export const ExportService = {
       'No. WhatsApp Wali': s.parentPhone,
       Alamat: s.address || '-',
       'Kode QR': s.qrCodeData,
-      Status: s.status.toUpperCase(),
+      Status: s.status === 'lulus' ? 'SUDAH LULUS' : s.status.toUpperCase(),
+      'Tahun Lulus': s.status === 'lulus' ? s.graduationYear || '-' : '-',
+      'Keterangan Kelulusan': s.status === 'lulus' ? s.graduationNote || '-' : '-',
     }));
 
     const worksheet = XLSX.utils.json_to_sheet(data);
@@ -1486,7 +1488,15 @@ export const ExportService = {
     doc.text('WhatsApp Wali', 120, 64);
     doc.text(`:  ${student.parentPhone}`, 148, 64);
     doc.text('Status Siswa', 120, 70);
-    doc.text(`:  ${student.status.toUpperCase()}`, 148, 70);
+    doc.text(
+      `:  ${
+        student.status === 'lulus'
+          ? `SUDAH LULUS${student.graduationYear ? ` (${student.graduationYear})` : ''}`
+          : student.status.toUpperCase()
+      }`,
+      148,
+      70
+    );
 
     const columns = [
       { header: 'No', dataKey: 'no' },

@@ -1,6 +1,6 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import { Student } from '../../types';
-import { X, UserPlus, Save, User } from 'lucide-react';
+import { X, UserPlus, Save, GraduationCap } from 'lucide-react';
 
 interface StudentFormModalProps {
   student?: Student | null;
@@ -11,15 +11,17 @@ interface StudentFormModalProps {
 
 export function StudentFormModal({ student, classes, onSave, onClose }: StudentFormModalProps) {
   const [formData, setFormData] = useState({
-    nis: '',
-    nisn: '',
-    name: '',
-    gender: 'L' as 'L' | 'P',
-    classId: classes[0] || 'X-1',
-    parentName: '',
-    parentPhone: '',
-    address: '',
-    status: 'aktif' as 'aktif' | 'nonaktif' | 'mutasi',
+    nis: student?.nis || '',
+    nisn: student?.nisn || '',
+    name: student?.name || '',
+    gender: (student?.gender || 'L') as 'L' | 'P',
+    classId: student?.classId || classes[0] || 'X 1',
+    parentName: student?.parentName || '',
+    parentPhone: student?.parentPhone || '',
+    address: student?.address || '',
+    status: (student?.status || 'aktif') as Student['status'],
+    graduationYear: student?.graduationYear || String(new Date().getFullYear()),
+    graduationNote: student?.graduationNote || '',
   });
 
   const [errors, setErrors] = useState<Record<string, string>>({});
@@ -36,9 +38,18 @@ export function StudentFormModal({ student, classes, onSave, onClose }: StudentF
         parentPhone: student.parentPhone,
         address: student.address || '',
         status: student.status,
+        graduationYear: student.graduationYear || String(new Date().getFullYear()),
+        graduationNote: student.graduationNote || '',
       });
     }
   }, [student]);
+
+  const classOptions = useMemo(() => {
+    const set = new Set(classes.filter(Boolean));
+    if (formData.classId) set.add(formData.classId);
+    if (set.size === 0) set.add('XII 1');
+    return Array.from(set).sort();
+  }, [classes, formData.classId]);
 
   const validate = () => {
     const newErrors: Record<string, string> = {};
@@ -54,9 +65,25 @@ export function StudentFormModal({ student, classes, onSave, onClose }: StudentF
     e.preventDefault();
     if (!validate()) return;
 
+    const isLulus = formData.status === 'lulus';
     onSave({
       ...(student ? { id: student.id } : {}),
-      ...formData,
+      nis: formData.nis.trim(),
+      nisn: formData.nisn.trim(),
+      name: formData.name.trim(),
+      gender: formData.gender,
+      classId: formData.classId,
+      parentName: formData.parentName.trim(),
+      parentPhone: formData.parentPhone.trim(),
+      address: formData.address.trim(),
+      status: formData.status,
+      graduationYear: isLulus
+        ? formData.graduationYear.trim() || String(new Date().getFullYear())
+        : undefined,
+      graduationNote: isLulus
+        ? formData.graduationNote.trim() ||
+          `Lulus Tahun ${formData.graduationYear.trim() || new Date().getFullYear()}`
+        : undefined,
     });
   };
 
@@ -72,6 +99,7 @@ export function StudentFormModal({ student, classes, onSave, onClose }: StudentF
             </h3>
           </div>
           <button
+            type="button"
             onClick={onClose}
             className="p-1.5 rounded-lg text-slate-400 hover:text-slate-600 hover:bg-slate-200 transition-colors"
           >
@@ -141,7 +169,7 @@ export function StudentFormModal({ student, classes, onSave, onClose }: StudentF
                 onChange={(e) => setFormData({ ...formData, classId: e.target.value })}
                 className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-sm font-semibold focus:bg-white focus:outline-none focus:ring-2 focus:ring-emerald-500"
               >
-                {classes.map((cls) => (
+                {classOptions.map((cls) => (
                   <option key={cls} value={cls}>
                     Kelas {cls}
                   </option>
@@ -189,8 +217,7 @@ export function StudentFormModal({ student, classes, onSave, onClose }: StudentF
                 onChange={(e) => setFormData({ ...formData, parentName: e.target.value })}
                 placeholder="Contoh: H. Bambang S."
                 className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-sm focus:bg-white focus:outline-none focus:ring-2 focus:ring-emerald-500"
-              >
-              </input>
+              />
             </div>
 
             <div>
@@ -231,14 +258,59 @@ export function StudentFormModal({ student, classes, onSave, onClose }: StudentF
             </label>
             <select
               value={formData.status}
-              onChange={(e) => setFormData({ ...formData, status: e.target.value as 'aktif' | 'nonaktif' | 'mutasi' })}
-              className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-sm focus:bg-white focus:outline-none focus:ring-2 focus:ring-emerald-500"
+              onChange={(e) =>
+                setFormData({
+                  ...formData,
+                  status: e.target.value as Student['status'],
+                })
+              }
+              className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-sm font-semibold focus:bg-white focus:outline-none focus:ring-2 focus:ring-emerald-500"
             >
               <option value="aktif">Aktif Belajar</option>
+              <option value="lulus">Lulus / Alumni</option>
               <option value="nonaktif">Non-aktif / Cuti</option>
               <option value="mutasi">Mutasi / Pindah Sekolah</option>
             </select>
           </div>
+
+          {formData.status === 'lulus' && (
+            <div className="p-3.5 rounded-xl bg-indigo-50/80 border border-indigo-200 space-y-3">
+              <div className="flex items-center gap-2 text-indigo-900 font-bold text-xs">
+                <GraduationCap className="w-4 h-4 text-indigo-700" />
+                <span>Keterangan Kelulusan Siswa</span>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-[11px] font-semibold text-indigo-900 mb-1">
+                    Tahun / Angkatan Lulus
+                  </label>
+                  <input
+                    type="text"
+                    value={formData.graduationYear}
+                    onChange={(e) =>
+                      setFormData({ ...formData, graduationYear: e.target.value })
+                    }
+                    placeholder="Contoh: 2026"
+                    className="w-full px-3 py-1.5 bg-white border border-indigo-200 rounded-lg text-xs font-bold focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] font-semibold text-indigo-900 mb-1">
+                    Keterangan Lulus
+                  </label>
+                  <input
+                    type="text"
+                    value={formData.graduationNote}
+                    onChange={(e) =>
+                      setFormData({ ...formData, graduationNote: e.target.value })
+                    }
+                    placeholder="Contoh: Lulus Angkatan 2026"
+                    className="w-full px-3 py-1.5 bg-white border border-indigo-200 rounded-lg text-xs focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                  />
+                </div>
+              </div>
+            </div>
+          )}
 
           <div className="pt-3 border-t border-slate-100 flex items-center justify-end gap-2">
             <button
@@ -261,3 +333,4 @@ export function StudentFormModal({ student, classes, onSave, onClose }: StudentF
     </div>
   );
 }
+

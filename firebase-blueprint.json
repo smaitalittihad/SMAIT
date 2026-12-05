@@ -15,7 +15,9 @@
         "parentPhone": { "type": "string", "maxLength": 30 },
         "address": { "type": "string", "maxLength": 300 },
         "qrCodeData": { "type": "string", "maxLength": 120 },
-        "status": { "type": "string", "enum": ["aktif", "nonaktif", "mutasi"] },
+        "status": { "type": "string", "enum": ["aktif", "nonaktif", "mutasi", "lulus"] },
+        "graduationYear": { "type": "string", "maxLength": 30 },
+        "graduationNote": { "type": "string", "maxLength": 200 },
         "createdDate": { "type": "string", "maxLength": 30 },
         "uploadBatchId": { "type": "string", "maxLength": 128 }
       },
@@ -103,7 +105,7 @@
     },
     "/settings/{settingId}": {
       "schema": { "$ref": "#/entities/LetterheadConfig" },
-      "description": "Kop surat, system init, synced admin accounts (usr-*), shared upload batches (upl-*), organizations & meetings (org-*), shared announcements/notes (ann-*), admin session alerts (alt-*), student portal accounts (stuacc-*), student personal announcements (stuann-*), and student_portal_config"
+      "description": "Kop surat, system init, synced admin accounts (usr-*), classes & walas (cls-*), shared upload batches (upl-*), organizations & meetings (org-*), shared announcements/notes (ann-*), admin session alerts (alt-*), student portal accounts (stuacc-*), student personal announcements (stuann-*), device registration quota (devreg-*), and student_portal_config"
     }
   }
 }

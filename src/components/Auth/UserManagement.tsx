@@ -56,6 +56,7 @@ export function isUserCurrentlyOnline(
 interface UserManagementProps {
   users: User[];
   students: Student[];
+  availableClasses?: string[];
   attendanceRecords: AttendanceRecord[];
   currentUser: User;
   presenceAlerts?: AdminPresenceAlert[];
@@ -75,6 +76,7 @@ interface UserManagementProps {
 export function UserManagement({
   users,
   students,
+  availableClasses = [],
   attendanceRecords,
   currentUser,
   presenceAlerts = [],
@@ -283,10 +285,13 @@ export function UserManagement({
     });
   }, [registeredUsers, onlineUsers, warningUsers, userFilterMode, presenceByUserId]);
 
-  const classes = useMemo(
-    () => Array.from(new Set(students.map((s) => s.classId))).sort(),
-    [students]
-  );
+  const classes = useMemo(() => {
+    const set = new Set<string>(availableClasses.filter(Boolean));
+    students.forEach((s) => {
+      if (s.classId) set.add(s.classId);
+    });
+    return Array.from(set).sort();
+  }, [students, availableClasses]);
 
   const showNotice = (msg: string) => {
     setFeedbackMsg(msg);

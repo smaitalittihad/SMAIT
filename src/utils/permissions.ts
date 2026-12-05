@@ -78,6 +78,11 @@ export const TOGGLEABLE_ADMIN_MENUS: AdminMenuOption[] = [
     description: 'Atur pengumuman umum & nilai/pesan pribadi per siswa (termasuk import Excel).',
   },
   {
+    id: 'kelas',
+    label: 'Kelola Kelas & Wali Kelas',
+    description: 'Tambah, edit kelas, serta atur atau ubah wali kelas binaan.',
+  },
+  {
     id: 'database',
     label: 'Database & Upload Bersama',
     description: 'Akses upload bersama & cadangan Excel.',

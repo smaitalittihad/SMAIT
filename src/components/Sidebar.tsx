@@ -20,6 +20,7 @@ import {
   GraduationCap,
   Megaphone,
   UserCog,
+  School,
 } from 'lucide-react';
 
 interface SidebarProps {
@@ -140,6 +141,13 @@ export function Sidebar({
       icon: <Users className="w-4 h-4" />,
       badge: undefined,
       superAdminOnly: true,
+    },
+    {
+      id: 'kelas',
+      label: 'Kelola Kelas & Walas',
+      icon: <School className="w-4 h-4 text-teal-400" />,
+      badge: undefined,
+      superAdminOnly: false,
     },
     {
       id: 'kategori',
