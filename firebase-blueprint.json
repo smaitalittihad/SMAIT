@@ -105,7 +105,7 @@
     },
     "/settings/{settingId}": {
       "schema": { "$ref": "#/entities/LetterheadConfig" },
-      "description": "Kop surat, system init, synced admin accounts (usr-*), classes & walas (cls-*), shared upload batches (upl-*), organizations & meetings (org-*), shared announcements/notes (ann-*), admin session alerts (alt-*), student portal accounts (stuacc-*), student personal announcements (stuann-*), device registration quota (devreg-*), and student_portal_config"
+      "description": "Kop surat, system init, synced admin accounts (usr-*), classes & walas (cls-*), shared upload batches (upl-*), organizations & meetings (org-*), shared announcements/notes (ann-*), admin session alerts (alt-*), student portal accounts (stuacc-*), student personal announcements (stuann-*), device registration quota (devreg-*), exam subjects (sub-*), exam questions (exq-*), exams (exm-*), exam attempts (exa-*), and student_portal_config"
     }
   }
 }

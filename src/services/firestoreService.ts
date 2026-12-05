@@ -27,6 +27,10 @@ import {
   StudentPortalConfig,
   StudentPersonalAnnouncement,
   SchoolClass,
+  ExamQuestion,
+  ExamConfig,
+  ExamAttempt,
+  ExamSubject,
 } from '../types';
 import {
   STUDENTS_XII_1,
@@ -51,6 +55,10 @@ const STU_ACC_DOC_PREFIX = 'stuacc-';
 const STU_ANN_DOC_PREFIX = 'stuann-';
 const CLASS_DOC_PREFIX = 'cls-';
 const DEV_REG_DOC_PREFIX = 'devreg-';
+const EXAM_Q_DOC_PREFIX = 'exq-';
+const EXAM_DOC_PREFIX = 'exm-';
+const EXAM_ATTEMPT_DOC_PREFIX = 'exa-';
+const EXAM_SUB_DOC_PREFIX = 'sub-';
 const STU_PORTAL_CONFIG_DOC_ID = 'student_portal_config';
 
 function toUserDocId(userId: string): string {
@@ -92,6 +100,22 @@ function toClassDocId(classId: string): string {
 function toDeviceRegDocId(deviceId: string): string {
   const clean = deviceId.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 64) || 'unknown';
   return clean.startsWith(DEV_REG_DOC_PREFIX) ? clean : `${DEV_REG_DOC_PREFIX}${clean}`;
+}
+
+function toExamQuestionDocId(id: string): string {
+  return id.startsWith(EXAM_Q_DOC_PREFIX) ? id : `${EXAM_Q_DOC_PREFIX}${id}`;
+}
+
+function toExamDocId(id: string): string {
+  return id.startsWith(EXAM_DOC_PREFIX) ? id : `${EXAM_DOC_PREFIX}${id}`;
+}
+
+function toExamAttemptDocId(id: string): string {
+  return id.startsWith(EXAM_ATTEMPT_DOC_PREFIX) ? id : `${EXAM_ATTEMPT_DOC_PREFIX}${id}`;
+}
+
+function toExamSubjectDocId(id: string): string {
+  return id.startsWith(EXAM_SUB_DOC_PREFIX) ? id : `${EXAM_SUB_DOC_PREFIX}${id}`;
 }
 
 function stripUndefined<T>(obj: T): T {
@@ -575,6 +599,130 @@ export const FirestoreService = {
         });
         alerts.sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''));
         callback(alerts.slice(0, 80));
+      },
+      (error) => {
+        handleFirestoreError(error, OperationType.LIST, COLLECTIONS.SETTINGS);
+      }
+    );
+  },
+
+  /**
+   * Real-time listener for exam subjects & teacher/class assignments (settings/sub-*)
+   */
+  subscribeExamSubjects(callback: (subjects: ExamSubject[]) => void): () => void {
+    const colRef = collection(db, COLLECTIONS.SETTINGS);
+    return onSnapshot(
+      colRef,
+      (snapshot) => {
+        const items: ExamSubject[] = [];
+        snapshot.forEach((d) => {
+          if (d.id.startsWith(EXAM_SUB_DOC_PREFIX)) {
+            const raw = d.data() as ExamSubject & { _kind?: string };
+            const { _kind, ...subObj } = raw;
+            void _kind;
+            items.push({
+              ...subObj,
+              id: subObj.id || d.id,
+              teacherUserIds: Array.isArray(subObj.teacherUserIds) ? subObj.teacherUserIds : [],
+              classIds: Array.isArray(subObj.classIds) ? subObj.classIds : [],
+            });
+          }
+        });
+        items.sort((a, b) => a.name.localeCompare(b.name));
+        callback(items);
+      },
+      (error) => {
+        handleFirestoreError(error, OperationType.LIST, COLLECTIONS.SETTINGS);
+      }
+    );
+  },
+
+  /**
+   * Real-time listener for exam question bank (settings/exq-*)
+   */
+  subscribeExamQuestions(callback: (questions: ExamQuestion[]) => void): () => void {
+    const colRef = collection(db, COLLECTIONS.SETTINGS);
+    return onSnapshot(
+      colRef,
+      (snapshot) => {
+        const items: ExamQuestion[] = [];
+        snapshot.forEach((d) => {
+          if (d.id.startsWith(EXAM_Q_DOC_PREFIX)) {
+            const raw = d.data() as ExamQuestion & { _kind?: string };
+            const { _kind, ...qObj } = raw;
+            void _kind;
+            items.push({ ...qObj, id: qObj.id || d.id });
+          }
+        });
+        items.sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''));
+        callback(items);
+      },
+      (error) => {
+        handleFirestoreError(error, OperationType.LIST, COLLECTIONS.SETTINGS);
+      }
+    );
+  },
+
+  /**
+   * Real-time listener for exams (settings/exm-*)
+   */
+  subscribeExams(callback: (exams: ExamConfig[]) => void): () => void {
+    const colRef = collection(db, COLLECTIONS.SETTINGS);
+    return onSnapshot(
+      colRef,
+      (snapshot) => {
+        const items: ExamConfig[] = [];
+        snapshot.forEach((d) => {
+          if (d.id.startsWith(EXAM_DOC_PREFIX)) {
+            const raw = d.data() as ExamConfig & { _kind?: string };
+            const { _kind, ...examObj } = raw;
+            void _kind;
+            items.push({
+              ...examObj,
+              id: examObj.id || d.id,
+              targetClassIds: Array.isArray(examObj.targetClassIds) ? examObj.targetClassIds : [],
+              questionIds: Array.isArray(examObj.questionIds) ? examObj.questionIds : [],
+            });
+          }
+        });
+        items.sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''));
+        callback(items);
+      },
+      (error) => {
+        handleFirestoreError(error, OperationType.LIST, COLLECTIONS.SETTINGS);
+      }
+    );
+  },
+
+  /**
+   * Real-time listener for live exam attempts & monitoring logs (settings/exa-*)
+   */
+  subscribeExamAttempts(callback: (attempts: ExamAttempt[]) => void): () => void {
+    const colRef = collection(db, COLLECTIONS.SETTINGS);
+    return onSnapshot(
+      colRef,
+      (snapshot) => {
+        const items: ExamAttempt[] = [];
+        snapshot.forEach((d) => {
+          if (d.id.startsWith(EXAM_ATTEMPT_DOC_PREFIX)) {
+            const raw = d.data() as ExamAttempt & { _kind?: string };
+            const { _kind, ...attObj } = raw;
+            void _kind;
+            items.push({
+              ...attObj,
+              id: attObj.id || d.id,
+              answers: attObj.answers || {},
+              flaggedQuestionIds: Array.isArray(attObj.flaggedQuestionIds)
+                ? attObj.flaggedQuestionIds
+                : [],
+              manualScores: attObj.manualScores || {},
+              violations: Array.isArray(attObj.violations) ? attObj.violations : [],
+              activityLogs: Array.isArray(attObj.activityLogs) ? attObj.activityLogs : [],
+            });
+          }
+        });
+        items.sort((a, b) => (b.updatedAt || '').localeCompare(a.updatedAt || ''));
+        callback(items);
       },
       (error) => {
         handleFirestoreError(error, OperationType.LIST, COLLECTIONS.SETTINGS);
@@ -1312,6 +1460,171 @@ export const FirestoreService = {
       await setDoc(doc(db, COLLECTIONS.SETTINGS, 'letterhead'), stripUndefined(letterhead));
     } catch (error) {
       handleFirestoreError(error, OperationType.WRITE, `${COLLECTIONS.SETTINGS}/letterhead`);
+    }
+  },
+
+  /**
+   * Save or update a question in the Bank Soal
+   */
+  async saveExamQuestion(question: ExamQuestion): Promise<void> {
+    const docId = toExamQuestionDocId(question.id);
+    try {
+      await setDoc(
+        doc(db, COLLECTIONS.SETTINGS, docId),
+        stripUndefined({ ...question, _kind: 'exam_question' })
+      );
+    } catch (error) {
+      handleFirestoreError(error, OperationType.WRITE, `${COLLECTIONS.SETTINGS}/${docId}`);
+    }
+  },
+
+  /**
+   * Batch save imported questions
+   */
+  async batchSaveExamQuestions(questions: ExamQuestion[]): Promise<void> {
+    try {
+      if (questions.length === 0) return;
+      await commitBatchedWrites(
+        questions.map((q) => ({
+          type: 'set',
+          ref: doc(db, COLLECTIONS.SETTINGS, toExamQuestionDocId(q.id)),
+          data: { ...q, _kind: 'exam_question' },
+        }))
+      );
+    } catch (error) {
+      handleFirestoreError(error, OperationType.WRITE, COLLECTIONS.SETTINGS);
+    }
+  },
+
+  /**
+   * Delete a question from the Bank Soal
+   */
+  async deleteExamQuestion(questionId: string): Promise<void> {
+    const docId = toExamQuestionDocId(questionId);
+    try {
+      await deleteDoc(doc(db, COLLECTIONS.SETTINGS, docId));
+    } catch (error) {
+      handleFirestoreError(error, OperationType.DELETE, `${COLLECTIONS.SETTINGS}/${docId}`);
+    }
+  },
+
+  /**
+   * Save or update an Exam configuration
+   */
+  async saveExam(exam: ExamConfig): Promise<void> {
+    const docId = toExamDocId(exam.id);
+    try {
+      await setDoc(
+        doc(db, COLLECTIONS.SETTINGS, docId),
+        stripUndefined({ ...exam, _kind: 'exam_config' })
+      );
+    } catch (error) {
+      handleFirestoreError(error, OperationType.WRITE, `${COLLECTIONS.SETTINGS}/${docId}`);
+    }
+  },
+
+  /**
+   * Delete an Exam and its associated attempts
+   */
+  async deleteExam(examId: string): Promise<void> {
+    const docId = toExamDocId(examId);
+    try {
+      const snap = await getDocs(collection(db, COLLECTIONS.SETTINGS));
+      const ops: Array<{ type: 'delete'; ref: ReturnType<typeof doc> }> = [
+        { type: 'delete', ref: doc(db, COLLECTIONS.SETTINGS, docId) },
+      ];
+      snap.forEach((d) => {
+        if (d.id.startsWith(`${EXAM_ATTEMPT_DOC_PREFIX}${examId}__`)) {
+          ops.push({ type: 'delete', ref: d.ref });
+        }
+      });
+      await commitBatchedWrites(ops);
+    } catch (error) {
+      handleFirestoreError(error, OperationType.DELETE, `${COLLECTIONS.SETTINGS}/${docId}`);
+    }
+  },
+
+  /**
+   * Save or update a student's ExamAttempt (capped logs to stay well under 1 MiB)
+   */
+  async saveExamAttempt(attempt: ExamAttempt): Promise<void> {
+    const docId = toExamAttemptDocId(attempt.id);
+    const trimmed: ExamAttempt = {
+      ...attempt,
+      violations: (attempt.violations || []).slice(-80),
+      activityLogs: (attempt.activityLogs || []).slice(-100),
+    };
+    try {
+      await setDoc(
+        doc(db, COLLECTIONS.SETTINGS, docId),
+        stripUndefined({ ...trimmed, _kind: 'exam_attempt' })
+      );
+    } catch (error) {
+      handleFirestoreError(error, OperationType.WRITE, `${COLLECTIONS.SETTINGS}/${docId}`);
+    }
+  },
+
+  /**
+   * Best-effort keepalive REST update for ExamAttempt during pagehide/beforeunload
+   */
+  saveExamAttemptKeepalive(attempt: ExamAttempt): void {
+    if (typeof fetch === 'undefined') return;
+    const docId = toExamAttemptDocId(attempt.id);
+    const trimmed: ExamAttempt = {
+      ...attempt,
+      violations: (attempt.violations || []).slice(-80),
+      activityLogs: (attempt.activityLogs || []).slice(-100),
+    };
+    try {
+      fetch(buildSettingsRestUrl(docId), {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          fields: toFirestoreFields(stripUndefined({ ...trimmed, _kind: 'exam_attempt' })),
+        }),
+        keepalive: true,
+      }).catch(() => {});
+    } catch {
+      // Best-effort keepalive
+    }
+  },
+
+  /**
+   * Delete / reset a student's ExamAttempt
+   */
+  async deleteExamAttempt(attemptId: string): Promise<void> {
+    const docId = toExamAttemptDocId(attemptId);
+    try {
+      await deleteDoc(doc(db, COLLECTIONS.SETTINGS, docId));
+    } catch (error) {
+      handleFirestoreError(error, OperationType.DELETE, `${COLLECTIONS.SETTINGS}/${docId}`);
+    }
+  },
+
+  /**
+   * Save or update an ExamSubject (teacher & participating class mapping)
+   */
+  async saveExamSubject(subject: ExamSubject): Promise<void> {
+    const docId = toExamSubjectDocId(subject.id);
+    try {
+      await setDoc(
+        doc(db, COLLECTIONS.SETTINGS, docId),
+        stripUndefined({ ...subject, _kind: 'exam_subject' })
+      );
+    } catch (error) {
+      handleFirestoreError(error, OperationType.WRITE, `${COLLECTIONS.SETTINGS}/${docId}`);
+    }
+  },
+
+  /**
+   * Delete an ExamSubject
+   */
+  async deleteExamSubject(subjectId: string): Promise<void> {
+    const docId = toExamSubjectDocId(subjectId);
+    try {
+      await deleteDoc(doc(db, COLLECTIONS.SETTINGS, docId));
+    } catch (error) {
+      handleFirestoreError(error, OperationType.DELETE, `${COLLECTIONS.SETTINGS}/${docId}`);
     }
   },
 

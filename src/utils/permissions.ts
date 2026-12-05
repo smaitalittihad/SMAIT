@@ -83,6 +83,21 @@ export const TOGGLEABLE_ADMIN_MENUS: AdminMenuOption[] = [
     description: 'Tambah, edit kelas, serta atur atau ubah wali kelas binaan.',
   },
   {
+    id: 'ujian',
+    label: 'Ujian Online & Jadwal',
+    description: 'Buat jadwal ujian, atur token, dan konfigurasi aturan anti-curang.',
+  },
+  {
+    id: 'ujian_soal',
+    label: 'Guru & Bank Soal (Mapel)',
+    description: 'Tambah soal (PG/BS/Isian/Esai) per mapel ampu; Super Admin kelola mapel & guru.',
+  },
+  {
+    id: 'ujian_pantau',
+    label: 'Pemantauan Ujian & Skor Live',
+    description: 'Pantau siswa login, pelanggaran/kecurangan real-time, dan skor langsung per kelas/anak/mapel.',
+  },
+  {
     id: 'database',
     label: 'Database & Upload Bersama',
     description: 'Akses upload bersama & cadangan Excel.',
@@ -94,12 +109,18 @@ export const DEFAULT_REGULAR_ADMIN_MENUS: string[] = [
   'scanner',
   'presensi',
   'rekap',
+  'ujian',
+  'ujian_soal',
+  'ujian_pantau',
 ];
 
 export const DEFAULT_WALAS_MENUS: string[] = [
   'walas',
   'dashboard',
   'rekap',
+  'ujian',
+  'ujian_soal',
+  'ujian_pantau',
 ];
 
 export const SUPER_ADMIN_ONLY_MENUS = new Set<string>(['siswa', 'sync', 'akses']);
@@ -108,7 +129,7 @@ export function getUserAllowedMenus(user: User | null | undefined): Set<string> 
   if (!user) return new Set();
 
   if (user.role === 'siswa') {
-    return new Set(['dashboard_siswa']);
+    return new Set(['dashboard_siswa', 'ujian']);
   }
 
   if (user.role === 'super_admin') {

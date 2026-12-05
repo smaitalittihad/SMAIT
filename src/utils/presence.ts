@@ -20,6 +20,9 @@ export const TAB_DISPLAY_LABELS: Record<string, string> = {
   kelas: 'Kelola Kelas & Wali Kelas',
   kategori: 'Kategori & Jadwal Sesi',
   notifikasi: 'Notifikasi Orang Tua',
+  ujian: 'Ujian Online & Jadwal',
+  ujian_soal: 'Guru & Bank Soal',
+  ujian_pantau: 'Pemantauan Ujian & Skor Live',
   sync: 'Sinkronisasi API Pusat',
   akses: 'Kontrol & Kelola Admin',
 };

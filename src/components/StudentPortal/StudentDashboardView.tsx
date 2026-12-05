@@ -39,6 +39,7 @@ interface StudentDashboardViewProps {
   personalAnnouncement?: StudentPersonalAnnouncement | null;
   onChangePassword: (studentId: string, newPasswordHash: string) => Promise<void>;
   onUpdateOwnProfile: (studentId: string, updates: Partial<Student>) => Promise<void>;
+  onOpenExam?: () => void;
 }
 
 const EDITABLE_FIELD_LABELS: Record<StudentEditableField, string> = {
@@ -60,6 +61,7 @@ export function StudentDashboardView({
   personalAnnouncement,
   onChangePassword,
   onUpdateOwnProfile,
+  onOpenExam,
 }: StudentDashboardViewProps) {
   const now = new Date();
   const [selectedMonth, setSelectedMonth] = useState<number>(now.getMonth() + 1);
@@ -254,14 +256,25 @@ export function StudentDashboardView({
           </div>
         </div>
 
-        <div className="bg-white/10 border border-white/15 rounded-xl px-4 py-2.5 text-xs space-y-1">
-          <div className="flex items-center gap-1.5 text-emerald-200 font-semibold">
-            <GraduationCap className="w-4 h-4 text-amber-300" />
-            <span>Akses Data Pribadi Terkunci</span>
+        <div className="flex flex-col sm:flex-row sm:items-center gap-3">
+          {onOpenExam && (
+            <button
+              type="button"
+              onClick={onOpenExam}
+              className="px-4 py-2.5 rounded-xl bg-amber-400 hover:bg-amber-300 text-emerald-950 text-xs font-black shadow-md transition cursor-pointer shrink-0"
+            >
+              Buka Ujian Online
+            </button>
+          )}
+          <div className="bg-white/10 border border-white/15 rounded-xl px-4 py-2.5 text-xs space-y-1">
+            <div className="flex items-center gap-1.5 text-emerald-200 font-semibold">
+              <GraduationCap className="w-4 h-4 text-amber-300" />
+              <span>Akses Data Pribadi Terkunci</span>
+            </div>
+            <p className="text-[11px] text-emerald-100/80">
+              Anda hanya dapat melihat riwayat presensi &amp; informasi milik Anda sendiri.
+            </p>
           </div>
-          <p className="text-[11px] text-emerald-100/80">
-            Anda hanya dapat melihat riwayat presensi &amp; informasi milik Anda sendiri.
-          </p>
         </div>
       </div>
 

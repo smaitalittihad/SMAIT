@@ -21,6 +21,9 @@ import {
   Megaphone,
   UserCog,
   School,
+  FileCheck2,
+  BookOpen,
+  Eye,
 } from 'lucide-react';
 
 interface SidebarProps {
@@ -35,6 +38,8 @@ interface SidebarProps {
   pendingUsersCount?: number;
   unreadAlertsCount?: number;
   pinnedAnnouncementsCount?: number;
+  activeExamsCount?: number;
+  liveExamAlertsCount?: number;
   isDriveConnected?: boolean;
 }
 
@@ -50,6 +55,8 @@ export function Sidebar({
   pendingUsersCount = 0,
   unreadAlertsCount = 0,
   pinnedAnnouncementsCount = 0,
+  activeExamsCount = 0,
+  liveExamAlertsCount = 0,
   isDriveConnected = false,
 }: SidebarProps) {
   const isSuperAdmin = currentUser.role === 'super_admin';
@@ -164,6 +171,32 @@ export function Sidebar({
       superAdminOnly: false,
     },
     {
+      id: 'ujian',
+      label: currentUser.role === 'siswa' ? 'Ujian Online' : 'Ujian & Pengawasan',
+      icon: <FileCheck2 className="w-4 h-4 text-amber-400" />,
+      badge: activeExamsCount > 0 ? `${activeExamsCount} Aktif` : undefined,
+      superAdminOnly: false,
+    },
+    {
+      id: 'ujian_soal',
+      label: 'Guru & Bank Soal',
+      icon: <BookOpen className="w-4 h-4 text-emerald-400" />,
+      badge: undefined,
+      superAdminOnly: false,
+    },
+    {
+      id: 'ujian_pantau',
+      label: 'Pemantauan Ujian',
+      icon: <Eye className="w-4 h-4 text-rose-400" />,
+      badge:
+        liveExamAlertsCount > 0
+          ? `${liveExamAlertsCount} Curang`
+          : activeExamsCount > 0
+          ? 'Live'
+          : undefined,
+      superAdminOnly: false,
+    },
+    {
       id: 'sync',
       label: 'Sinkronisasi API Pusat',
       icon: <Server className="w-4 h-4" />,
@@ -200,7 +233,7 @@ export function Sidebar({
     },
   ].filter((item) => {
     if (currentUser.role === 'siswa') {
-      return item.id === 'dashboard_siswa';
+      return item.id === 'dashboard_siswa' || item.id === 'ujian';
     }
     if (item.id === 'dashboard_siswa') {
       return false;

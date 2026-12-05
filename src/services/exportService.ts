@@ -9,7 +9,15 @@ import {
   LetterheadConfig,
   ExportCustomOptions,
   StudentPersonalAnnouncement,
+  ExamConfig,
+  ExamQuestion,
+  ExamAttempt,
 } from '../types';
+import {
+  gradeAttempt,
+  isQuestionAnswerCorrect,
+  resolveEffectiveAttemptStatus,
+} from '../components/Exam/examUtils';
 
 export const MONTH_NAMES_ID = [
   'Januari',
@@ -1774,5 +1782,265 @@ export const ExportService = {
         : `Kartu_QR_Massal_A4_${students.length}_Siswa.pdf`);
 
     doc.save(outName);
+  },
+
+  /**
+   * Download Excel template for importing Bank Soal (PG, Benar/Salah, Isian, Esai)
+   */
+  downloadExamQuestionTemplate() {
+    const sampleRows = [
+      {
+        Mapel: 'Matematika',
+        Topik: 'Persamaan Kuadrat',
+        Tipe: 'pg',
+        Kesulitan: 'sedang',
+        Pertanyaan: 'Akar-akar dari persamaan kuadrat x² - 5x + 6 = 0 adalah...',
+        Rumus: 'x² - 5x + 6 = (x - 2)(x - 3) = 0',
+        'Opsi A': 'x = 1 atau x = 6',
+        'Opsi B': 'x = 2 atau x = 3',
+        'Opsi C': 'x = -2 atau x = -3',
+        'Opsi D': 'x = -1 atau x = 6',
+        'Opsi E': '',
+        Kunci: 'B',
+        Bobot: 10,
+      },
+      {
+        Mapel: 'Matematika',
+        Topik: 'Geometri',
+        Tipe: 'benar_salah',
+        Kesulitan: 'mudah',
+        Pertanyaan: 'Jumlah besar sudut dalam segitiga siku-siku adalah 180 derajat.',
+        Rumus: 'α + β + γ = 180°',
+        'Opsi A': '',
+        'Opsi B': '',
+        'Opsi C': '',
+        'Opsi D': '',
+        'Opsi E': '',
+        Kunci: 'Benar',
+        Bobot: 10,
+      },
+      {
+        Mapel: 'Fisika',
+        Topik: 'Gerak Lurus',
+        Tipe: 'isian',
+        Kesulitan: 'mudah',
+        Pertanyaan: 'Satuan SI untuk kecepatan adalah...',
+        Rumus: 'v = s / t',
+        'Opsi A': '',
+        'Opsi B': '',
+        'Opsi C': '',
+        'Opsi D': '',
+        'Opsi E': '',
+        Kunci: 'm/s|meter per sekon|meter/sekon',
+        Bobot: 15,
+      },
+      {
+        Mapel: 'PAI',
+        Topik: 'Akhlak',
+        Tipe: 'esai',
+        Kesulitan: 'sedang',
+        Pertanyaan: 'Jelaskan 3 hikmah menjaga kejujuran dalam ujian dan kehidupan sehari-hari!',
+        Rumus: '',
+        'Opsi A': '',
+        'Opsi B': '',
+        'Opsi C': '',
+        'Opsi D': '',
+        'Opsi E': '',
+        Kunci: '',
+        Bobot: 25,
+      },
+    ];
+
+    const worksheet = XLSX.utils.json_to_sheet(sampleRows);
+    const workbook = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(workbook, worksheet, 'Template Bank Soal');
+    XLSX.writeFile(workbook, 'Template_Import_Bank_Soal_Ujian.xlsx');
+  },
+
+  /**
+   * Export Exam Scores, Violations, and Item Analysis to Excel (.xlsx)
+   */
+  exportExamScoresToExcel(
+    exam: ExamConfig,
+    questions: ExamQuestion[],
+    attempts: ExamAttempt[],
+    targetStudents: Student[]
+  ) {
+    const examQuestions = exam.questionIds
+      .map((qid) => questions.find((q) => q.id === qid))
+      .filter((q): q is ExamQuestion => Boolean(q));
+
+    const attemptMap = new Map(attempts.map((a) => [a.studentId, a]));
+
+    const scoreRows = targetStudents.map((stu, idx) => {
+      const att = attemptMap.get(stu.id);
+      const effectiveStatus = resolveEffectiveAttemptStatus(att);
+      const graded = att ? gradeAttempt(examQuestions, att.answers, att.manualScores) : null;
+
+      return {
+        No: idx + 1,
+        NIS: stu.nis,
+        'Nama Siswa': stu.name,
+        Kelas: stu.classId,
+        Status: effectiveStatus.replace('_', ' ').toUpperCase(),
+        'Skor Otomatis (PG/BS/Isian)': graded ? graded.autoScore : 0,
+        'Skor Manual (Esai)': graded ? graded.manualScore : 0,
+        'Total Skor': graded ? graded.totalScore : 0,
+        'Skor Maksimal': graded ? graded.maxPossibleScore : 0,
+        'Nilai Akhir (0-100)': graded ? graded.finalGradePercent : 0,
+        'Jumlah Pelanggaran': att?.violationsCount || 0,
+        'Total Keluar Tab (dtk)': att?.totalAwaySeconds || 0,
+        'Skor Kecurigaan (0-100)': att?.suspicionScore || 0,
+        'Waktu Mulai': att?.startedAt ? new Date(att.startedAt).toLocaleString('id-ID') : '-',
+        'Waktu Selesai': att?.submittedAt ? new Date(att.submittedAt).toLocaleString('id-ID') : '-',
+      };
+    });
+
+    const submittedAttempts = attempts.filter((a) => a.status === 'selesai' || Object.keys(a.answers).length > 0);
+    const itemAnalysisRows = examQuestions.map((q, idx) => {
+      let answered = 0;
+      let correct = 0;
+      submittedAttempts.forEach((a) => {
+        if ((a.answers[q.id] || '').trim()) {
+          answered += 1;
+          if (isQuestionAnswerCorrect(q, a.answers[q.id]) === true) correct += 1;
+        }
+      });
+      const pct = answered > 0 ? Math.round((correct / answered) * 100) : 0;
+      const kategori =
+        q.type === 'esai'
+          ? 'Dinilai Manual'
+          : pct >= 70
+          ? 'Mudah'
+          : pct >= 35
+          ? 'Sedang'
+          : 'Sulit';
+
+      return {
+        No: idx + 1,
+        Tipe: q.type.toUpperCase(),
+        Ringkasan: q.prompt.slice(0, 90),
+        Bobot: q.points,
+        'Siswa Menjawab': answered,
+        'Benar (Otomatis)': q.type === 'esai' ? '-' : correct,
+        '% Benar': q.type === 'esai' ? '-' : `${pct}%`,
+        'Kategori Daya Serap': kategori,
+      };
+    });
+
+    const violationRows: Record<string, string | number>[] = [];
+    attempts.forEach((att) => {
+      att.violations.forEach((v) => {
+        violationRows.push({
+          NIS: att.studentNis,
+          'Nama Siswa': att.studentName,
+          Kelas: att.classId,
+          Waktu: new Date(v.timestamp).toLocaleString('id-ID'),
+          'Jenis Pelanggaran': v.label,
+          Detail: v.detail,
+          'Durasi Keluar (dtk)': v.durationSeconds || 0,
+          Tingkat: v.severity.toUpperCase(),
+        });
+      });
+    });
+
+    const workbook = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(workbook, XLSX.utils.json_to_sheet(scoreRows), 'Rekap Nilai');
+    XLSX.utils.book_append_sheet(
+      workbook,
+      XLSX.utils.json_to_sheet(itemAnalysisRows),
+      'Analisis Butir Soal'
+    );
+    XLSX.utils.book_append_sheet(
+      workbook,
+      XLSX.utils.json_to_sheet(
+        violationRows.length > 0
+          ? violationRows
+          : [{ Info: 'Tidak ada catatan pelanggaran pada ujian ini.' }]
+      ),
+      'Log Pelanggaran'
+    );
+
+    const safeTitle = exam.title.replace(/[^a-zA-Z0-9_-]+/g, '_');
+    XLSX.writeFile(workbook, `Hasil_Ujian_${safeTitle}.xlsx`);
+  },
+
+  /**
+   * Export Exam Scores & Violation Report to Official Landscape A4 PDF
+   */
+  exportExamScoresToPdf(
+    exam: ExamConfig,
+    questions: ExamQuestion[],
+    attempts: ExamAttempt[],
+    targetStudents: Student[],
+    letterhead?: LetterheadConfig
+  ) {
+    const doc = new jsPDF({
+      orientation: 'landscape',
+      unit: 'mm',
+      format: 'a4',
+    });
+
+    const examQuestions = exam.questionIds
+      .map((qid) => questions.find((q) => q.id === qid))
+      .filter((q): q is ExamQuestion => Boolean(q));
+    const attemptMap = new Map(attempts.map((a) => [a.studentId, a]));
+
+    drawLandscapeKop(
+      doc,
+      `LAPORAN HASIL UJIAN ONLINE — ${exam.title.toUpperCase()}`,
+      `Mapel: ${exam.subject}   |   Durasi: ${exam.durationMinutes} mnt   |   Kelas Target: ${
+        exam.targetClassIds.length > 0 ? exam.targetClassIds.join(', ') : 'Semua Kelas'
+      }   |   Total Soal: ${examQuestions.length}`,
+      letterhead
+    );
+
+    const cols = [
+      { header: 'No', dataKey: 'no' },
+      { header: 'NIS', dataKey: 'nis' },
+      { header: 'Nama Siswa', dataKey: 'name' },
+      { header: 'Kelas', dataKey: 'kelas' },
+      { header: 'Status', dataKey: 'status' },
+      { header: 'Skor PG/BS', dataKey: 'auto' },
+      { header: 'Skor Esai', dataKey: 'manual' },
+      { header: 'Nilai Akhir', dataKey: 'nilai' },
+      { header: 'Pelanggaran', dataKey: 'pelanggaran' },
+      { header: 'Keluar Tab', dataKey: 'away' },
+      { header: 'Kecurigaan', dataKey: 'susp' },
+    ];
+
+    const rows = targetStudents.map((stu, idx) => {
+      const att = attemptMap.get(stu.id);
+      const eff = resolveEffectiveAttemptStatus(att);
+      const graded = att ? gradeAttempt(examQuestions, att.answers, att.manualScores) : null;
+      return {
+        no: idx + 1,
+        nis: stu.nis,
+        name: stu.name,
+        kelas: stu.classId,
+        status: eff.replace('_', ' ').toUpperCase(),
+        auto: graded ? graded.autoScore : 0,
+        manual: graded ? graded.manualScore : 0,
+        nilai: graded ? `${graded.finalGradePercent}` : '0',
+        pelanggaran: att ? `${att.violationsCount}x` : '0x',
+        away: att ? `${att.totalAwaySeconds} dtk` : '0 dtk',
+        susp: att ? `${att.suspicionScore}/100` : '0/100',
+      };
+    });
+
+    autoTable(doc, {
+      startY: 50,
+      columns: cols,
+      body: rows,
+      theme: 'grid',
+      styles: { fontSize: 7.5, cellPadding: 1.5, textColor: [30, 41, 59] },
+      headStyles: { fillColor: [6, 95, 70], textColor: [255, 255, 255], halign: 'center' },
+      alternateRowStyles: { fillColor: [248, 250, 252] },
+      margin: { left: 10, right: 10 },
+    });
+
+    drawLandscapeSignatures(doc, letterhead);
+    const safeTitle = exam.title.replace(/[^a-zA-Z0-9_-]+/g, '_');
+    doc.save(`Laporan_Hasil_Ujian_${safeTitle}.pdf`);
   },
 };

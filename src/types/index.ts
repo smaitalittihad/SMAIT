@@ -291,3 +291,148 @@ export interface StudentPersonalAnnouncement {
   updatedAt: string;
   updatedBy: string;
 }
+
+export type ExamQuestionType = 'pg' | 'benar_salah' | 'isian' | 'esai';
+
+export type ExamDifficulty = 'mudah' | 'sedang' | 'sulit';
+
+export interface ExamQuestion {
+  id: string;
+  subject: string;
+  topic?: string;
+  difficulty: ExamDifficulty;
+  type: ExamQuestionType;
+  prompt: string;
+  formulaNote?: string;
+  imageUrl?: string;
+  options?: string[];
+  correctAnswer?: string;
+  points: number;
+  explanation?: string;
+  createdBy: string;
+  createdAt: string;
+  updatedAt?: string;
+}
+
+export type ExamAutoAction = 'lock' | 'auto_submit';
+
+export type ExamStatus = 'draft' | 'aktif' | 'selesai';
+
+export interface ExamConfig {
+  id: string;
+  title: string;
+  subject: string;
+  description?: string;
+  instructions?: string;
+  targetClassIds: string[];
+  scheduledStart: string;
+  scheduledEnd: string;
+  durationMinutes: number;
+  token: string;
+  requireToken: boolean;
+  shuffleQuestions: boolean;
+  shuffleOptions: boolean;
+  maxViolations: number;
+  violationAutoAction: ExamAutoAction;
+  requireFullscreen: boolean;
+  enableWebcamSnapshot: boolean;
+  showResultToStudent: boolean;
+  questionIds: string[];
+  status: ExamStatus;
+  createdBy: string;
+  createdByName: string;
+  createdAt: string;
+  updatedAt?: string;
+}
+
+export type ExamAttemptStatus =
+  | 'belum_login'
+  | 'online'
+  | 'sedang_mengerjakan'
+  | 'selesai'
+  | 'terkunci'
+  | 'offline';
+
+export type ExamViolationType =
+  | 'pindah_tab'
+  | 'kehilangan_fokus'
+  | 'keluar_fullscreen'
+  | 'split_screen'
+  | 'salin_tempel_klik_kanan'
+  | 'shortcut_terlarang'
+  | 'login_ganda'
+  | 'refresh_putus_koneksi'
+  | 'perubahan_layar'
+  | 'webcam_tertolak';
+
+export interface ExamViolationLog {
+  id: string;
+  timestamp: string;
+  type: ExamViolationType;
+  label: string;
+  detail: string;
+  durationSeconds?: number;
+  severity: 'ringan' | 'sedang' | 'berat';
+}
+
+export interface ExamActivityLog {
+  id: string;
+  timestamp: string;
+  actor: 'siswa' | 'guru' | 'sistem';
+  action: string;
+  detail: string;
+}
+
+export interface ExamAttempt {
+  id: string; // exa-${examId}__${studentId}
+  examId: string;
+  studentId: string;
+  studentNis: string;
+  studentName: string;
+  classId: string;
+  status: ExamAttemptStatus;
+  activeSessionId?: string;
+  deviceLabel?: string;
+  startedAt?: string;
+  submittedAt?: string;
+  lastHeartbeatAt?: string;
+  extraTimeMinutes: number;
+  remainingSecondsEstimate?: number;
+  questionOrder?: string[];
+  optionOrders?: Record<string, number[]>;
+  answers: Record<string, string>;
+  flaggedQuestionIds: string[];
+  manualScores: Record<string, number>;
+  teacherNotes?: Record<string, string>;
+  autoScore: number;
+  manualScore: number;
+  totalScore: number;
+  maxPossibleScore: number;
+  finalGradePercent: number;
+  violationsCount: number;
+  totalAwaySeconds: number;
+  suspicionScore: number;
+  violations: ExamViolationLog[];
+  activityLogs: ExamActivityLog[];
+  teacherWarningMessage?: string;
+  teacherWarningSentAt?: string;
+  teacherWarningDismissedAt?: string;
+  forceSubmittedBy?: string;
+  lockedReason?: string;
+  lastWebcamSnapshotAt?: string;
+  lastWebcamSnapshotDataUrl?: string;
+  updatedAt: string;
+}
+
+export interface ExamSubject {
+  id: string;
+  code: string;
+  name: string;
+  description?: string;
+  teacherUserIds: string[];
+  classIds: string[];
+  createdAt: string;
+  updatedAt?: string;
+}
+
+
