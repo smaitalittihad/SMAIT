@@ -549,86 +549,267 @@ export const ExportService = {
   },
 
   /**
-   * Export Per-Student Selected Month Range (dates 1-31 per month + totals) to Excel
+   * Generate Excel Blob in Per-Siswa Format (1 student, selected students, per class, or all students)
    */
-  exportStudentMonthRangeToExcel(
-    student: Student,
+  createBatchStudentsMonthRangeExcelBlob(
+    targetStudents: Student[],
     records: AttendanceRecord[],
     periods: { year: number; month: number }[],
+    scopeLabel: string = 'Per_Siswa',
     categoryId: string = 'all',
-    _categoryName: string = 'Semua Sesi'
-  ) {
-    const rows: Record<string, string | number>[] = [];
-    let totalH = 0;
-    let totalT = 0;
-    let totalI = 0;
-    let totalS = 0;
-    let totalA = 0;
+    categoryName: string = 'Semua Sesi',
+    letterhead?: LetterheadConfig
+  ): { blob: Blob; fileName: string } {
+    const workbook = XLSX.utils.book_new();
+    const first = periods[0];
+    const last = periods[periods.length - 1];
+    const rangeLabel =
+      first && last
+        ? `${MONTH_NAMES_ID[first.month - 1]} ${first.year} s.d. ${MONTH_NAMES_ID[last.month - 1]} ${last.year}`
+        : '';
 
-    periods.forEach((p, idx) => {
-      const [comp] = computeStudentMonthMatrix([student], records, p.year, p.month, categoryId);
-      const row: Record<string, string | number> = {
-        No: idx + 1,
-        NIS: student.nis,
-        'Nama Siswa': student.name,
-        Kelas: student.classId,
-        Bulan: `${MONTH_NAMES_ID[p.month - 1]} ${p.year}`,
-      };
-      for (let day = 1; day <= 31; day++) {
-        row[`Tgl ${day}`] = comp.dayMap[day]?.code || '';
+    const sanitizeSheetName = (raw: string, usedNames: Set<string>): string => {
+      const cleaned = raw.replace(/[:\\/?*[\]]/g, '').trim() || 'Sheet';
+      let base = cleaned.slice(0, 31);
+      let candidate = base;
+      let counter = 2;
+      while (usedNames.has(candidate.toLowerCase())) {
+        const suffix = `_${counter}`;
+        candidate = `${base.slice(0, 31 - suffix.length)}${suffix}`;
+        counter++;
       }
-      row['Hadir (H)'] = comp.hadir;
-      row['Terlambat (T)'] = comp.terlambat;
-      row['Izin (I)'] = comp.izin;
-      row['Sakit (S)'] = comp.sakit;
-      row['Alpa (A)'] = comp.alpa;
-      row['Total Hadir'] = comp.effectivePresent;
-      row['% Hadir'] = comp.totalRecorded > 0 ? `${comp.percent}%` : '0%';
-      rows.push(row);
+      usedNames.add(candidate.toLowerCase());
+      return candidate;
+    };
 
-      totalH += comp.hadir;
-      totalT += comp.terlambat;
-      totalI += comp.izin;
-      totalS += comp.sakit;
-      totalA += comp.alpa;
+    const buildStudentSummaryStats = (st: Student) => {
+      let totalH = 0;
+      let totalT = 0;
+      let totalI = 0;
+      let totalS = 0;
+      let totalA = 0;
+
+      const monthRows: (string | number)[][] = periods.map((p, idx) => {
+        const [comp] = computeStudentMonthMatrix([st], records, p.year, p.month, categoryId);
+        totalH += comp.hadir;
+        totalT += comp.terlambat;
+        totalI += comp.izin;
+        totalS += comp.sakit;
+        totalA += comp.alpa;
+
+        const dayCells: string[] = [];
+        for (let d = 1; d <= 31; d++) {
+          dayCells.push(comp.dayMap[d]?.code || '');
+        }
+        return [
+          idx + 1,
+          `${MONTH_NAMES_ID[p.month - 1]} ${p.year}`,
+          ...dayCells,
+          comp.hadir,
+          comp.terlambat,
+          comp.izin,
+          comp.sakit,
+          comp.alpa,
+          comp.effectivePresent,
+          comp.totalRecorded > 0 ? `${comp.percent}%` : '0%',
+        ];
+      });
+
+      const grandRecorded = totalH + totalT + totalI + totalS + totalA;
+      const grandPresent = totalH + totalT;
+      const grandPercent = grandRecorded > 0 ? Math.round((grandPresent / grandRecorded) * 100) : 0;
+
+      return {
+        monthRows,
+        totalH,
+        totalT,
+        totalI,
+        totalS,
+        totalA,
+        grandRecorded,
+        grandPresent,
+        grandPercent,
+      };
+    };
+
+    const colHeaderRow = [
+      'No',
+      'Bulan',
+      ...Array.from({ length: 31 }, (_, i) => `Tgl ${i + 1}`),
+      'H',
+      'T',
+      'I',
+      'S',
+      'A',
+      'Total Hadir',
+      '% Hadir',
+    ];
+
+    const usedSheetNames = new Set<string>();
+    const schoolTitle = letterhead?.schoolName || 'SMA IT AL ITTIHAD';
+
+    if (targetStudents.length === 1 && targetStudents[0]) {
+      const st = targetStudents[0];
+      const stats = buildStudentSummaryStats(st);
+      const aoa: (string | number)[][] = [
+        [schoolTitle, '', 'REKAPITULASI KEHADIRAN PER-SISWA (TGL 1–31)'],
+        [`Nama: ${st.name}`, `NIS: ${st.nis}`, `Kelas: ${st.classId}`, `Periode: ${rangeLabel}`, `Sesi: ${categoryName}`],
+        [],
+        colHeaderRow,
+        ...stats.monthRows,
+        [
+          '',
+          'TOTAL AKUMULASI',
+          ...Array.from({ length: 31 }, () => ''),
+          stats.totalH,
+          stats.totalT,
+          stats.totalI,
+          stats.totalS,
+          stats.totalA,
+          stats.grandPresent,
+          `${stats.grandPercent}%`,
+        ],
+      ];
+      const ws = XLSX.utils.aoa_to_sheet(aoa);
+      XLSX.utils.book_append_sheet(
+        workbook,
+        ws,
+        sanitizeSheetName(`Rentang ${st.nis}`, usedSheetNames)
+      );
+      const arrayBuffer = XLSX.write(workbook, { bookType: 'xlsx', type: 'array' });
+      const blob = new Blob([arrayBuffer], {
+        type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+      });
+      return {
+        blob,
+        fileName: `Rekap_Siswa_${st.name.replace(/\s+/g, '_')}_${st.nis}.xlsx`,
+      };
+    }
+
+    // Sheet 1: Combined Stacked Per-Siswa Format for all selected/class/all students
+    const combinedAoa: (string | number)[][] = [
+      [`${schoolTitle} — REKAPITULASI KEHADIRAN FORMAT PER-SISWA (TGL 1–31)`],
+      [`Cakupan: ${scopeLabel}`, `Periode: ${rangeLabel}`, `Sesi: ${categoryName}`, `Jumlah Siswa: ${targetStudents.length}`],
+      [],
+    ];
+
+    const summaryRows: Record<string, string | number>[] = [];
+    const individualSheets: { name: string; aoa: (string | number)[][] }[] = [];
+
+    targetStudents.forEach((st, sIdx) => {
+      const stats = buildStudentSummaryStats(st);
+
+      const studentBanner = [
+        `${sIdx + 1}. ${st.name}`,
+        `NIS: ${st.nis}`,
+        `Kelas: ${st.classId}`,
+        `Periode: ${rangeLabel}`,
+        `Sesi: ${categoryName}`,
+      ];
+      const totalRow: (string | number)[] = [
+        '',
+        'TOTAL AKUMULASI',
+        ...Array.from({ length: 31 }, () => ''),
+        stats.totalH,
+        stats.totalT,
+        stats.totalI,
+        stats.totalS,
+        stats.totalA,
+        stats.grandPresent,
+        `${stats.grandPercent}%`,
+      ];
+
+      combinedAoa.push(studentBanner, colHeaderRow, ...stats.monthRows, totalRow, []);
+
+      summaryRows.push({
+        No: sIdx + 1,
+        NIS: st.nis,
+        'Nama Siswa': st.name,
+        Kelas: st.classId,
+        Periode: rangeLabel,
+        'Hadir (H)': stats.totalH,
+        'Terlambat (T)': stats.totalT,
+        'Izin (I)': stats.totalI,
+        'Sakit (S)': stats.totalS,
+        'Alpa (A)': stats.totalA,
+        'Total Hadir': stats.grandPresent,
+        'Total Hari Terdata': stats.grandRecorded,
+        '% Kehadiran': `${stats.grandPercent}%`,
+      });
+
+      if (targetStudents.length <= 40) {
+        individualSheets.push({
+          name: `${sIdx + 1}_${st.nis}_${st.name}`,
+          aoa: [
+            [schoolTitle, '', 'REKAPITULASI KEHADIRAN PER-SISWA (TGL 1–31)'],
+            studentBanner,
+            [],
+            colHeaderRow,
+            ...stats.monthRows,
+            totalRow,
+          ],
+        });
+      }
     });
 
-    const grandRecorded = totalH + totalT + totalI + totalS + totalA;
-    const grandPresent = totalH + totalT;
-    const grandPercent = grandRecorded > 0 ? Math.round((grandPresent / grandRecorded) * 100) : 0;
-
-    const totalRow: Record<string, string | number> = {
-      No: '',
-      NIS: student.nis,
-      'Nama Siswa': student.name,
-      Kelas: student.classId,
-      Bulan: 'TOTAL AKUMULASI',
-    };
-    for (let day = 1; day <= 31; day++) {
-      totalRow[`Tgl ${day}`] = '';
-    }
-    totalRow['Hadir (H)'] = totalH;
-    totalRow['Terlambat (T)'] = totalT;
-    totalRow['Izin (I)'] = totalI;
-    totalRow['Sakit (S)'] = totalS;
-    totalRow['Alpa (A)'] = totalA;
-    totalRow['Total Hadir'] = grandPresent;
-    totalRow['% Hadir'] = `${grandPercent}%`;
-    rows.push(totalRow);
-
-    const worksheet = XLSX.utils.json_to_sheet(rows);
-    const workbook = XLSX.utils.book_new();
-    XLSX.utils.book_append_sheet(workbook, worksheet, `Rentang ${student.nis}`);
-    XLSX.writeFile(
+    XLSX.utils.book_append_sheet(
       workbook,
-      `Rekap_Siswa_${student.name.replace(/\s+/g, '_')}_${student.nis}.xlsx`
+      XLSX.utils.aoa_to_sheet(combinedAoa),
+      sanitizeSheetName('Format Per-Siswa', usedSheetNames)
     );
+    XLSX.utils.book_append_sheet(
+      workbook,
+      XLSX.utils.json_to_sheet(summaryRows),
+      sanitizeSheetName('Ringkasan Siswa', usedSheetNames)
+    );
+    individualSheets.forEach((item) => {
+      XLSX.utils.book_append_sheet(
+        workbook,
+        XLSX.utils.aoa_to_sheet(item.aoa),
+        sanitizeSheetName(item.name, usedSheetNames)
+      );
+    });
+
+    const safeScope = scopeLabel.replace(/[^a-zA-Z0-9_-]+/g, '_').replace(/^_+|_+$/g, '') || 'Banyak_Siswa';
+    const arrayBuffer = XLSX.write(workbook, { bookType: 'xlsx', type: 'array' });
+    const blob = new Blob([arrayBuffer], {
+      type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+    });
+    return {
+      blob,
+      fileName: `Rekap_PerSiswa_${safeScope}_${targetStudents.length}_Siswa.xlsx`,
+    };
   },
 
   /**
-   * Export Per-Student Selected Month Range (dates 1-31 per month + totals) to PDF
+   * Export Batch Students (Selected / Class / All) in Per-Siswa Format to Excel
    */
-  exportStudentMonthRangePdf(
+  exportBatchStudentsMonthRangeToExcel(
+    targetStudents: Student[],
+    records: AttendanceRecord[],
+    periods: { year: number; month: number }[],
+    scopeLabel: string = 'Per_Siswa',
+    categoryId: string = 'all',
+    categoryName: string = 'Semua Sesi',
+    letterhead?: LetterheadConfig
+  ) {
+    if (targetStudents.length === 0) return;
+    const { blob, fileName } = this.createBatchStudentsMonthRangeExcelBlob(
+      targetStudents,
+      records,
+      periods,
+      scopeLabel,
+      categoryId,
+      categoryName,
+      letterhead
+    );
+    triggerBlobDownload(blob, fileName);
+  },
+
+  /**
+   * Export Single Student Selected Month Range (dates 1-31 per month + totals) to Excel
+   */
+  exportStudentMonthRangeToExcel(
     student: Student,
     records: AttendanceRecord[],
     periods: { year: number; month: number }[],
@@ -636,6 +817,29 @@ export const ExportService = {
     categoryName: string = 'Semua Sesi',
     letterhead?: LetterheadConfig
   ) {
+    this.exportBatchStudentsMonthRangeToExcel(
+      [student],
+      records,
+      periods,
+      student.name,
+      categoryId,
+      categoryName,
+      letterhead
+    );
+  },
+
+  /**
+   * Generate Official PDF Blob in Per-Siswa Format (1 page per student with Kop + 1-31 table + totals)
+   */
+  createBatchStudentsMonthRangePdfBlob(
+    targetStudents: Student[],
+    records: AttendanceRecord[],
+    periods: { year: number; month: number }[],
+    scopeLabel: string = 'Per_Siswa',
+    categoryId: string = 'all',
+    categoryName: string = 'Semua Sesi',
+    letterhead?: LetterheadConfig
+  ): { blob: Blob; fileName: string } {
     const doc = new jsPDF({
       orientation: 'landscape',
       unit: 'mm',
@@ -648,13 +852,6 @@ export const ExportService = {
       first && last
         ? `${MONTH_NAMES_ID[first.month - 1]} ${first.year} – ${MONTH_NAMES_ID[last.month - 1]} ${last.year}`
         : '';
-
-    drawLandscapeKop(
-      doc,
-      'REKAPITULASI KEHADIRAN PER SISWA (RENTANG BULAN · TGL 1–31)',
-      `Nama: ${student.name} (NIS: ${student.nis} · Kelas: ${student.classId})   |   Periode: ${rangeLabel}   |   Sesi: ${categoryName}`,
-      letterhead
-    );
 
     const tableColumns: { header: string; dataKey: string }[] = [
       { header: 'Bulan', dataKey: 'bulan' },
@@ -671,87 +868,157 @@ export const ExportService = {
       { header: '%', dataKey: 'persen' }
     );
 
-    let totalH = 0;
-    let totalT = 0;
-    let totalI = 0;
-    let totalS = 0;
-    let totalA = 0;
-
-    const tableRows: Record<string, string | number>[] = periods.map((p) => {
-      const [comp] = computeStudentMonthMatrix([student], records, p.year, p.month, categoryId);
-      totalH += comp.hadir;
-      totalT += comp.terlambat;
-      totalI += comp.izin;
-      totalS += comp.sakit;
-      totalA += comp.alpa;
-
-      const row: Record<string, string | number> = {
-        bulan: `${MONTH_NAMES_ID[p.month - 1].slice(0, 3)} ${p.year}`,
-      };
-      for (let d = 1; d <= 31; d++) {
-        row[`d${d}`] = comp.dayMap[d]?.code || '';
-      }
-      row.hadir = comp.hadir;
-      row.terlambat = comp.terlambat;
-      row.izin = comp.izin;
-      row.sakit = comp.sakit;
-      row.alpa = comp.alpa;
-      row.persen = `${comp.percent}%`;
-      return row;
-    });
-
-    const grandRecorded = totalH + totalT + totalI + totalS + totalA;
-    const grandPresent = totalH + totalT;
-    const grandPercent = grandRecorded > 0 ? Math.round((grandPresent / grandRecorded) * 100) : 0;
-
-    const totalRow: Record<string, string | number> = { bulan: 'TOTAL' };
-    for (let d = 1; d <= 31; d++) totalRow[`d${d}`] = '';
-    totalRow.hadir = totalH;
-    totalRow.terlambat = totalT;
-    totalRow.izin = totalI;
-    totalRow.sakit = totalS;
-    totalRow.alpa = totalA;
-    totalRow.persen = `${grandPercent}%`;
-    tableRows.push(totalRow);
-
-    const columnStyles: Record<string, { cellWidth?: number; halign?: 'left' | 'center' | 'right'; fontStyle?: 'normal' | 'bold' }> = {
-      bulan: { cellWidth: 25, halign: 'left', fontStyle: 'bold' },
-      hadir: { cellWidth: 6.5, halign: 'center', fontStyle: 'bold' },
-      terlambat: { cellWidth: 6.5, halign: 'center', fontStyle: 'bold' },
-      izin: { cellWidth: 6.5, halign: 'center', fontStyle: 'bold' },
-      sakit: { cellWidth: 6.5, halign: 'center', fontStyle: 'bold' },
-      alpa: { cellWidth: 6.5, halign: 'center', fontStyle: 'bold' },
-      persen: { cellWidth: 10, halign: 'center', fontStyle: 'bold' },
+    const columnStyles: Record<
+      string,
+      { cellWidth?: number; halign?: 'left' | 'center' | 'right'; fontStyle?: 'normal' | 'bold' }
+    > = {
+      bulan: { cellWidth: 24, halign: 'left', fontStyle: 'bold' },
+      hadir: { cellWidth: 6.2, halign: 'center', fontStyle: 'bold' },
+      terlambat: { cellWidth: 6.2, halign: 'center', fontStyle: 'bold' },
+      izin: { cellWidth: 6.2, halign: 'center', fontStyle: 'bold' },
+      sakit: { cellWidth: 6.2, halign: 'center', fontStyle: 'bold' },
+      alpa: { cellWidth: 6.2, halign: 'center', fontStyle: 'bold' },
+      persen: { cellWidth: 9.5, halign: 'center', fontStyle: 'bold' },
     };
     for (let d = 1; d <= 31; d++) {
-      columnStyles[`d${d}`] = { cellWidth: 6.2, halign: 'center' };
+      columnStyles[`d${d}`] = { cellWidth: 5.5, halign: 'center' };
     }
 
-    autoTable(doc, {
-      startY: 50,
-      columns: tableColumns,
-      body: tableRows,
-      theme: 'grid',
-      styles: {
-        fontSize: 6.2,
-        cellPadding: 0.9,
-        textColor: [30, 41, 59],
-        valign: 'middle',
-      },
-      headStyles: {
-        fillColor: [6, 95, 70],
-        textColor: [255, 255, 255],
-        fontStyle: 'bold',
-        halign: 'center',
-        fontSize: 6.2,
-      },
-      columnStyles,
-      alternateRowStyles: { fillColor: [248, 250, 252] },
-      margin: { left: 8, right: 8 },
+    targetStudents.forEach((student, idx) => {
+      if (idx > 0) {
+        doc.addPage();
+      }
+
+      drawLandscapeKop(
+        doc,
+        'REKAPITULASI KEHADIRAN PER SISWA (RENTANG BULAN · TGL 1–31)',
+        `Nama: ${student.name} (NIS: ${student.nis} · Kelas: ${student.classId})   |   Periode: ${rangeLabel}   |   Sesi: ${categoryName}`,
+        letterhead
+      );
+
+      let totalH = 0;
+      let totalT = 0;
+      let totalI = 0;
+      let totalS = 0;
+      let totalA = 0;
+
+      const tableRows: Record<string, string | number>[] = periods.map((p) => {
+        const [comp] = computeStudentMonthMatrix([student], records, p.year, p.month, categoryId);
+        totalH += comp.hadir;
+        totalT += comp.terlambat;
+        totalI += comp.izin;
+        totalS += comp.sakit;
+        totalA += comp.alpa;
+
+        const row: Record<string, string | number> = {
+          bulan: `${MONTH_NAMES_ID[p.month - 1].slice(0, 3)} ${p.year}`,
+        };
+        for (let d = 1; d <= 31; d++) {
+          row[`d${d}`] = comp.dayMap[d]?.code || '';
+        }
+        row.hadir = comp.hadir;
+        row.terlambat = comp.terlambat;
+        row.izin = comp.izin;
+        row.sakit = comp.sakit;
+        row.alpa = comp.alpa;
+        row.persen = `${comp.percent}%`;
+        return row;
+      });
+
+      const grandRecorded = totalH + totalT + totalI + totalS + totalA;
+      const grandPresent = totalH + totalT;
+      const grandPercent = grandRecorded > 0 ? Math.round((grandPresent / grandRecorded) * 100) : 0;
+
+      const totalRow: Record<string, string | number> = { bulan: 'TOTAL' };
+      for (let d = 1; d <= 31; d++) totalRow[`d${d}`] = '';
+      totalRow.hadir = totalH;
+      totalRow.terlambat = totalT;
+      totalRow.izin = totalI;
+      totalRow.sakit = totalS;
+      totalRow.alpa = totalA;
+      totalRow.persen = `${grandPercent}%`;
+      tableRows.push(totalRow);
+
+      autoTable(doc, {
+        startY: 50,
+        columns: tableColumns,
+        body: tableRows,
+        theme: 'grid',
+        styles: {
+          fontSize: 6.2,
+          cellPadding: 0.8,
+          textColor: [30, 41, 59],
+          valign: 'middle',
+        },
+        headStyles: {
+          fillColor: [6, 95, 70],
+          textColor: [255, 255, 255],
+          fontStyle: 'bold',
+          halign: 'center',
+          fontSize: 6.2,
+        },
+        columnStyles,
+        alternateRowStyles: { fillColor: [248, 250, 252] },
+        margin: { left: 8, right: 8 },
+      });
+
+      drawLandscapeSignatures(doc, letterhead);
     });
 
-    drawLandscapeSignatures(doc, letterhead);
-    doc.save(`Rekap_Rentang_${student.name.replace(/\s+/g, '_')}_${student.nis}.pdf`);
+    const fileName =
+      targetStudents.length === 1 && targetStudents[0]
+        ? `Rekap_Rentang_${targetStudents[0].name.replace(/\s+/g, '_')}_${targetStudents[0].nis}.pdf`
+        : `Rekap_PerSiswa_${scopeLabel.replace(/[^a-zA-Z0-9_-]+/g, '_')}_${targetStudents.length}_Siswa.pdf`;
+
+    const blob = doc.output('blob');
+    return { blob, fileName };
+  },
+
+  /**
+   * Export Batch Students (Selected / Class / All) in Per-Siswa Format to PDF
+   */
+  exportBatchStudentsMonthRangePdf(
+    targetStudents: Student[],
+    records: AttendanceRecord[],
+    periods: { year: number; month: number }[],
+    scopeLabel: string = 'Per_Siswa',
+    categoryId: string = 'all',
+    categoryName: string = 'Semua Sesi',
+    letterhead?: LetterheadConfig
+  ) {
+    if (targetStudents.length === 0) return;
+    const { blob, fileName } = this.createBatchStudentsMonthRangePdfBlob(
+      targetStudents,
+      records,
+      periods,
+      scopeLabel,
+      categoryId,
+      categoryName,
+      letterhead
+    );
+    triggerBlobDownload(blob, fileName);
+  },
+
+  /**
+   * Export Per-Student Selected Month Range (dates 1-31 per month + totals) to PDF
+   */
+  exportStudentMonthRangePdf(
+    student: Student,
+    records: AttendanceRecord[],
+    periods: { year: number; month: number }[],
+    categoryId: string = 'all',
+    categoryName: string = 'Semua Sesi',
+    letterhead?: LetterheadConfig
+  ) {
+    this.exportBatchStudentsMonthRangePdf(
+      [student],
+      records,
+      periods,
+      student.name,
+      categoryId,
+      categoryName,
+      letterhead
+    );
   },
 
   /**
