@@ -396,7 +396,7 @@ export function UserManagement({
   };
 
   const handleSaveUserMenus = async (u: User) => {
-    const finalMenus = editingMenus.length > 0 ? editingMenus : ['dashboard'];
+    const finalMenus = editingMenus;
     setIsSaving(true);
     try {
       await onUpdateUser(u.id, {
@@ -405,7 +405,11 @@ export function UserManagement({
           u.role === 'walas' ? editingAssignedClassId.trim() || u.assignedClassId : u.assignedClassId,
       });
       setMenuEditUserId(null);
-      showNotice(`Hak akses menu untuk @${u.username} berhasil diperbarui.`);
+      showNotice(
+        finalMenus.length === 0
+          ? `Semua menu untuk @${u.username} berhasil dinonaktifkan.`
+          : `Hak akses menu untuk @${u.username} berhasil diperbarui.`
+      );
     } finally {
       setIsSaving(false);
     }
@@ -415,7 +419,7 @@ export function UserManagement({
     const defaultMenusForUser =
       u.role === 'walas' ? DEFAULT_WALAS_MENUS : DEFAULT_REGULAR_ADMIN_MENUS;
     const chosenMenus = pendingMenusMap[u.id] || u.allowedMenus || defaultMenusForUser;
-    const finalMenus = chosenMenus.length > 0 ? chosenMenus : ['dashboard'];
+    const finalMenus = chosenMenus;
     const chosenClassId = (pendingClassMap[u.id] ?? u.assignedClassId ?? '').trim();
     setIsSaving(true);
     try {
@@ -883,6 +887,13 @@ export function UserManagement({
                       className="px-2.5 py-1 rounded-lg bg-emerald-50 hover:bg-emerald-100 font-semibold text-emerald-800 cursor-pointer"
                     >
                       Ceklis Semua
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setNewAllowedMenus([])}
+                      className="px-2.5 py-1 rounded-lg bg-rose-50 hover:bg-rose-100 font-semibold text-rose-700 cursor-pointer"
+                    >
+                      Nonaktifkan Semua
                     </button>
                   </div>
                 </div>
@@ -1518,7 +1529,9 @@ export function UserManagement({
                       {u.role !== 'super_admin' && (
                         <p className="text-[11px] text-emerald-800 mt-1">
                           <span className="font-bold">Menu Aktif ({activeMenuLabels.length}):</span>{' '}
-                          {activeMenuLabels.join(', ') || 'Dashboard'}
+                          {activeMenuLabels.length > 0
+                            ? activeMenuLabels.join(', ')
+                            : 'Semua Menu Dinonaktifkan'}
                         </p>
                       )}
                     </div>
@@ -1670,6 +1683,13 @@ export function UserManagement({
                           className="px-2.5 py-1 rounded-lg bg-white border border-emerald-200 hover:bg-emerald-100 font-semibold text-emerald-800 cursor-pointer"
                         >
                           Ceklis Semua
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setEditingMenus([])}
+                          className="px-2.5 py-1 rounded-lg bg-white border border-rose-200 hover:bg-rose-50 font-semibold text-rose-700 cursor-pointer"
+                        >
+                          Nonaktifkan Semua
                         </button>
                       </div>
                     </div>

@@ -1,21 +1,38 @@
-import React, { useMemo, useState } from 'react';
-import { ExamDifficulty, ExamQuestion, ExamQuestionType, ExamSubject } from '../../types';
+import React, { useEffect, useMemo, useState } from 'react';
+import {
+  ExamConfig,
+  ExamDifficulty,
+  ExamQuestion,
+  ExamQuestionType,
+  ExamSubject,
+} from '../../types';
 import { sanitizeDocId } from '../../services/crypto';
 import { ExportService } from '../../services/exportService';
 import {
   compressQuestionImageFile,
   extractTextFromDocxBuffer,
+  normalizeRawQuestionList,
   parseQuestionsFromExcelBuffer,
+  parseQuestionsFromJson,
   parseQuestionsFromStructuredText,
 } from './examUtils';
 import {
   AlertTriangle,
   BookOpen,
+  CheckCircle2,
+  ChevronLeft,
+  ChevronRight,
+  ClipboardList,
+  Clock,
+  ListChecks,
   Plus,
+  RefreshCw,
   Search,
   Upload,
   Download,
   Edit3,
+  Eye,
+  FileJson,
   Trash2,
   X,
   Image as ImageIcon,
@@ -23,17 +40,19 @@ import {
   FileText,
   CheckSquare,
   Sparkles,
+  Wand2,
 } from 'lucide-react';
 
 interface QuestionBankTabProps {
   questions: ExamQuestion[];
+  exams?: ExamConfig[];
   examSubjects?: ExamSubject[];
   isSuperAdmin?: boolean;
   currentUserId?: string;
   currentUserName: string;
   isDark: boolean;
   onSaveQuestion: (q: ExamQuestion) => Promise<void>;
-  onBatchSaveQuestions: (qs: ExamQuestion[]) => Promise<void>;
+  onBatchSaveQuestions: (qs: ExamQuestion[], syncExamIds?: string[]) => Promise<void>;
   onDeleteQuestion: (id: string) => Promise<void>;
 }
 
@@ -72,8 +91,11 @@ const TYPE_LABELS: Record<ExamQuestionType, string> = {
 
 const OPTION_LETTERS = ['A', 'B', 'C', 'D', 'E'];
 
+const normalizeSubjectName = (value?: string) => (value || '').trim().toLowerCase();
+
 export function QuestionBankTab({
   questions,
+  exams = [],
   examSubjects = [],
   isSuperAdmin = true,
   currentUserId = '',
@@ -88,26 +110,52 @@ export function QuestionBankTab({
   const [filterType, setFilterType] = useState<string>('all');
   const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set());
 
-  const assignedSubjectNames = useMemo(() => {
-    if (isSuperAdmin) {
-      return Array.from(
-        new Set([
-          ...examSubjects.map((s) => s.name),
-          ...questions.map((q) => q.subject),
-        ])
-      )
-        .filter(Boolean)
-        .sort();
-    }
-    return examSubjects
-      .filter((s) => s.teacherUserIds.includes(currentUserId))
-      .map((s) => s.name)
-      .filter(Boolean)
-      .sort();
-  }, [examSubjects, questions, isSuperAdmin, currentUserId]);
+  const assignedSubjects = useMemo(() => {
+    const list = isSuperAdmin
+      ? examSubjects.filter((s) => Boolean(s.name))
+      : examSubjects.filter(
+          (s) => Boolean(s.name) && s.teacherUserIds.includes(currentUserId)
+        );
+    return [...list].sort((a, b) => a.name.localeCompare(b.name));
+  }, [examSubjects, isSuperAdmin, currentUserId]);
 
-  const canManageQuestions = isSuperAdmin || assignedSubjectNames.length > 0;
-  const defaultSubject = assignedSubjectNames[0] || 'Matematika Wajib';
+  const assignedSubjectNames = useMemo(
+    () => assignedSubjects.map((s) => s.name),
+    [assignedSubjects]
+  );
+
+  const assignedSubjectNameSet = useMemo(
+    () => new Set(assignedSubjectNames.map((n) => normalizeSubjectName(n))),
+    [assignedSubjectNames]
+  );
+
+  const canManageQuestions = assignedSubjectNames.length > 0;
+  const defaultSubject = assignedSubjectNames[0] || '';
+
+  // Unified multi-question preview modal state
+  const [previewSuite, setPreviewSuite] = useState<{
+    title: string;
+    subtitle: string;
+    questions: ExamQuestion[];
+    exam?: ExamConfig;
+  } | null>(null);
+  const [previewIndex, setPreviewIndex] = useState(0);
+  const [previewViewMode, setPreviewViewMode] = useState<'single' | 'all'>('single');
+  const [previewShowKey, setPreviewShowKey] = useState(true);
+
+  const openPreviewSuite = (
+    targetQuestions: ExamQuestion[],
+    startIndex: number,
+    title: string,
+    subtitle: string,
+    exam?: ExamConfig
+  ) => {
+    if (targetQuestions.length === 0) return;
+    setPreviewSuite({ title, subtitle, questions: targetQuestions, exam });
+    setPreviewIndex(Math.max(0, Math.min(startIndex, targetQuestions.length - 1)));
+    setPreviewViewMode('single');
+    setPreviewShowKey(true);
+  };
 
   // Add / Edit modal
   const [isFormOpen, setIsFormOpen] = useState(false);
@@ -125,36 +173,82 @@ export function QuestionBankTab({
   const [explanation, setExplanation] = useState('');
   const [isSaving, setIsSaving] = useState(false);
 
-  // Import modal (Excel + Word .docx / Paste)
+  // Import modal (Excel + Word + JSON + AI Paste)
   const [isImportOpen, setIsImportOpen] = useState(false);
-  const [importMode, setImportMode] = useState<'excel' | 'word'>('excel');
+  const [importMode, setImportMode] = useState<'excel' | 'word' | 'json' | 'ai'>('excel');
   const [importSubject, setImportSubject] = useState(defaultSubject);
+  const [autoSyncToExams, setAutoSyncToExams] = useState(true);
+  const [selectedSyncExamIds, setSelectedSyncExamIds] = useState<string[]>([]);
+  const [importSuccessBanner, setImportSuccessBanner] = useState('');
   const [wordText, setWordText] = useState('');
+  const [jsonText, setJsonText] = useState('');
+  const [aiRawText, setAiRawText] = useState('');
+  const [isAnalyzingAi, setIsAnalyzingAi] = useState(false);
   const [importPreview, setImportPreview] = useState<ExamQuestion[]>([]);
   const [importStatus, setImportStatus] = useState('');
+  const [importError, setImportError] = useState('');
   const [isImporting, setIsImporting] = useState(false);
+
+  // Always keep subject & importSubject synced with Super Admin-assigned subjects (even after async load)
+  useEffect(() => {
+    if (assignedSubjectNames.length === 0) return;
+    if (!importSubject || !assignedSubjectNameSet.has(normalizeSubjectName(importSubject))) {
+      setImportSubject(assignedSubjectNames[0]);
+    }
+    if (!subject || !assignedSubjectNameSet.has(normalizeSubjectName(subject))) {
+      setSubject(assignedSubjectNames[0]);
+    }
+  }, [assignedSubjectNames, assignedSubjectNameSet, importSubject, subject]);
+
+  const resolvedImportSubject = useMemo(() => {
+    const matched = assignedSubjects.find(
+      (s) => normalizeSubjectName(s.name) === normalizeSubjectName(importSubject)
+    );
+    return matched?.name || defaultSubject;
+  }, [assignedSubjects, importSubject, defaultSubject]);
+
+  const resolvedImportSubjectObj = useMemo(
+    () =>
+      assignedSubjects.find(
+        (s) => normalizeSubjectName(s.name) === normalizeSubjectName(resolvedImportSubject)
+      ),
+    [assignedSubjects, resolvedImportSubject]
+  );
+
+  const syncCandidateExams = useMemo(() => {
+    const normSubj = normalizeSubjectName(resolvedImportSubject);
+    if (!normSubj) return [];
+    return exams.filter(
+      (ex) =>
+        normalizeSubjectName(ex.subject) === normSubj && ex.status !== 'selesai'
+    );
+  }, [exams, resolvedImportSubject]);
+
+  const handleChangeImportSubject = (nextSubj: string) => {
+    setImportSubject(nextSubj);
+    const normNext = normalizeSubjectName(nextSubj);
+    setImportPreview((prev) => prev.map((q) => ({ ...q, subject: nextSubj })));
+    setSelectedSyncExamIds(
+      exams
+        .filter(
+          (ex) => normalizeSubjectName(ex.subject) === normNext && ex.status !== 'selesai'
+        )
+        .map((ex) => ex.id)
+    );
+  };
 
   const visibleQuestions = useMemo(() => {
     if (isSuperAdmin) return questions;
-    const allowedSet = new Set(assignedSubjectNames);
-    return questions.filter((q) => allowedSet.has(q.subject));
-  }, [questions, isSuperAdmin, assignedSubjectNames]);
+    return questions.filter((q) => assignedSubjectNameSet.has(normalizeSubjectName(q.subject)));
+  }, [questions, isSuperAdmin, assignedSubjectNameSet]);
 
-  const subjects = useMemo(() => {
-    if (isSuperAdmin) {
-      return Array.from(
-        new Set([...examSubjects.map((s) => s.name), ...questions.map((q) => q.subject)])
-      )
-        .filter(Boolean)
-        .sort();
-    }
-    return assignedSubjectNames;
-  }, [isSuperAdmin, examSubjects, questions, assignedSubjectNames]);
+  const subjects = useMemo(() => assignedSubjectNames, [assignedSubjectNames]);
 
   const filteredQuestions = useMemo(() => {
     const kw = searchTerm.trim().toLowerCase();
+    const filterNorm = normalizeSubjectName(filterSubject);
     return visibleQuestions.filter((q) => {
-      if (filterSubject !== 'all' && q.subject !== filterSubject) return false;
+      if (filterSubject !== 'all' && normalizeSubjectName(q.subject) !== filterNorm) return false;
       if (filterType !== 'all' && q.type !== filterType) return false;
       if (
         kw &&
@@ -168,10 +262,41 @@ export function QuestionBankTab({
     });
   }, [visibleQuestions, searchTerm, filterSubject, filterType]);
 
+  const questionById = useMemo(() => {
+    const map = new Map<string, ExamQuestion>();
+    questions.forEach((q) => map.set(q.id, q));
+    return map;
+  }, [questions]);
+
+  const testedSubjectExams = useMemo(() => {
+    const filterNorm = normalizeSubjectName(filterSubject);
+    return exams
+      .filter((ex) => {
+        const normExamSubj = normalizeSubjectName(ex.subject);
+        if (!isSuperAdmin && !assignedSubjectNameSet.has(normExamSubj)) {
+          return false;
+        }
+        if (filterSubject !== 'all' && normExamSubj !== filterNorm) {
+          return false;
+        }
+        return true;
+      })
+      .map((ex) => {
+        const resolvedQuestions = (ex.questionIds || [])
+          .map((qid) => questionById.get(qid))
+          .filter((q): q is ExamQuestion => Boolean(q));
+        return {
+          exam: ex,
+          resolvedQuestions,
+          totalPoints: resolvedQuestions.reduce((acc, q) => acc + (q.points || 0), 0),
+        };
+      });
+  }, [exams, isSuperAdmin, assignedSubjectNameSet, filterSubject, questionById]);
+
   const openCreateModal = () => {
     setEditingId(null);
     setSubject(
-      filterSubject !== 'all' && (isSuperAdmin || assignedSubjectNames.includes(filterSubject))
+      filterSubject !== 'all' && assignedSubjectNames.includes(filterSubject)
         ? filterSubject
         : defaultSubject
     );
@@ -226,6 +351,10 @@ export function QuestionBankTab({
     try {
       const nowIso = new Date().toISOString();
       const existing = editingId ? questions.find((q) => q.id === editingId) : undefined;
+      const canonicalSub =
+        assignedSubjects.find(
+          (s) => normalizeSubjectName(s.name) === normalizeSubjectName(subject)
+        )?.name || subject.trim();
       const cleanOpts =
         type === 'pg'
           ? options.map((o) => o.trim()).filter(Boolean)
@@ -237,7 +366,7 @@ export function QuestionBankTab({
         id:
           editingId ||
           sanitizeDocId(`q-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`, 'exq'),
-        subject: subject.trim(),
+        subject: canonicalSub,
         topic: topic.trim() || undefined,
         difficulty,
         type,
@@ -265,6 +394,18 @@ export function QuestionBankTab({
         updatedAt: nowIso,
       };
       await onSaveQuestion(payload);
+      const matchingExamCount = exams.filter(
+        (ex) =>
+          normalizeSubjectName(ex.subject) === normalizeSubjectName(canonicalSub) &&
+          ex.status !== 'selesai'
+      ).length;
+      setImportSuccessBanner(
+        editingId
+          ? `Perubahan soal pada mapel "${canonicalSub}" berhasil disimpan dan langsung tersinkron live ke ujian (termasuk siswa yang sedang mengerjakan).`
+          : matchingExamCount > 0
+          ? `Soal baru berhasil ditambahkan ke "${canonicalSub}" dan langsung masuk otomatis ke ${matchingExamCount} jadwal ujian aktif/draft tanpa perlu persetujuan Super Admin.`
+          : `Soal baru berhasil disimpan ke bank soal mapel "${canonicalSub}".`
+      );
       setIsFormOpen(false);
     } finally {
       setIsSaving(false);
@@ -275,17 +416,22 @@ export function QuestionBankTab({
     const file = e.target.files?.[0];
     if (!file) return;
     setImportStatus('');
+    setImportError('');
     try {
+      const targetSubject = resolvedImportSubject;
       const buf = await file.arrayBuffer();
-      const parsed = parseQuestionsFromExcelBuffer(buf, importSubject, currentUserName);
+      const parsed = parseQuestionsFromExcelBuffer(buf, targetSubject, currentUserName).map((q) => ({
+        ...q,
+        subject: targetSubject,
+      }));
       setImportPreview(parsed);
       setImportStatus(
         parsed.length > 0
-          ? `Berhasil membaca ${parsed.length} soal dari Excel. Klik Simpan ke Bank Soal.`
+          ? `Berhasil membaca ${parsed.length} soal dan disinkronkan ke mapel "${targetSubject}". Periksa atau edit di preview sebelum menyimpan.`
           : 'Tidak ada baris soal yang valid ditemukan di file Excel.'
       );
     } catch {
-      setImportStatus('Gagal membaca file Excel. Pastikan menggunakan template yang sesuai.');
+      setImportError('Gagal membaca file Excel. Pastikan menggunakan template yang sesuai.');
     }
   };
 
@@ -293,7 +439,9 @@ export function QuestionBankTab({
     const file = e.target.files?.[0];
     if (!file) return;
     setImportStatus('');
+    setImportError('');
     try {
+      const targetSubject = resolvedImportSubject;
       const lower = file.name.toLowerCase();
       let extracted = '';
       if (lower.endsWith('.docx')) {
@@ -303,15 +451,17 @@ export function QuestionBankTab({
         extracted = await file.text();
       }
       setWordText(extracted);
-      const parsed = parseQuestionsFromStructuredText(extracted, importSubject, currentUserName);
+      const parsed = parseQuestionsFromStructuredText(extracted, targetSubject, currentUserName).map(
+        (q) => ({ ...q, subject: targetSubject })
+      );
       setImportPreview(parsed);
       setImportStatus(
         parsed.length > 0
-          ? `Berhasil mengekstrak ${parsed.length} soal dari dokumen Word/teks.`
+          ? `Berhasil mengekstrak ${parsed.length} soal untuk mapel "${targetSubject}". Anda bisa mengedit di preview di bawah.`
           : 'Format soal tidak terdeteksi. Gunakan penomoran 1., opsi A. B. C. D., dan Kunci: A.'
       );
     } catch (err) {
-      setImportStatus(
+      setImportError(
         err instanceof Error
           ? err.message
           : 'Gagal membaca file .docx. Anda juga dapat copy-paste langsung isi soal dari Microsoft Word ke kotak teks di bawah.'
@@ -320,22 +470,141 @@ export function QuestionBankTab({
   };
 
   const handleParseWordText = () => {
-    const parsed = parseQuestionsFromStructuredText(wordText, importSubject, currentUserName);
+    setImportError('');
+    const targetSubject = resolvedImportSubject;
+    const parsed = parseQuestionsFromStructuredText(wordText, targetSubject, currentUserName).map(
+      (q) => ({ ...q, subject: targetSubject })
+    );
     setImportPreview(parsed);
     setImportStatus(
       parsed.length > 0
-        ? `Terdeteksi ${parsed.length} butir soal siap diimpor.`
+        ? `Terdeteksi ${parsed.length} butir soal untuk mapel "${targetSubject}" siap ditinjau dan diedit.`
         : 'Belum ada butir soal terdeteksi. Awali setiap soal dengan nomor (contoh: 1. Pertanyaan...).'
     );
   };
 
+  const handleJsonFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setImportStatus('');
+    setImportError('');
+    try {
+      const targetSubject = resolvedImportSubject;
+      const text = await file.text();
+      setJsonText(text);
+      const parsed = parseQuestionsFromJson(text, targetSubject, currentUserName).map((q) => ({
+        ...q,
+        subject: targetSubject,
+      }));
+      setImportPreview(parsed);
+      const pgCount = parsed.filter((q) => q.type === 'pg').length;
+      const otherCount = parsed.length - pgCount;
+      setImportStatus(
+        `Scan JSON berhasil (${targetSubject}): ${parsed.length} soal terdeteksi (${pgCount} Pilihan Ganda, ${otherCount} tipe lainnya).`
+      );
+    } catch (err) {
+      setImportError(err instanceof Error ? err.message : 'Format JSON tidak valid.');
+    }
+  };
+
+  const handleParseJsonText = () => {
+    setImportStatus('');
+    setImportError('');
+    try {
+      const targetSubject = resolvedImportSubject;
+      const parsed = parseQuestionsFromJson(jsonText, targetSubject, currentUserName).map((q) => ({
+        ...q,
+        subject: targetSubject,
+      }));
+      setImportPreview(parsed);
+      const pgCount = parsed.filter((q) => q.type === 'pg').length;
+      const otherCount = parsed.length - pgCount;
+      setImportStatus(
+        `Scan JSON berhasil (${targetSubject}): ${parsed.length} soal terdeteksi (${pgCount} Pilihan Ganda, ${otherCount} tipe lainnya).`
+      );
+    } catch (err) {
+      setImportError(err instanceof Error ? err.message : 'Format JSON tidak valid.');
+    }
+  };
+
+  const handleAnalyzeWithAi = async () => {
+    if (!aiRawText.trim()) {
+      setImportError('Tempel (paste) teks kumpulan soal terlebih dahulu sebelum analisis AI.');
+      return;
+    }
+    setIsAnalyzingAi(true);
+    setImportStatus('');
+    setImportError('');
+    try {
+      const targetSubject = resolvedImportSubject;
+      const res = await fetch('/api/exam/analyze-questions', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          rawText: aiRawText,
+          subject: targetSubject,
+        }),
+      });
+      const data = (await res.json()) as { questions?: unknown[]; error?: string };
+      if (!res.ok) {
+        throw new Error(data.error || 'Gagal menganalisis soal menggunakan AI.');
+      }
+      const normalized = normalizeRawQuestionList(
+        Array.isArray(data.questions) ? data.questions : [],
+        targetSubject,
+        currentUserName
+      ).map((q) => ({ ...q, subject: targetSubject }));
+      if (normalized.length === 0) {
+        throw new Error('AI tidak menemukan butir soal yang dapat diparse dari teks yang ditempel.');
+      }
+      setImportPreview(normalized);
+      const pgCount = normalized.filter((q) => q.type === 'pg').length;
+      const otherCount = normalized.length - pgCount;
+      setImportStatus(
+        `Analisis AI selesai (${targetSubject}): ${normalized.length} soal (${pgCount} PG, ${otherCount} lainnya). Silakan periksa atau edit langsung di preview sebelum menyimpan.`
+      );
+    } catch (err) {
+      setImportError(
+        err instanceof Error ? err.message : 'Terjadi kendala saat menghubungi layanan analisis soal AI.'
+      );
+    } finally {
+      setIsAnalyzingAi(false);
+    }
+  };
+
+  const updatePreviewItem = (idx: number, patch: Partial<ExamQuestion>) => {
+    const targetSubject = resolvedImportSubject;
+    setImportPreview((prev) =>
+      prev.map((item, i) => (i === idx ? { ...item, ...patch, subject: targetSubject } : item))
+    );
+  };
+
+  const removePreviewItem = (idx: number) => {
+    setImportPreview((prev) => prev.filter((_, i) => i !== idx));
+  };
+
   const handleCommitImport = async () => {
-    if (importPreview.length === 0) return;
+    const targetSubject = resolvedImportSubject.trim();
+    if (importPreview.length === 0 || !targetSubject) return;
     setIsImporting(true);
     try {
-      await onBatchSaveQuestions(importPreview);
+      const synced = importPreview.map((q) => ({ ...q, subject: targetSubject }));
+      const syncExamIds =
+        autoSyncToExams && selectedSyncExamIds.length > 0 ? selectedSyncExamIds : undefined;
+      await onBatchSaveQuestions(synced, syncExamIds);
+      const syncedExamCount = syncExamIds
+        ? syncCandidateExams.filter((ex) => syncExamIds.includes(ex.id)).length
+        : 0;
+      setFilterSubject(targetSubject);
+      setImportSuccessBanner(
+        syncedExamCount > 0
+          ? `${synced.length} soal berhasil diimport ke mata pelajaran "${targetSubject}" dan tersinkron otomatis ke ${syncedExamCount} paket ujian mapel tersebut.`
+          : `${synced.length} soal berhasil diimport dan tersinkron otomatis ke bank soal mata pelajaran "${targetSubject}".`
+      );
       setImportPreview([]);
       setWordText('');
+      setJsonText('');
+      setAiRawText('');
       setIsImportOpen(false);
     } finally {
       setIsImporting(false);
@@ -359,6 +628,22 @@ export function QuestionBankTab({
 
   return (
     <div className="space-y-4">
+      {importSuccessBanner && (
+        <div className="p-3.5 rounded-2xl border border-emerald-500/40 bg-emerald-500/10 text-emerald-500 text-xs font-bold flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <CheckCircle2 className="w-4 h-4 shrink-0" />
+            <span>{importSuccessBanner}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setImportSuccessBanner('')}
+            className="p-1 rounded-lg hover:bg-emerald-500/20 cursor-pointer shrink-0"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      )}
+
       {/* Toolbar */}
       <div className={`p-4 rounded-2xl border shadow-xs flex flex-col lg:flex-row lg:items-center justify-between gap-3 ${cardBg}`}>
         <div className="flex flex-wrap items-center gap-2 flex-1">
@@ -416,16 +701,49 @@ export function QuestionBankTab({
           )}
           <button
             type="button"
+            disabled={filteredQuestions.length === 0}
+            onClick={() =>
+              openPreviewSuite(
+                filteredQuestions,
+                0,
+                `Preview Soal Mapel: ${filterSubject === 'all' ? 'Semua Mapel' : filterSubject}`,
+                `${filteredQuestions.length} butir soal bank soal tampil`
+              )
+            }
+            className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border text-xs font-bold disabled:opacity-40 cursor-pointer ${
+              isDark
+                ? 'border-sky-500/40 bg-sky-950/50 text-sky-300 hover:bg-sky-900/50'
+                : 'border-sky-200 bg-sky-50 text-sky-800 hover:bg-sky-100'
+            }`}
+          >
+            <Eye className="w-3.5 h-3.5" />
+            <span>Preview Soal Mapel ({filteredQuestions.length})</span>
+          </button>
+          <button
+            type="button"
             disabled={!canManageQuestions}
             onClick={() => {
-              setImportSubject(
+              const targetSubj =
                 filterSubject !== 'all' &&
-                  (isSuperAdmin || assignedSubjectNames.includes(filterSubject))
-                  ? filterSubject
-                  : defaultSubject
+                assignedSubjectNameSet.has(normalizeSubjectName(filterSubject))
+                  ? assignedSubjects.find(
+                      (s) => normalizeSubjectName(s.name) === normalizeSubjectName(filterSubject)
+                    )?.name || defaultSubject
+                  : defaultSubject;
+              const normSubj = normalizeSubjectName(targetSubj);
+              setImportSubject(targetSubj);
+              setAutoSyncToExams(true);
+              setSelectedSyncExamIds(
+                exams
+                  .filter(
+                    (ex) =>
+                      normalizeSubjectName(ex.subject) === normSubj && ex.status !== 'selesai'
+                  )
+                  .map((ex) => ex.id)
               );
               setImportPreview([]);
               setImportStatus('');
+              setImportError('');
               setIsImportOpen(true);
             }}
             className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border text-xs font-bold disabled:opacity-40 cursor-pointer ${
@@ -435,7 +753,7 @@ export function QuestionBankTab({
             }`}
           >
             <Upload className="w-3.5 h-3.5" />
-            <span>Import Excel / Word</span>
+            <span>Import Excel / JSON / AI</span>
           </button>
           <button
             type="button"
@@ -453,8 +771,134 @@ export function QuestionBankTab({
         <div className="p-4 rounded-2xl border border-amber-500/40 bg-amber-500/10 text-amber-500 text-xs font-bold flex items-center gap-2">
           <AlertTriangle className="w-4 h-4 shrink-0" />
           <span>
-            Anda belum memiliki mata pelajaran yang ditugaskan oleh Super Admin, sehingga tombol tambah &amp; import soal dinonaktifkan sementara.
+            {isSuperAdmin
+              ? 'Belum ada Mata Pelajaran terdaftar. Tambahkan Mata Pelajaran di Pengaturan Mapel di atas agar soal wajib sinkron dengan mata pelajaran.'
+              : 'Anda belum memiliki mata pelajaran yang ditugaskan oleh Super Admin, sehingga tombol tambah & import soal dinonaktifkan.'}
           </span>
+        </div>
+      )}
+
+      {/* Panel Mata Pelajaran yang Diujiankan — Preview Paket Soal Ujian */}
+      {(testedSubjectExams.length > 0 || (filterSubject !== 'all' && exams.length > 0)) && (
+        <div className={`p-4 rounded-2xl border shadow-xs space-y-3 ${cardBg}`}>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h3 className="text-sm font-extrabold flex items-center gap-2">
+                <ClipboardList className="w-4 h-4 text-sky-500" />
+                <span>
+                  Mata Pelajaran yang Diujiankan ({testedSubjectExams.length} Paket Ujian)
+                </span>
+              </h3>
+              <p className="text-[11px] text-slate-400">
+                Tinjau seluruh butir soal yang terpasang pada jadwal ujian aktif maupun draft sebelum dikerjakan siswa.
+              </p>
+            </div>
+            {filterSubject !== 'all' && (
+              <button
+                type="button"
+                onClick={() => setFilterSubject('all')}
+                className="text-[11px] font-bold text-sky-500 hover:underline cursor-pointer"
+              >
+                Tampilkan Semua Mapel
+              </button>
+            )}
+          </div>
+
+          {testedSubjectExams.length === 0 ? (
+            <div className="p-4 rounded-xl border border-dashed border-slate-500/30 text-center text-xs text-slate-400">
+              Belum ada jadwal ujian yang terdaftar untuk mata pelajaran &ldquo;{filterSubject}&rdquo;.
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
+              {testedSubjectExams.map(({ exam: ex, resolvedQuestions, totalPoints }) => {
+                const isFilteredToThis =
+                  filterSubject !== 'all' &&
+                  normalizeSubjectName(filterSubject) === normalizeSubjectName(ex.subject);
+                const statusCls =
+                  ex.status === 'aktif'
+                    ? 'bg-emerald-500/15 text-emerald-500 border-emerald-500/30'
+                    : ex.status === 'selesai'
+                    ? 'bg-slate-500/15 text-slate-400 border-slate-500/30'
+                    : 'bg-amber-500/15 text-amber-500 border-amber-500/30';
+                return (
+                  <div
+                    key={ex.id}
+                    className={`p-3.5 rounded-xl border flex flex-col justify-between gap-3 ${
+                      isDark ? 'bg-slate-900/60 border-slate-700' : 'bg-slate-50 border-slate-200'
+                    }`}
+                  >
+                    <div className="space-y-1.5">
+                      <div className="flex flex-wrap items-center justify-between gap-1.5">
+                        <span className="px-2 py-0.5 rounded-md bg-emerald-600/15 text-emerald-600 border border-emerald-500/30 text-[10px] font-extrabold">
+                          {ex.subject}
+                        </span>
+                        <span
+                          className={`px-2 py-0.5 rounded-md border text-[10px] font-extrabold uppercase ${statusCls}`}
+                        >
+                          {ex.status}
+                        </span>
+                      </div>
+                      <h4 className="text-xs font-extrabold leading-snug">{ex.title}</h4>
+                      <div className="flex flex-wrap items-center gap-2 text-[11px] text-slate-400">
+                        <span className="inline-flex items-center gap-1">
+                          <ListChecks className="w-3.5 h-3.5 text-sky-500" />
+                          {resolvedQuestions.length} Soal ({totalPoints} poin)
+                        </span>
+                        <span className="inline-flex items-center gap-1">
+                          <Clock className="w-3.5 h-3.5 text-amber-500" />
+                          {ex.durationMinutes} mnt
+                        </span>
+                      </div>
+                      {ex.targetClassIds.length > 0 && (
+                        <p className="text-[10px] text-slate-400 truncate">
+                          Kelas: {ex.targetClassIds.join(', ')}
+                        </p>
+                      )}
+                    </div>
+
+                    <div className="flex items-center gap-2 pt-1">
+                      <button
+                        type="button"
+                        disabled={resolvedQuestions.length === 0}
+                        onClick={() =>
+                          openPreviewSuite(
+                            resolvedQuestions,
+                            0,
+                            `Preview Soal Ujian: ${ex.title}`,
+                            `${ex.subject} · ${resolvedQuestions.length} Soal · ${ex.durationMinutes} menit`,
+                            ex
+                          )
+                        }
+                        title={
+                          resolvedQuestions.length === 0
+                            ? 'Belum ada butir soal terpasang pada ujian ini'
+                            : 'Preview semua soal pada ujian ini'
+                        }
+                        className="flex-1 inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl bg-sky-600 hover:bg-sky-700 disabled:opacity-40 text-white text-[11px] font-bold cursor-pointer"
+                      >
+                        <Eye className="w-3.5 h-3.5" />
+                        <span>Preview Soal ({resolvedQuestions.length})</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setFilterSubject(isFilteredToThis ? 'all' : ex.subject)}
+                        className={`px-2.5 py-2 rounded-xl border text-[11px] font-bold cursor-pointer ${
+                          isFilteredToThis
+                            ? 'bg-emerald-700 border-emerald-700 text-white'
+                            : isDark
+                            ? 'border-slate-700 text-slate-300 hover:border-emerald-500'
+                            : 'border-slate-200 bg-white text-slate-700 hover:border-emerald-500'
+                        }`}
+                        title="Filter daftar bank soal di bawah ke mapel ini"
+                      >
+                        {isFilteredToThis ? 'Semua Mapel' : 'Filter Bank'}
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
         </div>
       )}
 
@@ -578,6 +1022,21 @@ export function QuestionBankTab({
                   <div className="flex items-center gap-1 shrink-0">
                     <button
                       type="button"
+                      onClick={() =>
+                        openPreviewSuite(
+                          filteredQuestions,
+                          index,
+                          `Preview Soal — ${q.subject}`,
+                          `Bank Soal (${filteredQuestions.length} butir tampil)`
+                        )
+                      }
+                      className="p-2 rounded-xl hover:bg-sky-500/15 text-slate-400 hover:text-sky-500 cursor-pointer"
+                      title="Preview Tampilan Soal"
+                    >
+                      <Eye className="w-4 h-4" />
+                    </button>
+                    <button
+                      type="button"
                       onClick={() => openEditModal(q)}
                       className="p-2 rounded-xl hover:bg-slate-500/15 text-slate-400 hover:text-emerald-500 cursor-pointer"
                       title="Edit Soal"
@@ -600,6 +1059,313 @@ export function QuestionBankTab({
         </div>
       )}
 
+      {/* Modal Preview Soal (Satu Per Satu & Semua Sekaligus) */}
+      {previewSuite && previewSuite.questions.length > 0 && (() => {
+        const activeIdx = Math.min(previewIndex, previewSuite.questions.length - 1);
+        const activeQ = previewSuite.questions[activeIdx];
+        const totalQ = previewSuite.questions.length;
+
+        const renderQuestionPreviewCard = (qItem: ExamQuestion, num: number) => (
+          <div
+            key={qItem.id}
+            className={`space-y-4 ${
+              previewViewMode === 'all'
+                ? `p-4 rounded-2xl border ${
+                    isDark ? 'bg-slate-900/50 border-slate-700' : 'bg-slate-50 border-slate-200'
+                  }`
+                : ''
+            }`}
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center gap-1.5">
+                <span className="px-3 py-1 rounded-xl bg-emerald-700 text-white text-xs font-black">
+                  Soal #{num}
+                </span>
+                <span className="px-2.5 py-1 rounded-xl bg-sky-500/15 text-sky-500 text-[11px] font-bold">
+                  {TYPE_LABELS[qItem.type]}
+                </span>
+                <span className="px-2.5 py-1 rounded-xl bg-purple-500/15 text-purple-500 text-[11px] font-bold">
+                  {qItem.points} Poin
+                </span>
+                {qItem.topic && (
+                  <span className="px-2.5 py-1 rounded-xl bg-blue-500/15 text-blue-500 text-[11px] font-bold">
+                    {qItem.topic}
+                  </span>
+                )}
+              </div>
+              {previewViewMode === 'all' && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setPreviewSuite(null);
+                    openEditModal(qItem);
+                  }}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-emerald-500/40 text-emerald-500 hover:bg-emerald-500/10 text-[11px] font-bold cursor-pointer"
+                >
+                  <Edit3 className="w-3 h-3" />
+                  <span>Edit</span>
+                </button>
+              )}
+            </div>
+
+            <p className="text-sm sm:text-base font-semibold whitespace-pre-line leading-relaxed">
+              {qItem.prompt}
+            </p>
+
+            {qItem.formulaNote && (
+              <div
+                className={`p-3 rounded-xl border font-mono text-sm ${
+                  isDark
+                    ? 'bg-slate-900 border-slate-700 text-amber-300'
+                    : 'bg-amber-50 border-amber-200 text-amber-950'
+                }`}
+              >
+                {qItem.formulaNote}
+              </div>
+            )}
+
+            {qItem.imageUrl && (
+              <img
+                src={qItem.imageUrl}
+                alt={`Gambar Soal ${num}`}
+                className="max-h-64 rounded-xl border border-slate-300 object-contain bg-white mx-auto"
+              />
+            )}
+
+            {qItem.type === 'pg' && qItem.options && (
+              <div className="space-y-2">
+                {qItem.options.map((opt, idx) => {
+                  const letter = OPTION_LETTERS[idx] || String(idx + 1);
+                  const isKey =
+                    previewShowKey && (qItem.correctAnswer || '').toUpperCase() === letter;
+                  return (
+                    <div
+                      key={letter}
+                      className={`p-3 rounded-2xl border-2 flex items-start gap-3 text-sm ${
+                        isKey
+                          ? 'bg-emerald-600/15 border-emerald-500 font-bold'
+                          : 'border-slate-500/20'
+                      }`}
+                    >
+                      <span
+                        className={`w-7 h-7 rounded-lg flex items-center justify-center font-mono font-black text-xs shrink-0 ${
+                          isKey ? 'bg-emerald-600 text-white' : 'bg-slate-500/20'
+                        }`}
+                      >
+                        {letter}
+                      </span>
+                      <span>{opt}</span>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+
+            {qItem.type === 'benar_salah' && (
+              <div className="grid grid-cols-2 gap-3">
+                {['Benar', 'Salah'].map((choice) => {
+                  const isKey = previewShowKey && qItem.correctAnswer === choice;
+                  return (
+                    <div
+                      key={choice}
+                      className={`py-3 rounded-2xl border-2 text-center text-sm font-extrabold ${
+                        isKey
+                          ? 'bg-emerald-600 border-emerald-600 text-white'
+                          : 'border-slate-500/25'
+                      }`}
+                    >
+                      {choice}
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+
+            {qItem.type === 'isian' && (
+              <div className="p-3 rounded-xl border border-slate-500/25 text-xs space-y-1">
+                <span className="text-slate-400 block font-bold">Kolom Input Jawaban Siswa</span>
+                {previewShowKey && (
+                  <p className="font-mono font-bold text-emerald-500">
+                    Kunci Jawaban: {qItem.correctAnswer || '-'}
+                  </p>
+                )}
+              </div>
+            )}
+
+            {qItem.type === 'esai' && (
+              <div className="p-3 rounded-xl border border-slate-500/25 text-xs space-y-1">
+                <span className="text-slate-400 block font-bold">Area Jawaban Uraian Siswa</span>
+                {previewShowKey && qItem.explanation && (
+                  <p className="text-emerald-500 font-semibold">
+                    Pedoman / Rubrik: {qItem.explanation}
+                  </p>
+                )}
+              </div>
+            )}
+
+            {previewShowKey && qItem.explanation && qItem.type !== 'esai' && (
+              <div className="p-3 rounded-xl border border-emerald-500/30 bg-emerald-500/10 text-xs text-emerald-500 font-medium">
+                <span className="font-extrabold">Pembahasan:</span> {qItem.explanation}
+              </div>
+            )}
+          </div>
+        );
+
+        return (
+          <div className="fixed inset-0 z-50 bg-slate-950/65 backdrop-blur-xs flex items-center justify-center p-4">
+            <div
+              className={`w-full max-w-3xl max-h-[90vh] flex flex-col rounded-2xl border shadow-2xl overflow-hidden ${cardBg}`}
+            >
+              {/* Modal Header */}
+              <div className="flex items-start justify-between gap-3 p-5 border-b border-slate-500/20">
+                <div className="min-w-0">
+                  <h3 className="text-base font-extrabold flex items-center gap-2">
+                    <Eye className="w-4 h-4 text-sky-500 shrink-0" />
+                    <span className="truncate">{previewSuite.title}</span>
+                  </h3>
+                  <p className="text-[11px] text-slate-400 mt-0.5">{previewSuite.subtitle}</p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setPreviewSuite(null)}
+                  className="p-1.5 rounded-lg hover:bg-slate-500/15 cursor-pointer shrink-0"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              {/* Mode Switch & Key Toggle */}
+              <div className="px-5 py-3 border-b border-slate-500/15 flex flex-wrap items-center justify-between gap-2">
+                <div className="inline-flex rounded-xl border border-slate-500/25 p-0.5 text-xs font-bold">
+                  <button
+                    type="button"
+                    onClick={() => setPreviewViewMode('single')}
+                    className={`px-3 py-1.5 rounded-lg cursor-pointer transition ${
+                      previewViewMode === 'single'
+                        ? 'bg-sky-600 text-white'
+                        : 'text-slate-400 hover:text-slate-200'
+                    }`}
+                  >
+                    Satu Per Satu (Simulasi Siswa)
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setPreviewViewMode('all')}
+                    className={`px-3 py-1.5 rounded-lg cursor-pointer transition ${
+                      previewViewMode === 'all'
+                        ? 'bg-sky-600 text-white'
+                        : 'text-slate-400 hover:text-slate-200'
+                    }`}
+                  >
+                    Lihat Semua Soal ({totalQ})
+                  </button>
+                </div>
+
+                <label className="inline-flex items-center gap-1.5 text-xs font-bold cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={previewShowKey}
+                    onChange={(e) => setPreviewShowKey(e.target.checked)}
+                    className="rounded text-emerald-600"
+                  />
+                  <span>Tampilkan Kunci & Rubrik</span>
+                </label>
+              </div>
+
+              {/* Modal Body */}
+              <div className="flex-1 overflow-y-auto p-5 space-y-4">
+                {previewViewMode === 'single' ? (
+                  <>
+                    {totalQ > 1 && (
+                      <div className="flex flex-wrap gap-1.5">
+                        {previewSuite.questions.map((item, idx) => (
+                          <button
+                            key={item.id}
+                            type="button"
+                            onClick={() => setPreviewIndex(idx)}
+                            className={`w-8 h-8 rounded-lg text-xs font-extrabold border transition cursor-pointer ${
+                              idx === activeIdx
+                                ? 'bg-sky-600 border-sky-600 text-white shadow-xs'
+                                : isDark
+                                ? 'border-slate-700 bg-slate-900 text-slate-300 hover:border-sky-500'
+                                : 'border-slate-200 bg-slate-50 text-slate-700 hover:border-sky-500'
+                            }`}
+                          >
+                            {idx + 1}
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                    {renderQuestionPreviewCard(activeQ, activeIdx + 1)}
+                  </>
+                ) : (
+                  <div className="space-y-4">
+                    {previewSuite.questions.map((qItem, idx) =>
+                      renderQuestionPreviewCard(qItem, idx + 1)
+                    )}
+                  </div>
+                )}
+              </div>
+
+              {/* Modal Footer */}
+              <div className="flex flex-wrap items-center justify-between gap-2 p-4 border-t border-slate-500/20 text-xs">
+                {previewViewMode === 'single' ? (
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      disabled={activeIdx === 0}
+                      onClick={() => setPreviewIndex((i) => Math.max(0, i - 1))}
+                      className="inline-flex items-center gap-1 px-3 py-2 rounded-xl border border-slate-400/30 font-bold disabled:opacity-40 cursor-pointer"
+                    >
+                      <ChevronLeft className="w-4 h-4" />
+                      <span>Sebelumnya</span>
+                    </button>
+                    <span className="text-[11px] font-bold text-slate-400 px-1">
+                      {activeIdx + 1} / {totalQ}
+                    </span>
+                    <button
+                      type="button"
+                      disabled={activeIdx >= totalQ - 1}
+                      onClick={() => setPreviewIndex((i) => Math.min(totalQ - 1, i + 1))}
+                      className="inline-flex items-center gap-1 px-3 py-2 rounded-xl border border-slate-400/30 font-bold disabled:opacity-40 cursor-pointer"
+                    >
+                      <span>Selanjutnya</span>
+                      <ChevronRight className="w-4 h-4" />
+                    </button>
+                  </div>
+                ) : (
+                  <span className="text-[11px] font-bold text-slate-400">
+                    Menampilkan seluruh {totalQ} butir soal
+                  </span>
+                )}
+
+                <div className="flex items-center gap-2">
+                  {previewViewMode === 'single' && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setPreviewSuite(null);
+                        openEditModal(activeQ);
+                      }}
+                      className="px-4 py-2 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white font-bold cursor-pointer"
+                    >
+                      Edit Soal Ini
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => setPreviewSuite(null)}
+                    className="px-4 py-2 rounded-xl border border-slate-400/30 font-bold cursor-pointer"
+                  >
+                    Tutup
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
+
       {/* Modal Tambah / Edit Soal */}
       {isFormOpen && (
         <div className="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-xs flex items-center justify-center p-4">
@@ -617,33 +1383,31 @@ export function QuestionBankTab({
               </button>
             </div>
 
+            <div className="p-3 rounded-xl border border-emerald-500/35 bg-emerald-500/10 text-emerald-600 text-[11px] font-bold flex items-start gap-2">
+              <RefreshCw className="w-4 h-4 shrink-0 mt-0.5" />
+              <span>
+                {editingId
+                  ? 'Mode Edit Real-Time: Perubahan teks, opsi, kunci, maupun bobot soal langsung tampil & terhitung otomatis meskipun ujian sedang dikerjakan siswa.'
+                  : 'Tanpa ACC Super Admin: Soal baru yang Anda tambahkan langsung masuk otomatis ke jadwal ujian aktif/draft untuk mata pelajaran yang dipilih.'}
+              </span>
+            </div>
+
             <form onSubmit={handleSaveForm} className="space-y-4 text-xs">
               <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
                 <div>
                   <label className="block font-bold mb-1">Mata Pelajaran *</label>
-                  {subjects.length > 0 && (!isSuperAdmin || subjects.includes(subject)) ? (
-                    <select
-                      required
-                      value={subject}
-                      onChange={(e) => setSubject(e.target.value)}
-                      className={`w-full px-3 py-2 border rounded-xl font-semibold ${inputCls}`}
-                    >
-                      {subjects.map((s) => (
-                        <option key={s} value={s}>
-                          {s}
-                        </option>
-                      ))}
-                    </select>
-                  ) : (
-                    <input
-                      type="text"
-                      required
-                      value={subject}
-                      onChange={(e) => setSubject(e.target.value)}
-                      placeholder="Matematika Wajib"
-                      className={`w-full px-3 py-2 border rounded-xl ${inputCls}`}
-                    />
-                  )}
+                  <select
+                    required
+                    value={subject}
+                    onChange={(e) => setSubject(e.target.value)}
+                    className={`w-full px-3 py-2 border rounded-xl font-semibold ${inputCls}`}
+                  >
+                    {subjects.map((s) => (
+                      <option key={s} value={s}>
+                        {s}
+                      </option>
+                    ))}
+                  </select>
                 </div>
                 <div>
                   <label className="block font-bold mb-1">Tipe Soal *</label>
@@ -894,14 +1658,14 @@ export function QuestionBankTab({
         </div>
       )}
 
-      {/* Modal Import Excel / Word */}
+      {/* Modal Import Excel / Word / JSON / Paste Analisis AI */}
       {isImportOpen && (
         <div className="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className={`w-full max-w-2xl max-h-[90vh] overflow-y-auto rounded-2xl border shadow-2xl p-5 space-y-4 ${cardBg}`}>
+          <div className={`w-full max-w-4xl max-h-[92vh] overflow-y-auto rounded-2xl border shadow-2xl p-5 space-y-4 ${cardBg}`}>
             <div className="flex items-center justify-between border-b border-slate-200/20 pb-3">
               <h3 className="text-base font-extrabold flex items-center gap-2">
                 <Sparkles className="w-4 h-4 text-emerald-500" />
-                <span>Import Soal Massal (Excel / Word)</span>
+                <span>Import Soal Massal (Excel, Word, JSON &amp; Analisis AI)</span>
               </h3>
               <button
                 type="button"
@@ -912,67 +1676,143 @@ export function QuestionBankTab({
               </button>
             </div>
 
-            <div className="flex gap-2">
-              <button
-                type="button"
-                onClick={() => {
-                  setImportMode('excel');
-                  setImportPreview([]);
-                  setImportStatus('');
-                }}
-                className={`flex-1 py-2 px-3 rounded-xl text-xs font-bold flex items-center justify-center gap-2 border cursor-pointer ${
-                  importMode === 'excel'
-                    ? 'bg-emerald-700 text-white border-emerald-700'
-                    : 'border-slate-300/40 opacity-75'
-                }`}
-              >
-                <FileSpreadsheet className="w-4 h-4" />
-                <span>Import dari Excel (.xlsx)</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setImportMode('word');
-                  setImportPreview([]);
-                  setImportStatus('');
-                }}
-                className={`flex-1 py-2 px-3 rounded-xl text-xs font-bold flex items-center justify-center gap-2 border cursor-pointer ${
-                  importMode === 'word'
-                    ? 'bg-emerald-700 text-white border-emerald-700'
-                    : 'border-slate-300/40 opacity-75'
-                }`}
-              >
-                <FileText className="w-4 h-4" />
-                <span>Import Word (.docx) / Teks</span>
-              </button>
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+              {[
+                {
+                  id: 'excel' as const,
+                  label: 'Template Excel',
+                  icon: <FileSpreadsheet className="w-4 h-4" />,
+                },
+                {
+                  id: 'word' as const,
+                  label: 'Word (.docx)',
+                  icon: <FileText className="w-4 h-4" />,
+                },
+                {
+                  id: 'json' as const,
+                  label: 'Import JSON',
+                  icon: <FileJson className="w-4 h-4" />,
+                },
+                {
+                  id: 'ai' as const,
+                  label: 'Paste & Analisis AI',
+                  icon: <Wand2 className="w-4 h-4" />,
+                },
+              ].map((m) => (
+                <button
+                  key={m.id}
+                  type="button"
+                  onClick={() => {
+                    setImportMode(m.id);
+                    setImportStatus('');
+                    setImportError('');
+                  }}
+                  className={`py-2 px-3 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 border cursor-pointer ${
+                    importMode === m.id
+                      ? 'bg-emerald-700 text-white border-emerald-700'
+                      : 'border-slate-300/40 opacity-80 hover:opacity-100'
+                  }`}
+                >
+                  {m.icon}
+                  <span>{m.label}</span>
+                </button>
+              ))}
             </div>
 
             <div className="text-xs space-y-3">
-              <div>
-                <label className="block font-bold mb-1">Mata Pelajaran Default Import</label>
-                {subjects.length > 0 && (!isSuperAdmin || subjects.includes(importSubject)) ? (
-                  <select
-                    value={importSubject}
-                    onChange={(e) => setImportSubject(e.target.value)}
-                    className={`w-full px-3 py-2 border rounded-xl font-semibold ${inputCls}`}
-                  >
-                    {subjects.map((s) => (
-                      <option key={s} value={s}>
-                        {s}
-                      </option>
-                    ))}
-                  </select>
+              <div className="p-3.5 rounded-xl border border-emerald-500/35 bg-emerald-500/5 space-y-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <label className="font-extrabold flex items-center gap-1.5 text-emerald-600">
+                    <RefreshCw className="w-3.5 h-3.5" />
+                    <span>Mata Pelajaran Tujuan Import (Pilihan Super Admin) *</span>
+                  </label>
+                  {resolvedImportSubjectObj && (
+                    <span className="px-2 py-0.5 rounded-md bg-emerald-600/15 text-emerald-600 font-mono text-[10px] font-extrabold">
+                      {resolvedImportSubjectObj.code} · Tersinkron Otomatis
+                    </span>
+                  )}
+                </div>
+
+                <select
+                  required
+                  value={resolvedImportSubject}
+                  onChange={(e) => handleChangeImportSubject(e.target.value)}
+                  className={`w-full px-3 py-2 border rounded-xl font-bold ${inputCls}`}
+                >
+                  {assignedSubjects.map((s) => (
+                    <option key={s.id} value={s.name}>
+                      [{s.code}] {s.name}
+                    </option>
+                  ))}
+                </select>
+
+                <p className="text-[11px] text-slate-400">
+                  {isSuperAdmin
+                    ? 'Seluruh soal hasil import akan otomatis disinkronkan ke mata pelajaran yang Anda pilih di atas.'
+                    : assignedSubjects.length === 1
+                    ? `Seluruh soal hasil import langsung tersinkron otomatis ke mata pelajaran "${resolvedImportSubject}" yang dipilihkan Super Admin untuk Anda.`
+                    : `Pilih salah satu dari ${assignedSubjects.length} mata pelajaran yang ditugaskan Super Admin kepada Anda.`}
+                </p>
+
+                {syncCandidateExams.length > 0 ? (
+                  <div className="pt-2 border-t border-emerald-500/20 space-y-2">
+                    <label className="inline-flex items-center gap-2 font-bold cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={autoSyncToExams}
+                        onChange={(e) => setAutoSyncToExams(e.target.checked)}
+                        className="rounded text-emerald-600"
+                      />
+                      <span>
+                        Sinkronkan otomatis soal hasil import ke jadwal ujian mapel &ldquo;{resolvedImportSubject}&rdquo;
+                      </span>
+                    </label>
+                    {autoSyncToExams && (
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+                        {syncCandidateExams.map((ex) => {
+                          const checked = selectedSyncExamIds.includes(ex.id);
+                          return (
+                            <label
+                              key={ex.id}
+                              className={`flex items-center justify-between gap-2 p-2 rounded-lg border text-[11px] cursor-pointer ${
+                                checked
+                                  ? 'border-emerald-500 bg-emerald-500/10 font-bold'
+                                  : 'border-slate-500/25 opacity-75'
+                              }`}
+                            >
+                              <div className="flex items-center gap-2 min-w-0">
+                                <input
+                                  type="checkbox"
+                                  checked={checked}
+                                  onChange={() =>
+                                    setSelectedSyncExamIds((prev) =>
+                                      prev.includes(ex.id)
+                                        ? prev.filter((id) => id !== ex.id)
+                                        : [...prev, ex.id]
+                                    )
+                                  }
+                                  className="rounded text-emerald-600 shrink-0"
+                                />
+                                <span className="truncate">{ex.title}</span>
+                              </div>
+                              <span className="font-mono text-[10px] text-emerald-600 shrink-0">
+                                {ex.questionIds.length}
+                                {importPreview.length > 0 ? ` → +${importPreview.length}` : ' soal'}
+                              </span>
+                            </label>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
                 ) : (
-                  <input
-                    type="text"
-                    value={importSubject}
-                    onChange={(e) => setImportSubject(e.target.value)}
-                    className={`w-full px-3 py-2 border rounded-xl ${inputCls}`}
-                  />
+                  <p className="text-[11px] text-slate-400 pt-1 border-t border-emerald-500/15">
+                    Soal akan tersimpan ke Bank Soal mapel &ldquo;{resolvedImportSubject}&rdquo; dan langsung ikut otomatis saat Super Admin membuat jadwal ujian untuk mapel ini.
+                  </p>
                 )}
               </div>
 
-              {importMode === 'excel' ? (
+              {importMode === 'excel' && (
                 <div className="space-y-3 p-4 rounded-xl border border-dashed border-emerald-500/40">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <span className="font-semibold">
@@ -999,7 +1839,9 @@ export function QuestionBankTab({
                     />
                   </div>
                 </div>
-              ) : (
+              )}
+
+              {importMode === 'word' && (
                 <div className="space-y-3 p-4 rounded-xl border border-dashed border-emerald-500/40">
                   <div>
                     <label className="block font-semibold mb-1.5">
@@ -1014,10 +1856,10 @@ export function QuestionBankTab({
                   </div>
                   <div>
                     <label className="block font-semibold mb-1">
-                      Atau tempel (Paste) teks soal langsung dari Word:
+                      Atau tempel (Paste) teks soal terformat nomor 1., A-D, Kunci:
                     </label>
                     <textarea
-                      rows={6}
+                      rows={5}
                       value={wordText}
                       onChange={(e) => setWordText(e.target.value)}
                       placeholder={`1. Berapa hasil dari 5² - 9?\nA. 14\nB. 16\nC. 18\nD. 20\nKunci: B\nBobot: 10`}
@@ -1035,27 +1877,256 @@ export function QuestionBankTab({
                 </div>
               )}
 
+              {importMode === 'json' && (
+                <div className="space-y-3 p-4 rounded-xl border border-dashed border-emerald-500/40">
+                  <div>
+                    <label className="block font-semibold mb-1.5">
+                      Upload file JSON (.json) — Otomatis scan soal Pilihan Ganda, Benar/Salah, Isian &amp; Esai:
+                    </label>
+                    <input
+                      type="file"
+                      accept=".json,application/json"
+                      onChange={handleJsonFileChange}
+                      className="block w-full text-xs"
+                    />
+                  </div>
+                  <div>
+                    <label className="block font-semibold mb-1">
+                      Atau tempel (Paste) JSON soal langsung:
+                    </label>
+                    <textarea
+                      rows={5}
+                      value={jsonText}
+                      onChange={(e) => setJsonText(e.target.value)}
+                      placeholder={`[\n  {\n    "type": "pg",\n    "prompt": "Hasil dari 3 x 4 adalah?",\n    "options": ["10", "11", "12", "14"],\n    "correctAnswer": "C",\n    "points": 10\n  },\n  {\n    "type": "esai",\n    "prompt": "Jelaskan proses fotosintesis!",\n    "points": 20\n  }\n]`}
+                      className={`w-full px-3 py-2 border rounded-xl font-mono text-[11px] ${inputCls}`}
+                    />
+                  </div>
+                  <button
+                    type="button"
+                    onClick={handleParseJsonText}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white font-bold cursor-pointer"
+                  >
+                    <FileJson className="w-3.5 h-3.5" />
+                    <span>Scan &amp; Validasi JSON</span>
+                  </button>
+                </div>
+              )}
+
+              {importMode === 'ai' && (
+                <div className="space-y-3 p-4 rounded-xl border border-emerald-500/40 bg-emerald-500/5">
+                  <div className="space-y-1">
+                    <p className="font-extrabold text-emerald-600 flex items-center gap-1.5">
+                      <Wand2 className="w-4 h-4" />
+                      <span>Paste Kumpulan Soal Langsung — AI Deteksi Tipe, Opsi &amp; Kunci Otomatis</span>
+                    </p>
+                    <p className="text-[11px] text-slate-400">
+                      Tempel kumpulan soal dari PDF/Word/dokumen apa pun meski formatnya beragam. AI akan memisahkan soal PG, Benar/Salah, Isian Singkat, maupun Esai agar bisa Anda edit di preview sebelum disimpan.
+                    </p>
+                  </div>
+                  <textarea
+                    rows={7}
+                    value={aiRawText}
+                    onChange={(e) => setAiRawText(e.target.value)}
+                    placeholder={`Tempel soal Anda di sini...\nContoh:\n1. Ibu kota provinsi Riau adalah... a. Medan b. Pekanbaru c. Padang d. Jambi (Jawaban: B)\n2. Benar atau Salah: Air mendidih pada suhu 100 derajat Celcius di tekanan 1 atm.\n3. Sebutkan 3 rukun iman dan jelaskan maknanya!`}
+                    className={`w-full px-3 py-2.5 border rounded-xl font-sans text-xs leading-relaxed ${inputCls}`}
+                  />
+                  <button
+                    type="button"
+                    disabled={isAnalyzingAi || !aiRawText.trim()}
+                    onClick={handleAnalyzeWithAi}
+                    className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-emerald-700 hover:bg-emerald-800 disabled:opacity-50 text-white font-extrabold cursor-pointer"
+                  >
+                    <Sparkles className="w-4 h-4" />
+                    <span>{isAnalyzingAi ? 'AI Sedang Menganalisis Soal...' : 'Analisis & Ekstrak Soal dengan AI'}</span>
+                  </button>
+                </div>
+              )}
+
+              {importError && (
+                <div className="p-3 rounded-xl bg-rose-500/15 border border-rose-500/30 text-rose-500 font-bold">
+                  {importError}
+                </div>
+              )}
+
               {importStatus && (
                 <div className="p-3 rounded-xl bg-emerald-500/15 border border-emerald-500/30 text-emerald-500 font-bold">
                   {importStatus}
                 </div>
               )}
 
+              {/* Editable Import Preview Cards */}
               {importPreview.length > 0 && (
-                <div className="max-h-48 overflow-y-auto border border-slate-300/30 rounded-xl divide-y divide-slate-300/20">
-                  {importPreview.map((q, idx) => (
-                    <div key={q.id} className="p-2.5 space-y-1">
-                      <div className="flex items-center justify-between text-[11px] font-bold">
-                        <span>
-                          #{idx + 1} · {TYPE_LABELS[q.type]} ({q.subject})
-                        </span>
-                        <span className="text-emerald-500">
-                          Kunci: {q.correctAnswer || 'Manual Esai'} · {q.points} poin
-                        </span>
+                <div className="space-y-3 pt-1">
+                  <div className="flex items-center justify-between">
+                    <span className="font-extrabold text-sm">
+                      Preview Hasil Import ({importPreview.length} Soal) — Edit Langsung di Bawah Ini
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setImportPreview([])}
+                      className="text-rose-500 font-bold hover:underline cursor-pointer"
+                    >
+                      Bersihkan Preview
+                    </button>
+                  </div>
+
+                  <div className="max-h-96 overflow-y-auto space-y-3 pr-1">
+                    {importPreview.map((q, idx) => (
+                      <div
+                        key={q.id}
+                        className={`p-3.5 rounded-xl border space-y-2.5 ${
+                          isDark ? 'bg-slate-900/70 border-slate-700' : 'bg-slate-50 border-slate-200'
+                        }`}
+                      >
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="px-2 py-0.5 rounded bg-slate-900 text-white font-mono font-extrabold text-[11px]">
+                              #{idx + 1}
+                            </span>
+                            <select
+                              value={q.type}
+                              onChange={(e) => {
+                                const nextType = e.target.value as ExamQuestionType;
+                                updatePreviewItem(idx, {
+                                  type: nextType,
+                                  options:
+                                    nextType === 'pg'
+                                      ? q.options && q.options.length >= 2
+                                        ? q.options
+                                        : ['Pilihan A', 'Pilihan B', 'Pilihan C', 'Pilihan D']
+                                      : nextType === 'benar_salah'
+                                      ? ['Benar', 'Salah']
+                                      : undefined,
+                                  correctAnswer:
+                                    nextType === 'pg'
+                                      ? 'A'
+                                      : nextType === 'benar_salah'
+                                      ? 'Benar'
+                                      : nextType === 'isian'
+                                      ? q.correctAnswer || ''
+                                      : undefined,
+                                });
+                              }}
+                              className={`px-2 py-1 border rounded-lg font-bold text-[11px] ${inputCls}`}
+                            >
+                              <option value="pg">Pilihan Ganda</option>
+                              <option value="benar_salah">Benar / Salah</option>
+                              <option value="isian">Isian Singkat</option>
+                              <option value="esai">Esai / Uraian</option>
+                            </select>
+
+                            <div className="inline-flex items-center gap-1">
+                              <span className="text-[11px] text-slate-400 font-bold">Bobot:</span>
+                              <input
+                                type="number"
+                                min={1}
+                                max={100}
+                                value={q.points}
+                                onChange={(e) =>
+                                  updatePreviewItem(idx, {
+                                    points: Math.max(1, Number(e.target.value) || 10),
+                                  })
+                                }
+                                className={`w-16 px-2 py-1 border rounded-lg font-mono font-bold text-[11px] ${inputCls}`}
+                              />
+                            </div>
+                          </div>
+
+                          <button
+                            type="button"
+                            onClick={() => removePreviewItem(idx)}
+                            className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-rose-500/15 text-rose-500 font-bold text-[11px] cursor-pointer"
+                            title="Hapus item ini dari preview"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                            <span>Hapus</span>
+                          </button>
+                        </div>
+
+                        <textarea
+                          rows={2}
+                          value={q.prompt}
+                          onChange={(e) => updatePreviewItem(idx, { prompt: e.target.value })}
+                          placeholder="Teks pertanyaan..."
+                          className={`w-full px-2.5 py-1.5 border rounded-lg text-xs font-medium ${inputCls}`}
+                        />
+
+                        {q.formulaNote !== undefined && (
+                          <input
+                            type="text"
+                            value={q.formulaNote}
+                            onChange={(e) =>
+                              updatePreviewItem(idx, { formulaNote: e.target.value || undefined })
+                            }
+                            placeholder="Rumus (opsional)"
+                            className={`w-full px-2.5 py-1 border rounded-lg font-mono text-[11px] ${inputCls}`}
+                          />
+                        )}
+
+                        {q.type === 'pg' && (
+                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+                            {(q.options || ['', '', '', '']).map((opt, optIdx) => {
+                              const letter = OPTION_LETTERS[optIdx];
+                              const isKey = (q.correctAnswer || '').toUpperCase() === letter;
+                              return (
+                                <div key={letter} className="flex items-center gap-1.5">
+                                  <input
+                                    type="radio"
+                                    name={`preview_key_${q.id}`}
+                                    checked={isKey}
+                                    onChange={() => updatePreviewItem(idx, { correctAnswer: letter })}
+                                    className="cursor-pointer"
+                                    title={`Jadikan ${letter} kunci jawaban`}
+                                  />
+                                  <span className="font-mono font-extrabold w-4">{letter}.</span>
+                                  <input
+                                    type="text"
+                                    value={opt}
+                                    onChange={(e) => {
+                                      const nextOpts = [...(q.options || ['', '', '', ''])];
+                                      nextOpts[optIdx] = e.target.value;
+                                      updatePreviewItem(idx, { options: nextOpts });
+                                    }}
+                                    className={`flex-1 px-2 py-1 border rounded-lg text-[11px] ${inputCls}`}
+                                  />
+                                </div>
+                              );
+                            })}
+                          </div>
+                        )}
+
+                        {q.type === 'benar_salah' && (
+                          <div className="flex items-center gap-3 text-[11px]">
+                            <span className="font-bold">Kunci:</span>
+                            {['Benar', 'Salah'].map((choice) => (
+                              <label key={choice} className="inline-flex items-center gap-1 font-bold cursor-pointer">
+                                <input
+                                  type="radio"
+                                  name={`preview_bs_${q.id}`}
+                                  checked={q.correctAnswer === choice}
+                                  onChange={() => updatePreviewItem(idx, { correctAnswer: choice })}
+                                />
+                                <span>{choice}</span>
+                              </label>
+                            ))}
+                          </div>
+                        )}
+
+                        {q.type === 'isian' && (
+                          <input
+                            type="text"
+                            value={q.correctAnswer || ''}
+                            onChange={(e) =>
+                              updatePreviewItem(idx, { correctAnswer: e.target.value })
+                            }
+                            placeholder="Kunci jawaban isian singkat..."
+                            className={`w-full px-2.5 py-1 border rounded-lg font-mono text-[11px] ${inputCls}`}
+                          />
+                        )}
                       </div>
-                      <p className="text-xs line-clamp-2">{q.prompt}</p>
-                    </div>
-                  ))}
+                    ))}
+                  </div>
                 </div>
               )}
 
@@ -1069,13 +2140,15 @@ export function QuestionBankTab({
                 </button>
                 <button
                   type="button"
-                  disabled={importPreview.length === 0 || isImporting}
+                  disabled={importPreview.length === 0 || isImporting || !resolvedImportSubject}
                   onClick={handleCommitImport}
                   className="px-5 py-2 rounded-xl bg-emerald-700 hover:bg-emerald-800 disabled:opacity-40 text-white font-bold cursor-pointer"
                 >
                   {isImporting
-                    ? 'Mengimpor...'
-                    : `Simpan ${importPreview.length} Soal ke Bank`}
+                    ? 'Menyimpan & Menyinkronkan...'
+                    : autoSyncToExams && selectedSyncExamIds.length > 0
+                    ? `Simpan & Sinkronkan ${importPreview.length} Soal`
+                    : `Simpan ${importPreview.length} Soal ke Mapel`}
                 </button>
               </div>
             </div>

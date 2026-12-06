@@ -5,19 +5,23 @@ import {
   ExamQuestion,
   ExamSubject,
   LetterheadConfig,
+  SchoolClass,
   Student,
   StudentAccountRecord,
+  StudentPortalConfig,
   User,
 } from '../../types';
 import { TeacherExamView } from './TeacherExamView';
 import { StudentExamRunner } from './StudentExamRunner';
 
 interface ExamPortalViewProps {
-  activeSection?: 'ujian' | 'ujian_soal' | 'ujian_pantau';
+  activeSection?: 'ujian' | 'ujian_soal' | 'ujian_pantau' | 'ujian_rekap' | 'pengaturan_ujian';
   currentUser: User;
   users: User[];
   examSubjects: ExamSubject[];
+  schoolClasses?: SchoolClass[];
   studentAccounts: Record<string, StudentAccountRecord>;
+  studentPortalConfig?: StudentPortalConfig;
   questions: ExamQuestion[];
   exams: ExamConfig[];
   attempts: ExamAttempt[];
@@ -27,12 +31,14 @@ interface ExamPortalViewProps {
   onSaveExamSubject: (subject: ExamSubject) => Promise<void>;
   onDeleteExamSubject: (subjectId: string) => Promise<void>;
   onSaveQuestion: (q: ExamQuestion) => Promise<void>;
-  onBatchSaveQuestions: (qs: ExamQuestion[]) => Promise<void>;
+  onBatchSaveQuestions: (qs: ExamQuestion[], syncExamIds?: string[]) => Promise<void>;
   onDeleteQuestion: (id: string) => Promise<void>;
   onSaveExam: (exam: ExamConfig) => Promise<void>;
   onDeleteExam: (examId: string) => Promise<void>;
   onSaveAttempt: (attempt: ExamAttempt) => Promise<void>;
   onDeleteAttempt: (attemptId: string) => Promise<void>;
+  onUpdateUser?: (id: string, data: Partial<User>) => Promise<void> | void;
+  onSaveStudentPortalConfig?: (cfg: StudentPortalConfig) => Promise<void> | void;
 }
 
 export function ExamPortalView({
@@ -40,7 +46,9 @@ export function ExamPortalView({
   currentUser,
   users,
   examSubjects,
+  schoolClasses = [],
   studentAccounts,
+  studentPortalConfig,
   questions,
   exams,
   attempts,
@@ -56,6 +64,8 @@ export function ExamPortalView({
   onDeleteExam,
   onSaveAttempt,
   onDeleteAttempt,
+  onUpdateUser,
+  onSaveStudentPortalConfig,
 }: ExamPortalViewProps) {
   if (currentUser.role === 'siswa') {
     const student = students.find((s) => s.id === currentUser.studentId) || null;
@@ -65,6 +75,7 @@ export function ExamPortalView({
         student={student}
         exams={exams}
         examSubjects={examSubjects}
+        schoolClasses={schoolClasses}
         questions={questions}
         attempts={attempts}
         onSaveAttempt={onSaveAttempt}
@@ -78,7 +89,9 @@ export function ExamPortalView({
       currentUser={currentUser}
       users={users}
       examSubjects={examSubjects}
+      schoolClasses={schoolClasses}
       studentAccounts={studentAccounts}
+      studentPortalConfig={studentPortalConfig}
       questions={questions}
       exams={exams}
       attempts={attempts}
@@ -94,6 +107,8 @@ export function ExamPortalView({
       onDeleteExam={onDeleteExam}
       onSaveAttempt={onSaveAttempt}
       onDeleteAttempt={onDeleteAttempt}
+      onUpdateUser={onUpdateUser}
+      onSaveStudentPortalConfig={onSaveStudentPortalConfig}
     />
   );
 }

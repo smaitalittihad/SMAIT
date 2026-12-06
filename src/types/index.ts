@@ -264,6 +264,7 @@ export interface StudentAccountRecord {
   studentId: string;
   passwordHash?: string;
   isCustomPassword?: boolean;
+  allowedMenus?: string[]; // optional per-student menu overrides
   isOnline?: boolean;
   lastLoginAt?: string;
   lastSeenAt?: string;
@@ -274,6 +275,7 @@ export interface StudentAccountRecord {
 
 export interface StudentPortalConfig {
   editableFields: StudentEditableField[];
+  allowedStudentMenus?: string[]; // menus enabled for all siswa by admin/super_admin
   globalAnnouncementTitle?: string;
   globalAnnouncementContent?: string;
   globalAnnouncementUpdatedAt?: string;
@@ -324,6 +326,7 @@ export interface ExamConfig {
   subject: string;
   description?: string;
   instructions?: string;
+  targetGradeLevels?: string[];
   targetClassIds: string[];
   scheduledStart: string;
   scheduledEnd: string;
@@ -398,6 +401,8 @@ export interface ExamAttempt {
   lastHeartbeatAt?: string;
   extraTimeMinutes: number;
   remainingSecondsEstimate?: number;
+  currentQuestionNumber?: number;
+  currentQuestionId?: string;
   questionOrder?: string[];
   optionOrders?: Record<string, number[]>;
   answers: Record<string, string>;
@@ -424,15 +429,36 @@ export interface ExamAttempt {
   updatedAt: string;
 }
 
+export type ExamSubjectTargetScope = 'semua' | 'angkatan' | 'kelas';
+
 export interface ExamSubject {
   id: string;
   code: string;
   name: string;
   description?: string;
   teacherUserIds: string[];
+  targetScope?: ExamSubjectTargetScope;
+  gradeLevels?: string[];
   classIds: string[];
+  allowStudentSeeScore?: boolean;
   createdAt: string;
   updatedAt?: string;
 }
 
-
+export interface SemesterRankRecord {
+  id: string; // `${periodKey}__${studentId}`
+  periodKey: string; // e.g. '2025_2026_ganjil'
+  academicYear: string; // e.g. '2025/2026'
+  semester: 'Ganjil' | 'Genap';
+  studentId: string;
+  studentNis: string;
+  studentName: string;
+  classId: string;
+  gradeLevel: string; // e.g. 'X', 'XI', 'XII'
+  rankKelas?: number | null;
+  rankAngkatan?: number | null;
+  notes?: string;
+  updatedAt: string;
+  updatedBy: string;
+  updatedByRole?: UserRole;
+}

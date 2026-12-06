@@ -1,10 +1,23 @@
 import React, { useMemo, useState } from 'react';
-import { ExamQuestion, ExamSubject, User } from '../../types';
+import {
+  ExamQuestion,
+  ExamSubject,
+  ExamSubjectTargetScope,
+  SchoolClass,
+  User,
+} from '../../types';
 import { sanitizeDocId } from '../../services/crypto';
+import {
+  extractExamGradeLevel,
+  formatSubjectTargetSummary,
+  getAvailableGradeLevels,
+  resolveSubjectEffectiveClassIds,
+} from './examUtils';
 import {
   BookOpen,
   Edit3,
   GraduationCap,
+  Layers,
   Plus,
   School,
   Trash2,
@@ -17,6 +30,7 @@ interface SubjectManagerTabProps {
   questions: ExamQuestion[];
   users: User[];
   availableClasses: string[];
+  schoolClasses?: SchoolClass[];
   currentUser: User;
   isDark: boolean;
   onSaveSubject: (subject: ExamSubject) => Promise<void>;
@@ -28,6 +42,7 @@ export function SubjectManagerTab({
   questions,
   users,
   availableClasses,
+  schoolClasses = [],
   currentUser,
   isDark,
   onSaveSubject,
@@ -41,8 +56,30 @@ export function SubjectManagerTab({
   const [name, setName] = useState('');
   const [description, setDescription] = useState('');
   const [teacherUserIds, setTeacherUserIds] = useState<string[]>([]);
+  const [targetScope, setTargetScope] = useState<ExamSubjectTargetScope>('semua');
+  const [gradeLevels, setGradeLevels] = useState<string[]>([]);
   const [classIds, setClassIds] = useState<string[]>([]);
+  const [allowStudentSeeScore, setAllowStudentSeeScore] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
+
+  const [filterAngkatan, setFilterAngkatan] = useState<string>('all');
+
+  const availableLevels = useMemo(
+    () => getAvailableGradeLevels(availableClasses, schoolClasses),
+    [availableClasses, schoolClasses]
+  );
+
+  const classesByLevel = useMemo(() => {
+    const map = new Map<string, string[]>();
+    availableLevels.forEach((lvl) => map.set(lvl, []));
+    availableClasses.forEach((cls) => {
+      const lvl = extractExamGradeLevel(cls, schoolClasses);
+      const list = map.get(lvl) || [];
+      list.push(cls);
+      map.set(lvl, list);
+    });
+    return map;
+  }, [availableLevels, availableClasses, schoolClasses]);
 
   const staffUsers = useMemo(
     () =>
@@ -62,23 +99,51 @@ export function SubjectManagerTab({
     [examSubjects, isSuperAdmin, currentUser.id]
   );
 
+  const filteredSubjects = useMemo(() => {
+    if (filterAngkatan === 'all') return examSubjects;
+    return examSubjects.filter((sub) => {
+      const scope = sub.targetScope;
+      const levels = (sub.gradeLevels || []).map((g) => g.toUpperCase());
+      const cls = sub.classIds || [];
+      if (scope === 'semua' || (!scope && levels.length === 0 && cls.length === 0)) {
+        return true;
+      }
+      if (levels.includes(filterAngkatan)) return true;
+      return cls.some((c) => extractExamGradeLevel(c, schoolClasses) === filterAngkatan);
+    });
+  }, [examSubjects, filterAngkatan, schoolClasses]);
+
+  const inferScopeFromSubject = (sub: ExamSubject): ExamSubjectTargetScope => {
+    if (sub.targetScope) return sub.targetScope;
+    if ((sub.gradeLevels || []).length > 0) return 'angkatan';
+    if ((sub.classIds || []).length > 0) return 'kelas';
+    return 'semua';
+  };
+
   const openCreateModal = () => {
     setEditingId(null);
     setCode('');
     setName('');
     setDescription('');
     setTeacherUserIds([]);
+    setTargetScope('semua');
+    setGradeLevels([]);
     setClassIds([]);
+    setAllowStudentSeeScore(false);
     setIsModalOpen(true);
   };
 
   const openEditModal = (sub: ExamSubject) => {
+    const scope = inferScopeFromSubject(sub);
     setEditingId(sub.id);
     setCode(sub.code);
     setName(sub.name);
     setDescription(sub.description || '');
     setTeacherUserIds([...(sub.teacherUserIds || [])]);
+    setTargetScope(scope);
+    setGradeLevels([...(sub.gradeLevels || [])]);
     setClassIds([...(sub.classIds || [])]);
+    setAllowStudentSeeScore(Boolean(sub.allowStudentSeeScore));
     setIsModalOpen(true);
   };
 
@@ -89,6 +154,28 @@ export function SubjectManagerTab({
     try {
       const nowIso = new Date().toISOString();
       const existing = editingId ? examSubjects.find((s) => s.id === editingId) : undefined;
+      const effectiveGrades =
+        targetScope === 'angkatan' ? gradeLevels : [];
+      const effectiveClasses =
+        targetScope === 'semua'
+          ? []
+          : targetScope === 'angkatan'
+          ? resolveSubjectEffectiveClassIds(
+              {
+                id: 'tmp',
+                code: 'TMP',
+                name: 'tmp',
+                teacherUserIds: [],
+                targetScope: 'angkatan',
+                gradeLevels: effectiveGrades,
+                classIds: [],
+                createdAt: nowIso,
+              },
+              availableClasses,
+              schoolClasses
+            )
+          : classIds;
+
       const payload: ExamSubject = {
         id:
           editingId ||
@@ -97,7 +184,10 @@ export function SubjectManagerTab({
         name: name.trim(),
         description: description.trim() || undefined,
         teacherUserIds,
-        classIds,
+        targetScope,
+        gradeLevels: effectiveGrades,
+        classIds: effectiveClasses,
+        allowStudentSeeScore,
         createdAt: existing?.createdAt || nowIso,
         updatedAt: nowIso,
       };
@@ -138,6 +228,11 @@ export function SubjectManagerTab({
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
             {myAssignedSubjects.map((sub) => {
               const qCount = questions.filter((q) => q.subject === sub.name).length;
+              const targetSummary = formatSubjectTargetSummary(
+                sub,
+                availableClasses,
+                schoolClasses
+              );
               return (
                 <div
                   key={sub.id}
@@ -154,9 +249,12 @@ export function SubjectManagerTab({
                   <p className="text-sm font-extrabold">{sub.name}</p>
                   <p className="text-[11px] text-slate-400 flex items-center gap-1">
                     <School className="w-3.5 h-3.5 text-teal-500 shrink-0" />
-                    <span>
-                      Kelas:{' '}
-                      {sub.classIds.length > 0 ? sub.classIds.join(', ') : 'Semua Kelas Aktif'}
+                    <span>{targetSummary}</span>
+                  </p>
+                  <p className="text-[11px] font-bold">
+                    Skor ke Siswa:{' '}
+                    <span className={sub.allowStudentSeeScore ? 'text-emerald-500' : 'text-slate-400'}>
+                      {sub.allowStudentSeeScore ? 'Diizinkan Tampil' : 'Disembunyikan'}
                     </span>
                   </p>
                 </div>
@@ -174,14 +272,41 @@ export function SubjectManagerTab({
         <div>
           <h3 className="text-sm font-extrabold flex items-center gap-2">
             <BookOpen className="w-4 h-4 text-emerald-500" />
-            <span>Pengaturan Mata Pelajaran, Guru Pengampu &amp; Kelas Peserta (Super Admin)</span>
+            <span>Kelola Mata Pelajaran Per Angkatan &amp; Per Kelas (Super Admin)</span>
           </h3>
           <p className="text-xs text-slate-400">
-            Tentukan guru pengampu per mapel (agar guru hanya menambah soal mapelnya) dan pilih kelas mana saja yang mengikuti mata pelajaran tersebut.
+            Atur mata pelajaran per angkatan (tingkat X/XI/XII) maupun per kelas spesifik, tentukan guru pengampu bank soal, serta izin lihat skor siswa.
           </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          <div className="flex items-center gap-1 bg-slate-500/10 p-1 rounded-xl">
+            <button
+              type="button"
+              onClick={() => setFilterAngkatan('all')}
+              className={`px-2.5 py-1 rounded-lg text-[11px] font-bold cursor-pointer ${
+                filterAngkatan === 'all'
+                  ? 'bg-emerald-700 text-white'
+                  : 'text-slate-400 hover:text-emerald-500'
+              }`}
+            >
+              Semua
+            </button>
+            {availableLevels.map((lvl) => (
+              <button
+                key={lvl}
+                type="button"
+                onClick={() => setFilterAngkatan(lvl)}
+                className={`px-2.5 py-1 rounded-lg text-[11px] font-bold cursor-pointer ${
+                  filterAngkatan === lvl
+                    ? 'bg-emerald-700 text-white'
+                    : 'text-slate-400 hover:text-emerald-500'
+                }`}
+              >
+                Angk. {lvl}
+              </button>
+            ))}
+          </div>
           <button
             type="button"
             onClick={openCreateModal}
@@ -193,11 +318,11 @@ export function SubjectManagerTab({
         </div>
       </div>
 
-      {examSubjects.length === 0 ? (
+      {filteredSubjects.length === 0 ? (
         <div className="p-6 rounded-xl border border-dashed border-slate-400/40 text-center space-y-2 text-xs">
           <p className="font-bold">Belum Ada Data Mata Pelajaran Ujian</p>
           <p className="text-slate-400">
-            Klik &ldquo;Tambah Mapel&rdquo; untuk menambahkan mata pelajaran, guru pengampu, dan kelas peserta.
+            Klik &ldquo;Tambah Mapel&rdquo; untuk menambahkan mata pelajaran per angkatan/per kelas beserta guru pengampunya.
           </p>
         </div>
       ) : (
@@ -207,17 +332,24 @@ export function SubjectManagerTab({
               <tr className="border-b border-slate-500/20 font-bold">
                 <th className="p-3">Mata Pelajaran</th>
                 <th className="p-3">Guru Pengampu</th>
-                <th className="p-3">Kelas Mengikuti</th>
+                <th className="p-3">Target Angkatan / Kelas</th>
+                <th className="p-3 text-center">Skor ke Siswa (Izinkan Lihat)</th>
                 <th className="p-3 text-center">Jumlah Soal</th>
                 <th className="p-3 text-right">Aksi</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-500/15">
-              {examSubjects.map((sub) => {
+              {filteredSubjects.map((sub) => {
                 const teachers = sub.teacherUserIds
                   .map((id) => userMap.get(id))
                   .filter((u): u is User => Boolean(u));
                 const qCount = questions.filter((q) => q.subject === sub.name).length;
+                const scope = inferScopeFromSubject(sub);
+                const resolvedClasses = resolveSubjectEffectiveClassIds(
+                  sub,
+                  availableClasses,
+                  schoolClasses
+                );
 
                 return (
                   <tr key={sub.id} className="hover:bg-slate-500/5">
@@ -254,10 +386,29 @@ export function SubjectManagerTab({
                     </td>
 
                     <td className="p-3">
-                      {sub.classIds.length === 0 ? (
+                      {scope === 'semua' ? (
                         <span className="px-2 py-0.5 rounded-md bg-emerald-500/15 text-emerald-500 text-[11px] font-bold">
-                          Semua Kelas Aktif
+                          Semua Angkatan &amp; Kelas
                         </span>
+                      ) : scope === 'angkatan' ? (
+                        <div className="space-y-1">
+                          <div className="flex flex-wrap gap-1">
+                            {(sub.gradeLevels || []).map((lvl) => (
+                              <span
+                                key={lvl}
+                                className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-indigo-500/15 text-indigo-500 text-[11px] font-extrabold"
+                              >
+                                <Layers className="w-3 h-3" />
+                                Angkatan {lvl}
+                              </span>
+                            ))}
+                          </div>
+                          {resolvedClasses.length > 0 && (
+                            <p className="text-[10px] text-slate-400">
+                              Kelas: {resolvedClasses.join(', ')}
+                            </p>
+                          )}
+                        </div>
                       ) : (
                         <div className="flex flex-wrap gap-1">
                           {sub.classIds.map((cls) => (
@@ -272,6 +423,30 @@ export function SubjectManagerTab({
                       )}
                     </td>
 
+                    <td className="p-3 text-center">
+                      <label className="inline-flex items-center gap-1.5 cursor-pointer select-none px-2.5 py-1 rounded-lg border border-slate-500/20 hover:border-emerald-500">
+                        <input
+                          type="checkbox"
+                          checked={Boolean(sub.allowStudentSeeScore)}
+                          onChange={() =>
+                            onSaveSubject({
+                              ...sub,
+                              allowStudentSeeScore: !sub.allowStudentSeeScore,
+                              updatedAt: new Date().toISOString(),
+                            })
+                          }
+                          className="rounded text-emerald-600"
+                        />
+                        <span
+                          className={`text-[11px] font-bold ${
+                            sub.allowStudentSeeScore ? 'text-emerald-500' : 'text-slate-400'
+                          }`}
+                        >
+                          {sub.allowStudentSeeScore ? 'Izinkan Lihat' : 'Sembunyikan'}
+                        </span>
+                      </label>
+                    </td>
+
                     <td className="p-3 text-center font-mono font-extrabold">{qCount}</td>
 
                     <td className="p-3 text-right">
@@ -280,7 +455,7 @@ export function SubjectManagerTab({
                           type="button"
                           onClick={() => openEditModal(sub)}
                           className="p-1.5 rounded-lg hover:bg-slate-500/15 text-slate-400 hover:text-emerald-500 cursor-pointer"
-                          title="Edit Mapel, Guru & Kelas"
+                          title="Edit Mapel, Angkatan/Kelas & Guru"
                         >
                           <Edit3 className="w-4 h-4" />
                         </button>
@@ -308,7 +483,7 @@ export function SubjectManagerTab({
           <div className={`w-full max-w-2xl max-h-[90vh] overflow-y-auto rounded-2xl border p-5 space-y-4 shadow-2xl ${cardBg}`}>
             <div className="flex items-center justify-between border-b border-slate-500/20 pb-3">
               <h3 className="text-base font-extrabold">
-                {editingId ? 'Edit Mata Pelajaran & Guru Pengampu' : 'Tambah Mata Pelajaran Baru'}
+                {editingId ? 'Edit Mata Pelajaran, Target & Guru Pengampu' : 'Tambah Mata Pelajaran Baru'}
               </h3>
               <button
                 type="button"
@@ -328,7 +503,7 @@ export function SubjectManagerTab({
                     required
                     value={code}
                     onChange={(e) => setCode(e.target.value.toUpperCase())}
-                    placeholder="Contoh: MTK"
+                    placeholder="Contoh: MTK-XI"
                     className={`w-full px-3 py-2 border rounded-xl font-mono font-bold uppercase ${inputCls}`}
                   />
                 </div>
@@ -339,7 +514,7 @@ export function SubjectManagerTab({
                     required
                     value={name}
                     onChange={(e) => setName(e.target.value)}
-                    placeholder="Contoh: Matematika Wajib"
+                    placeholder="Contoh: Matematika Wajib Kelas XI"
                     className={`w-full px-3 py-2 border rounded-xl font-semibold ${inputCls}`}
                   />
                 </div>
@@ -351,22 +526,22 @@ export function SubjectManagerTab({
                   type="text"
                   value={description}
                   onChange={(e) => setDescription(e.target.value)}
-                  placeholder="Contoh: Mata pelajaran wajib tingkat SMA"
+                  placeholder="Contoh: Mata pelajaran wajib tingkat XI"
                   className={`w-full px-3 py-2 border rounded-xl ${inputCls}`}
                 />
               </div>
 
               {/* Assign Guru Pengampu */}
               <div className="p-3.5 rounded-xl border border-slate-500/25 space-y-2">
-                <div className="flex items-center justify-between">
+                <div className="flex items-center justify-between gap-2 flex-wrap">
                   <label className="font-extrabold">
-                    Guru Pengampu Mata Pelajaran ({teacherUserIds.length} terpilih)
+                    Guru Pengampu Bank Soal ({teacherUserIds.length} terpilih)
                   </label>
                   <span className="text-[11px] text-slate-400">
-                    Guru terpilih otomatis mendapat akses menambah soal mapel ini
+                    Guru terpilih otomatis dapat menambah soal pada mapel ini
                   </span>
                 </div>
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 max-h-44 overflow-y-auto pt-1">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 max-h-40 overflow-y-auto pt-1">
                   {staffUsers.map((u) => {
                     const checked = teacherUserIds.includes(u.id);
                     return (
@@ -401,46 +576,181 @@ export function SubjectManagerTab({
                 </div>
               </div>
 
-              {/* Assign Participating Classes */}
-              <div className="p-3.5 rounded-xl border border-slate-500/25 space-y-2">
-                <div className="flex items-center justify-between">
-                  <label className="font-extrabold">
-                    Kelas yang Mengikuti Mata Pelajaran Ini (kosongkan = Semua Kelas)
+              {/* Target Scope: Semua / Per Angkatan / Per Kelas */}
+              <div className="p-3.5 rounded-xl border border-slate-500/25 space-y-3">
+                <div>
+                  <label className="font-extrabold block mb-1.5">
+                    Cakupan Peserta Mata Pelajaran (Per Angkatan atau Per Kelas)
                   </label>
-                  {classIds.length > 0 && (
-                    <button
-                      type="button"
-                      onClick={() => setClassIds([])}
-                      className="text-emerald-500 font-bold hover:underline cursor-pointer"
-                    >
-                      Pilih Semua Kelas
-                    </button>
-                  )}
-                </div>
-                <div className="flex flex-wrap gap-1.5 pt-1">
-                  {availableClasses.map((cls) => {
-                    const active = classIds.includes(cls);
-                    return (
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                    {[
+                      {
+                        id: 'semua' as ExamSubjectTargetScope,
+                        title: 'Semua Kelas & Angkatan',
+                        desc: 'Berlaku untuk seluruh siswa aktif',
+                      },
+                      {
+                        id: 'angkatan' as ExamSubjectTargetScope,
+                        title: 'Per Angkatan (X / XI / XII)',
+                        desc: 'Berlaku untuk 1 atau lebih tingkat angkatan',
+                      },
+                      {
+                        id: 'kelas' as ExamSubjectTargetScope,
+                        title: 'Per Kelas Spesifik',
+                        desc: 'Pilih kelas tertentu satu per satu',
+                      },
+                    ].map((opt) => (
                       <button
-                        key={cls}
+                        key={opt.id}
                         type="button"
-                        onClick={() =>
-                          setClassIds((prev) =>
-                            active ? prev.filter((c) => c !== cls) : [...prev, cls]
-                          )
-                        }
-                        className={`px-3 py-1.5 rounded-xl border text-xs font-bold cursor-pointer ${
-                          active
-                            ? 'bg-emerald-700 border-emerald-700 text-white'
-                            : 'border-slate-400/30 opacity-80'
+                        onClick={() => setTargetScope(opt.id)}
+                        className={`p-2.5 rounded-xl border text-left transition cursor-pointer ${
+                          targetScope === opt.id
+                            ? 'bg-emerald-600/15 border-emerald-500'
+                            : 'border-slate-500/25 opacity-80 hover:opacity-100'
                         }`}
                       >
-                        {cls}
+                        <p className="font-extrabold text-xs">{opt.title}</p>
+                        <p className="text-[10px] text-slate-400 mt-0.5">{opt.desc}</p>
                       </button>
-                    );
-                  })}
+                    ))}
+                  </div>
                 </div>
+
+                {targetScope === 'angkatan' && (
+                  <div className="space-y-2 pt-1">
+                    <label className="font-bold block text-[11px] text-indigo-500">
+                      Pilih Angkatan / Tingkat yang Mengikuti Mapel Ini:
+                    </label>
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                      {availableLevels.map((lvl) => {
+                        const active = gradeLevels.includes(lvl);
+                        const levelClasses = classesByLevel.get(lvl) || [];
+                        return (
+                          <button
+                            key={lvl}
+                            type="button"
+                            onClick={() =>
+                              setGradeLevels((prev) =>
+                                active ? prev.filter((g) => g !== lvl) : [...prev, lvl]
+                              )
+                            }
+                            className={`p-2.5 rounded-xl border text-left cursor-pointer ${
+                              active
+                                ? 'bg-indigo-600 border-indigo-600 text-white'
+                                : 'border-slate-400/30 hover:border-indigo-500'
+                            }`}
+                          >
+                            <div className="flex items-center justify-between">
+                              <span className="font-black text-sm">Angkatan {lvl}</span>
+                              <span
+                                className={`text-[10px] font-bold px-1.5 py-0.5 rounded ${
+                                  active ? 'bg-white/20 text-white' : 'bg-slate-500/15 text-slate-400'
+                                }`}
+                              >
+                                {levelClasses.length} Kelas
+                              </span>
+                            </div>
+                            <p
+                              className={`text-[10px] mt-1 truncate ${
+                                active ? 'text-indigo-100' : 'text-slate-400'
+                              }`}
+                            >
+                              {levelClasses.length > 0
+                                ? levelClasses.join(', ')
+                                : `Semua rombel tingkat ${lvl}`}
+                            </p>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+
+                {targetScope === 'kelas' && (
+                  <div className="space-y-2.5 pt-1">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <label className="font-bold text-[11px] text-teal-500">
+                        Pilih Kelas Spesifik ({classIds.length} terpilih):
+                      </label>
+                      <div className="flex flex-wrap gap-1">
+                        {availableLevels.map((lvl) => {
+                          const lvlClasses = classesByLevel.get(lvl) || [];
+                          if (lvlClasses.length === 0) return null;
+                          const allSelected = lvlClasses.every((c) => classIds.includes(c));
+                          return (
+                            <button
+                              key={lvl}
+                              type="button"
+                              onClick={() =>
+                                setClassIds((prev) =>
+                                  allSelected
+                                    ? prev.filter((c) => !lvlClasses.includes(c))
+                                    : Array.from(new Set([...prev, ...lvlClasses]))
+                                )
+                              }
+                              className="px-2 py-0.5 rounded-lg bg-teal-500/15 text-teal-500 text-[10px] font-bold hover:bg-teal-500/25 cursor-pointer"
+                            >
+                              {allSelected ? `Lepas Angk. ${lvl}` : `+ Semua Angk. ${lvl}`}
+                            </button>
+                          );
+                        })}
+                        {classIds.length > 0 && (
+                          <button
+                            type="button"
+                            onClick={() => setClassIds([])}
+                            className="px-2 py-0.5 rounded-lg bg-slate-500/15 text-slate-400 text-[10px] font-bold cursor-pointer"
+                          >
+                            Reset
+                          </button>
+                        )}
+                      </div>
+                    </div>
+
+                    <div className="flex flex-wrap gap-1.5">
+                      {availableClasses.map((cls) => {
+                        const active = classIds.includes(cls);
+                        return (
+                          <button
+                            key={cls}
+                            type="button"
+                            onClick={() =>
+                              setClassIds((prev) =>
+                                active ? prev.filter((c) => c !== cls) : [...prev, cls]
+                              )
+                            }
+                            className={`px-3 py-1.5 rounded-xl border text-xs font-bold cursor-pointer ${
+                              active
+                                ? 'bg-emerald-700 border-emerald-700 text-white'
+                                : 'border-slate-400/30 opacity-80'
+                            }`}
+                          >
+                            {cls}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
               </div>
+
+              {/* Score Visibility Option for Students */}
+              <label className="p-3.5 rounded-xl border border-emerald-500/30 bg-emerald-500/5 flex items-start gap-2.5 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={allowStudentSeeScore}
+                  onChange={(e) => setAllowStudentSeeScore(e.target.checked)}
+                  className="mt-0.5 rounded text-emerald-600"
+                />
+                <div>
+                  <span className="font-extrabold text-emerald-600 block">
+                    Izinkan Siswa Melihat Skor Ujian Mapel Ini (Izinkan Lihat)
+                  </span>
+                  <span className="text-[11px] text-slate-400">
+                    Jika dicentang, siswa dapat melihat nilai ujian mapel ini di portal ujian siswa setelah mengumpulkan jawaban.
+                  </span>
+                </div>
+              </label>
 
               <div className="flex justify-end gap-2 pt-2">
                 <button
@@ -452,7 +762,11 @@ export function SubjectManagerTab({
                 </button>
                 <button
                   type="submit"
-                  disabled={isSaving}
+                  disabled={
+                    isSaving ||
+                    (targetScope === 'angkatan' && gradeLevels.length === 0) ||
+                    (targetScope === 'kelas' && classIds.length === 0)
+                  }
                   className="px-5 py-2 rounded-xl bg-emerald-700 hover:bg-emerald-800 disabled:opacity-50 text-white font-bold cursor-pointer"
                 >
                   {isSaving ? 'Menyimpan...' : 'Simpan Mata Pelajaran'}

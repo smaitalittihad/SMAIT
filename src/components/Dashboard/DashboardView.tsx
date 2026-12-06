@@ -28,6 +28,7 @@ import {
   GraduationCap,
   Megaphone,
   Pin,
+  SlidersHorizontal,
 } from 'lucide-react';
 
 interface DashboardViewProps {
@@ -303,6 +304,17 @@ export function DashboardView({
               >
                 <UserMinus className="w-4 h-4 text-amber-300" />
                 <span>Input Izin / Sakit / Alpa</span>
+              </button>
+            )}
+
+            {isSuperAdmin && (
+              <button
+                type="button"
+                onClick={() => onNavigate('pengaturan_ujian')}
+                className="flex items-center gap-2 px-4 py-3 rounded-2xl bg-amber-300 hover:bg-amber-200 text-emerald-950 font-extrabold text-xs sm:text-sm shadow-lg shadow-amber-400/20 transition active:scale-95 cursor-pointer whitespace-nowrap"
+              >
+                <SlidersHorizontal className="w-4 h-4 text-emerald-950" />
+                <span>Pengaturan Ujian</span>
               </button>
             )}
 

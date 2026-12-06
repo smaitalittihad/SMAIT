@@ -1,10 +1,30 @@
-import { User } from '../types';
+import { StudentAccountRecord, StudentPortalConfig, User } from '../types';
 
 export interface AdminMenuOption {
   id: string;
   label: string;
   description: string;
 }
+
+export const STUDENT_MENU_OPTIONS: AdminMenuOption[] = [
+  {
+    id: 'dashboard_siswa',
+    label: 'Dashboard Siswa',
+    description: 'Ringkasan kehadiran pribadi, biodata, ganti password, dan pengumuman.',
+  },
+  {
+    id: 'ujian',
+    label: 'Ujian Online Siswa',
+    description: 'Akses daftar ujian, token ujian, pengerjaan soal, dan hasil ujian.',
+  },
+  {
+    id: 'ranking_semester',
+    label: 'Cek Ranking Semester',
+    description: 'Lihat peringkat kelas dan peringkat angkatan Ujian Semester.',
+  },
+];
+
+export const DEFAULT_STUDENT_MENUS: string[] = STUDENT_MENU_OPTIONS.map((m) => m.id);
 
 /**
  * Menu yang dapat diceklis/diubah kapanpun oleh Super Admin untuk Admin Biasa (Guru / Staf TU / Walas).
@@ -70,7 +90,7 @@ export const TOGGLEABLE_ADMIN_MENUS: AdminMenuOption[] = [
   {
     id: 'student_admin',
     label: 'Pengaturan Akun Siswa',
-    description: 'Pantau siswa online, ubah password siswa, dan atur kolom profil yang dapat diubah siswa.',
+    description: 'Pantau siswa online, ubah password siswa, dan atur akses & menu siswa.',
   },
   {
     id: 'student_announcements',
@@ -84,18 +104,24 @@ export const TOGGLEABLE_ADMIN_MENUS: AdminMenuOption[] = [
   },
   {
     id: 'ujian',
-    label: 'Ujian Online & Jadwal',
-    description: 'Buat jadwal ujian, atur token, dan konfigurasi aturan anti-curang.',
+    label: 'Daftar Jadwal Ujian (Lihat & Token)',
+    description: 'Lihat daftar ujian mapel ampu & kontrol token (tambah/edit/hapus ujian khusus Super Admin).',
   },
   {
     id: 'ujian_soal',
     label: 'Guru & Bank Soal (Mapel)',
-    description: 'Tambah soal (PG/BS/Isian/Esai) per mapel ampu; Super Admin kelola mapel & guru.',
+    description: 'Tambah soal (PG/BS/Isian/Esai) per mapel ampu sesuai penugasan Super Admin.',
   },
   {
     id: 'ujian_pantau',
-    label: 'Pemantauan Ujian & Skor Live',
-    description: 'Pantau siswa login, pelanggaran/kecurangan real-time, dan skor langsung per kelas/anak/mapel.',
+    label: 'Pemantauan Ujian & Rekap Hasil Jawaban',
+    description:
+      'Pantau siswa login, kecurangan real-time, skor langsung, serta rekap hasil jawaban sesuai mapel yang diampu.',
+  },
+  {
+    id: 'ranking_semester',
+    label: 'Cek & Input Ranking Semester',
+    description: 'Lihat dan input peringkat kelas serta peringkat angkatan Ujian Semester.',
   },
   {
     id: 'database',
@@ -109,32 +135,50 @@ export const DEFAULT_REGULAR_ADMIN_MENUS: string[] = [
   'scanner',
   'presensi',
   'rekap',
-  'ujian',
   'ujian_soal',
   'ujian_pantau',
 ];
 
 export const DEFAULT_WALAS_MENUS: string[] = [
   'walas',
+  'ranking_semester',
   'dashboard',
   'rekap',
-  'ujian',
   'ujian_soal',
   'ujian_pantau',
 ];
 
-export const SUPER_ADMIN_ONLY_MENUS = new Set<string>(['siswa', 'sync', 'akses']);
+export const SUPER_ADMIN_ONLY_MENUS = new Set<string>([
+  'siswa',
+  'sync',
+  'akses',
+  'pengaturan_ujian',
+]);
 
-export function getUserAllowedMenus(user: User | null | undefined): Set<string> {
+export function getUserAllowedMenus(
+  user: User | null | undefined,
+  studentPortalConfig?: StudentPortalConfig | null,
+  studentAccount?: StudentAccountRecord | null
+): Set<string> {
   if (!user) return new Set();
 
   if (user.role === 'siswa') {
-    return new Set(['dashboard_siswa', 'ujian']);
+    const allowedSet = new Set(DEFAULT_STUDENT_MENUS);
+    if (Array.isArray(studentAccount?.allowedMenus)) {
+      return new Set(studentAccount.allowedMenus.filter((id) => allowedSet.has(id)));
+    }
+    if (Array.isArray(studentPortalConfig?.allowedStudentMenus)) {
+      return new Set(
+        studentPortalConfig.allowedStudentMenus.filter((id) => allowedSet.has(id))
+      );
+    }
+    return new Set(DEFAULT_STUDENT_MENUS);
   }
 
   if (user.role === 'super_admin') {
     return new Set([
       ...TOGGLEABLE_ADMIN_MENUS.map((m) => m.id),
+      'pengaturan_ujian',
       'siswa',
       'sync',
       'akses',
@@ -144,13 +188,12 @@ export function getUserAllowedMenus(user: User | null | undefined): Set<string> 
   const defaultForRole =
     user.role === 'walas' ? DEFAULT_WALAS_MENUS : DEFAULT_REGULAR_ADMIN_MENUS;
 
-  const configured = Array.isArray(user.allowedMenus)
-    ? user.allowedMenus.filter((id) => !SUPER_ADMIN_ONLY_MENUS.has(id) && id !== 'dashboard_siswa')
-    : defaultForRole;
-
-  if (configured.length === 0) {
-    return new Set(defaultForRole);
+  if (Array.isArray(user.allowedMenus)) {
+    const configured = user.allowedMenus.filter(
+      (id) => !SUPER_ADMIN_ONLY_MENUS.has(id) && id !== 'dashboard_siswa'
+    );
+    return new Set(configured);
   }
 
-  return new Set(configured);
+  return new Set(defaultForRole);
 }

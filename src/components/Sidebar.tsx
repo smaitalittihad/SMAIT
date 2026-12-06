@@ -1,5 +1,5 @@
 import React from 'react';
-import { User } from '../types';
+import { StudentAccountRecord, StudentPortalConfig, User } from '../types';
 import { getUserAllowedMenus } from '../utils/permissions';
 import {
   LayoutDashboard,
@@ -24,12 +24,17 @@ import {
   FileCheck2,
   BookOpen,
   Eye,
+  Trophy,
+  SlidersHorizontal,
+  ClipboardCheck,
 } from 'lucide-react';
 
 interface SidebarProps {
   currentTab: string;
   onTabChange: (tab: string) => void;
   currentUser: User;
+  studentPortalConfig?: StudentPortalConfig;
+  studentAccount?: StudentAccountRecord;
   isMobileOpen: boolean;
   onCloseMobile: () => void;
   isDesktopOpen: boolean;
@@ -47,6 +52,8 @@ export function Sidebar({
   currentTab,
   onTabChange,
   currentUser,
+  studentPortalConfig,
+  studentAccount,
   isMobileOpen,
   onCloseMobile,
   isDesktopOpen,
@@ -60,7 +67,7 @@ export function Sidebar({
   isDriveConnected = false,
 }: SidebarProps) {
   const isSuperAdmin = currentUser.role === 'super_admin';
-  const allowedMenus = getUserAllowedMenus(currentUser);
+  const allowedMenus = getUserAllowedMenus(currentUser, studentPortalConfig, studentAccount);
 
   const navItems = [
     {
@@ -171,6 +178,13 @@ export function Sidebar({
       superAdminOnly: false,
     },
     {
+      id: 'pengaturan_ujian',
+      label: 'Pengaturan Ujian',
+      icon: <SlidersHorizontal className="w-4 h-4 text-amber-400" />,
+      badge: activeExamsCount > 0 ? `${activeExamsCount} Pusat` : 'Pusat',
+      superAdminOnly: true,
+    },
+    {
       id: 'ujian',
       label: currentUser.role === 'siswa' ? 'Ujian Online' : 'Ujian & Pengawasan',
       icon: <FileCheck2 className="w-4 h-4 text-amber-400" />,
@@ -194,6 +208,20 @@ export function Sidebar({
           : activeExamsCount > 0
           ? 'Live'
           : undefined,
+      superAdminOnly: false,
+    },
+    {
+      id: 'ujian_rekap',
+      label: 'Rekap Hasil Jawaban',
+      icon: <ClipboardCheck className="w-4 h-4 text-sky-400" />,
+      badge: 'Mapel',
+      superAdminOnly: false,
+    },
+    {
+      id: 'ranking_semester',
+      label: currentUser.role === 'siswa' ? 'Cek Ranking Semester' : 'Cek & Input Ranking',
+      icon: <Trophy className="w-4 h-4 text-amber-400" />,
+      badge: undefined,
       superAdminOnly: false,
     },
     {
@@ -233,10 +261,27 @@ export function Sidebar({
     },
   ].filter((item) => {
     if (currentUser.role === 'siswa') {
-      return item.id === 'dashboard_siswa' || item.id === 'ujian';
+      return (
+        (item.id === 'dashboard_siswa' ||
+          item.id === 'ujian' ||
+          item.id === 'ranking_semester') &&
+        allowedMenus.has(item.id)
+      );
     }
     if (item.id === 'dashboard_siswa') {
       return false;
+    }
+    if (
+      isSuperAdmin &&
+      (item.id === 'ujian' ||
+        item.id === 'ujian_soal' ||
+        item.id === 'ujian_pantau' ||
+        item.id === 'ujian_rekap')
+    ) {
+      return false;
+    }
+    if (item.id === 'ujian_rekap') {
+      return allowedMenus.has('ujian_pantau') || allowedMenus.has('ujian_rekap');
     }
     return isSuperAdmin || (!item.superAdminOnly && allowedMenus.has(item.id));
   });
@@ -327,10 +372,14 @@ export function Sidebar({
                       className={`px-2 py-0.5 rounded-md text-[10px] font-bold shrink-0 ${
                         item.badge === 'Live'
                           ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/40'
+                          : item.badge === 'Pusat' || item.badge.endsWith('Pusat')
+                          ? 'bg-amber-500/20 text-amber-300 border border-amber-500/40'
                           : item.badge === 'Aktif'
                           ? 'bg-blue-500/20 text-blue-300 border border-blue-500/40'
                           : item.badge === 'Sync'
                           ? 'bg-teal-500/20 text-teal-300 border border-teal-500/40'
+                          : item.badge === 'Mapel'
+                          ? 'bg-sky-500/20 text-sky-300 border border-sky-500/40'
                           : 'bg-rose-500/20 text-rose-300 border border-rose-500/40'
                       }`}
                     >

@@ -7,6 +7,7 @@ import {
   ExamSubject,
   ExamViolationLog,
   ExamViolationType,
+  SchoolClass,
   Student,
   User,
 } from '../../types';
@@ -16,6 +17,7 @@ import {
   clearExamOfflineDraft,
   computeRemainingSeconds,
   computeSuspicionScore,
+  doesClassMatchExam,
   formatCountdown,
   gradeAttempt,
   loadExamOfflineDraft,
@@ -49,6 +51,7 @@ interface StudentExamRunnerProps {
   student: Student | null;
   exams: ExamConfig[];
   examSubjects?: ExamSubject[];
+  schoolClasses?: SchoolClass[];
   questions: ExamQuestion[];
   attempts: ExamAttempt[];
   onSaveAttempt: (attempt: ExamAttempt) => Promise<void>;
@@ -61,6 +64,7 @@ export function StudentExamRunner({
   student,
   exams,
   examSubjects = [],
+  schoolClasses = [],
   questions,
   attempts,
   onSaveAttempt,
@@ -114,6 +118,8 @@ export function StudentExamRunner({
   answersRef.current = answers;
   const flaggedRef = useRef<string[]>(flaggedIds);
   flaggedRef.current = flaggedIds;
+  const currentIdxRef = useRef<number>(currentIdx);
+  currentIdxRef.current = currentIdx;
   const pendingFlushRef = useRef<boolean>(false);
 
   const selectedExam = useMemo(
@@ -121,18 +127,22 @@ export function StudentExamRunner({
     [exams, selectedExamId]
   );
 
+  const canStudentSeeScore = useCallback(
+    (ex: ExamConfig): boolean => {
+      const matchedSub = examSubjects.find((s) => s.name === ex.subject);
+      return matchedSub ? Boolean(matchedSub.allowStudentSeeScore) : Boolean(ex.showResultToStudent);
+    },
+    [examSubjects]
+  );
+
   const availableExams = useMemo(() => {
     if (!student) return [];
     return exams.filter((ex) => {
       if (ex.status === 'draft') return false;
-      if (ex.targetClassIds.length > 0) return ex.targetClassIds.includes(student.classId);
       const matchedSub = examSubjects.find((s) => s.name === ex.subject);
-      if (matchedSub && matchedSub.classIds.length > 0) {
-        return matchedSub.classIds.includes(student.classId);
-      }
-      return true;
+      return doesClassMatchExam(student.classId, ex, matchedSub, schoolClasses);
     });
-  }, [exams, examSubjects, student]);
+  }, [exams, examSubjects, schoolClasses, student]);
 
   const examQuestionsMap = useMemo(() => {
     const map = new Map<string, ExamQuestion>();
@@ -142,14 +152,39 @@ export function StudentExamRunner({
 
   const orderedExamQuestions = useMemo(() => {
     if (!selectedExam) return [];
-    const order =
+    const examIdSet = new Set(selectedExam.questionIds);
+    const baseOrder =
       localAttempt?.questionOrder && localAttempt.questionOrder.length > 0
-        ? localAttempt.questionOrder
+        ? localAttempt.questionOrder.filter((qid) => examIdSet.has(qid))
         : selectedExam.questionIds;
-    return order
+    const baseSet = new Set(baseOrder);
+    const newlyAddedIds = selectedExam.questionIds.filter((qid) => !baseSet.has(qid));
+    const mergedOrder = [...baseOrder, ...newlyAddedIds];
+    return mergedOrder
       .map((qid) => examQuestionsMap.get(qid))
       .filter((q): q is ExamQuestion => Boolean(q));
   }, [selectedExam, localAttempt?.questionOrder, examQuestionsMap]);
+
+  const orderedQuestionsRef = useRef<ExamQuestion[]>(orderedExamQuestions);
+  orderedQuestionsRef.current = orderedExamQuestions;
+
+  useEffect(() => {
+    if (orderedExamQuestions.length > 0 && currentIdx >= orderedExamQuestions.length) {
+      setCurrentIdx(orderedExamQuestions.length - 1);
+    }
+  }, [orderedExamQuestions.length, currentIdx]);
+
+  const getEffectiveOptionOrder = useCallback(
+    (q: ExamQuestion): number[] => {
+      const opts = q.options || [];
+      const stored = localAttempt?.optionOrders?.[q.id];
+      if (!stored || stored.length === 0) return opts.map((_, i) => i);
+      const validStored = stored.filter((idx) => idx >= 0 && idx < opts.length);
+      const missing = opts.map((_, i) => i).filter((idx) => !validStored.includes(idx));
+      return [...validStored, ...missing];
+    },
+    [localAttempt?.optionOrders]
+  );
 
   const remoteAttemptForSelected = useMemo(() => {
     if (!selectedExam || !student) return undefined;
@@ -274,9 +309,7 @@ export function StudentExamRunner({
       setIsSubmitting(true);
       try {
         const currentAtt = attemptRef.current;
-        const examQs = (currentAtt.questionOrder || selectedExam.questionIds)
-          .map((id) => examQuestionsMap.get(id))
-          .filter((q): q is ExamQuestion => Boolean(q));
+        const examQs = orderedQuestionsRef.current;
         const graded = gradeAttempt(examQs, answersRef.current, currentAtt.manualScores);
         const nowIso = new Date().toISOString();
         const logEntry: ExamActivityLog = {
@@ -294,6 +327,7 @@ export function StudentExamRunner({
 
         const finalAttempt: ExamAttempt = {
           ...currentAtt,
+          questionOrder: examQs.map((q) => q.id),
           answers: answersRef.current,
           flaggedQuestionIds: flaggedRef.current,
           status: 'selesai',
@@ -319,7 +353,7 @@ export function StudentExamRunner({
         setIsSubmitting(false);
       }
     },
-    [selectedExam, isSubmitting, examQuestionsMap, onSaveAttempt, student, stopWebcam]
+    [selectedExam, isSubmitting, onSaveAttempt, student, stopWebcam]
   );
 
   // Record Violation helper with cooldown & graded action
@@ -516,15 +550,18 @@ export function StudentExamRunner({
         }
       }
 
-      const examQs = (cur.questionOrder || selectedExam.questionIds)
-        .map((id) => examQuestionsMap.get(id))
-        .filter((q): q is ExamQuestion => Boolean(q));
+      const examQs = orderedQuestionsRef.current;
       const liveGraded = gradeAttempt(examQs, answersRef.current, cur.manualScores);
 
+      const safeIdx = Math.min(currentIdxRef.current, Math.max(0, examQs.length - 1));
+      const activeQ = examQs[safeIdx];
       const next: ExamAttempt = {
         ...cur,
+        questionOrder: examQs.map((q) => q.id),
         answers: answersRef.current,
         flaggedQuestionIds: flaggedRef.current,
+        currentQuestionNumber: safeIdx + 1,
+        currentQuestionId: activeQ?.id,
         autoScore: liveGraded.autoScore,
         manualScore: liveGraded.manualScore,
         totalScore: liveGraded.totalScore,
@@ -543,6 +580,35 @@ export function StudentExamRunner({
 
     return () => clearInterval(hb);
   }, [phase, selectedExam, localAttempt?.id, localAttempt?.status, examQuestionsMap, onSaveAttempt]);
+
+  // Sync active question number immediately when student switches questions
+  useEffect(() => {
+    if (phase !== 'active' || !selectedExam || !attemptRef.current) return;
+    if (attemptRef.current.status === 'terkunci' || attemptRef.current.status === 'selesai') return;
+    const activeQ = orderedQuestionsRef.current[currentIdx];
+    const nextNum = currentIdx + 1;
+    if (
+      attemptRef.current.currentQuestionNumber === nextNum &&
+      attemptRef.current.currentQuestionId === activeQ?.id
+    ) {
+      return;
+    }
+    const timer = setTimeout(() => {
+      const cur = attemptRef.current;
+      if (!cur || !navigator.onLine) return;
+      const nowIso = new Date().toISOString();
+      const updated: ExamAttempt = {
+        ...cur,
+        currentQuestionNumber: nextNum,
+        currentQuestionId: activeQ?.id,
+        lastHeartbeatAt: nowIso,
+        updatedAt: nowIso,
+      };
+      setLocalAttempt(updated);
+      onSaveAttempt(updated).catch(() => {});
+    }, 500);
+    return () => clearTimeout(timer);
+  }, [currentIdx, phase, selectedExam, onSaveAttempt]);
 
   // Debounced Autosave on Answer/Flag Changes + Offline Backup + Live Score Sync
   useEffect(() => {
@@ -567,15 +633,18 @@ export function StudentExamRunner({
     const timer = setTimeout(() => {
       const cur = attemptRef.current;
       if (!cur) return;
-      const examQs = (cur.questionOrder || selectedExam.questionIds)
-        .map((id) => examQuestionsMap.get(id))
-        .filter((q): q is ExamQuestion => Boolean(q));
+      const examQs = orderedQuestionsRef.current;
       const liveGraded = gradeAttempt(examQs, answers, cur.manualScores);
+      const safeIdx = Math.min(currentIdxRef.current, Math.max(0, examQs.length - 1));
+      const activeQ = examQs[safeIdx];
 
       const updated: ExamAttempt = {
         ...cur,
+        questionOrder: examQs.map((q) => q.id),
         answers,
         flaggedQuestionIds: flaggedIds,
+        currentQuestionNumber: safeIdx + 1,
+        currentQuestionId: activeQ?.id,
         autoScore: liveGraded.autoScore,
         manualScore: liveGraded.manualScore,
         totalScore: liveGraded.totalScore,
@@ -862,6 +931,8 @@ export function StudentExamRunner({
           activeSessionId: sessionIdRef.current,
           deviceLabel: deviceLabelRef.current,
           lastHeartbeatAt: nowIso,
+          currentQuestionNumber: existing.currentQuestionNumber || 1,
+          currentQuestionId: existing.currentQuestionId || qOrder[0],
           questionOrder: qOrder,
           optionOrders: optOrders,
           answers: mergedAnswers,
@@ -882,6 +953,8 @@ export function StudentExamRunner({
           startedAt: nowIso,
           lastHeartbeatAt: nowIso,
           extraTimeMinutes: 0,
+          currentQuestionNumber: 1,
+          currentQuestionId: qOrder[0],
           questionOrder: qOrder,
           optionOrders: optOrders,
           answers: mergedAnswers,
@@ -1018,6 +1091,13 @@ export function StudentExamRunner({
                         Jadwal: {ex.scheduledStart.replace('T', ' ')} s/d{' '}
                         {ex.scheduledEnd.replace('T', ' ')}
                       </p>
+                      {status === 'selesai' && att && (
+                        <p className="font-bold text-emerald-500 pt-1">
+                          {canStudentSeeScore(ex)
+                            ? `Skor Anda: ${att.finalGradePercent}`
+                            : 'Skor disembunyikan oleh pengawas/admin'}
+                        </p>
+                      )}
                     </div>
                   </div>
 
@@ -1032,7 +1112,7 @@ export function StudentExamRunner({
                         }}
                         className="w-full py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold cursor-pointer"
                       >
-                        Lihat Hasil &amp; Ringkasan
+                        Lihat Ringkasan Ujian
                       </button>
                     ) : ex.status === 'selesai' ? (
                       <span className="text-xs font-bold text-slate-400">
@@ -1157,7 +1237,7 @@ export function StudentExamRunner({
         )}
 
         <form onSubmit={handleStartExam} className="space-y-3">
-          {selectedExam.requireToken && (
+          {selectedExam.requireToken ? (
             <div>
               <label className="block text-xs font-bold mb-1 flex items-center gap-1.5">
                 <KeyRound className="w-3.5 h-3.5 text-emerald-500" />
@@ -1175,6 +1255,10 @@ export function StudentExamRunner({
                     : 'bg-slate-50 border-slate-200 text-slate-900'
                 }`}
               />
+            </div>
+          ) : (
+            <div className="p-3 rounded-xl bg-emerald-500/10 border border-emerald-500/30 text-emerald-600 text-xs font-bold">
+              Akses token telah dibuka oleh Guru / Super Admin. Anda dapat langsung memulai ujian.
             </div>
           )}
 
@@ -1239,7 +1323,7 @@ export function StudentExamRunner({
           </div>
         </div>
 
-        {selectedExam.showResultToStudent ? (
+        {canStudentSeeScore(selectedExam) ? (
           <div className="p-4 rounded-2xl bg-emerald-600/15 border border-emerald-500/30 space-y-1">
             <span className="text-[11px] font-bold uppercase text-emerald-500">
               Nilai Sementara / Akhir
@@ -1252,7 +1336,7 @@ export function StudentExamRunner({
           </div>
         ) : (
           <div className="p-4 rounded-2xl border border-slate-500/20 text-xs text-slate-400">
-            Nilai akan diumumkan setelah seluruh peserta selesai dan dikoreksi oleh guru.
+            Nilai belum diizinkan tampil oleh Super Admin pada pengaturan mapel ujian ini.
           </div>
         )}
 
@@ -1510,9 +1594,7 @@ export function StudentExamRunner({
               {/* Answer Input per Type */}
               {currentQ.type === 'pg' && currentQ.options && (
                 <div className="space-y-2.5 pt-2">
-                  {(localAttempt?.optionOrders?.[currentQ.id] ||
-                    currentQ.options.map((_, i) => i)
-                  ).map((origIdx, displayIdx) => {
+                  {getEffectiveOptionOrder(currentQ).map((origIdx, displayIdx) => {
                     const optText = currentQ.options?.[origIdx];
                     if (optText === undefined) return null;
                     const originalLetter = OPTION_LETTERS[origIdx];

@@ -31,6 +31,7 @@ import {
   ExamConfig,
   ExamAttempt,
   ExamSubject,
+  SemesterRankRecord,
 } from '../types';
 import {
   STUDENTS_XII_1,
@@ -59,6 +60,7 @@ const EXAM_Q_DOC_PREFIX = 'exq-';
 const EXAM_DOC_PREFIX = 'exm-';
 const EXAM_ATTEMPT_DOC_PREFIX = 'exa-';
 const EXAM_SUB_DOC_PREFIX = 'sub-';
+const RANK_DOC_PREFIX = 'rnk-';
 const STU_PORTAL_CONFIG_DOC_ID = 'student_portal_config';
 
 function toUserDocId(userId: string): string {
@@ -116,6 +118,13 @@ function toExamAttemptDocId(id: string): string {
 
 function toExamSubjectDocId(id: string): string {
   return id.startsWith(EXAM_SUB_DOC_PREFIX) ? id : `${EXAM_SUB_DOC_PREFIX}${id}`;
+}
+
+function toSemesterRankDocId(id: string): string {
+  const safe = id.replace(/[^a-zA-Z0-9_-]/g, '_');
+  return safe.startsWith(RANK_DOC_PREFIX)
+    ? safe.slice(0, 124)
+    : `${RANK_DOC_PREFIX}${safe}`.slice(0, 124);
 }
 
 function stripUndefined<T>(obj: T): T {
@@ -718,6 +727,35 @@ export const FirestoreService = {
               manualScores: attObj.manualScores || {},
               violations: Array.isArray(attObj.violations) ? attObj.violations : [],
               activityLogs: Array.isArray(attObj.activityLogs) ? attObj.activityLogs : [],
+            });
+          }
+        });
+        items.sort((a, b) => (b.updatedAt || '').localeCompare(a.updatedAt || ''));
+        callback(items);
+      },
+      (error) => {
+        handleFirestoreError(error, OperationType.LIST, COLLECTIONS.SETTINGS);
+      }
+    );
+  },
+
+  /**
+   * Real-time listener for semester exam rankings (settings/rnk-*)
+   */
+  subscribeSemesterRanks(callback: (ranks: SemesterRankRecord[]) => void): () => void {
+    const colRef = collection(db, COLLECTIONS.SETTINGS);
+    return onSnapshot(
+      colRef,
+      (snapshot) => {
+        const items: SemesterRankRecord[] = [];
+        snapshot.forEach((d) => {
+          if (d.id.startsWith(RANK_DOC_PREFIX)) {
+            const raw = d.data() as SemesterRankRecord & { _kind?: string };
+            const { _kind, ...rankObj } = raw;
+            void _kind;
+            items.push({
+              ...rankObj,
+              id: rankObj.id || d.id.slice(RANK_DOC_PREFIX.length),
             });
           }
         });
@@ -1621,6 +1659,51 @@ export const FirestoreService = {
    */
   async deleteExamSubject(subjectId: string): Promise<void> {
     const docId = toExamSubjectDocId(subjectId);
+    try {
+      await deleteDoc(doc(db, COLLECTIONS.SETTINGS, docId));
+    } catch (error) {
+      handleFirestoreError(error, OperationType.DELETE, `${COLLECTIONS.SETTINGS}/${docId}`);
+    }
+  },
+
+  /**
+   * Save or update a student's semester exam ranking
+   */
+  async saveSemesterRank(record: SemesterRankRecord): Promise<void> {
+    const docId = toSemesterRankDocId(record.id);
+    try {
+      await setDoc(
+        doc(db, COLLECTIONS.SETTINGS, docId),
+        stripUndefined({ ...record, _kind: 'semester_rank' })
+      );
+    } catch (error) {
+      handleFirestoreError(error, OperationType.WRITE, `${COLLECTIONS.SETTINGS}/${docId}`);
+    }
+  },
+
+  /**
+   * Batch save or update multiple semester ranking records
+   */
+  async batchSaveSemesterRanks(records: SemesterRankRecord[]): Promise<void> {
+    try {
+      if (records.length === 0) return;
+      await commitBatchedWrites(
+        records.map((rec) => ({
+          type: 'set',
+          ref: doc(db, COLLECTIONS.SETTINGS, toSemesterRankDocId(rec.id)),
+          data: { ...rec, _kind: 'semester_rank' },
+        }))
+      );
+    } catch (error) {
+      handleFirestoreError(error, OperationType.WRITE, COLLECTIONS.SETTINGS);
+    }
+  },
+
+  /**
+   * Delete a semester ranking record (returns student rank state to "Belum")
+   */
+  async deleteSemesterRank(id: string): Promise<void> {
+    const docId = toSemesterRankDocId(id);
     try {
       await deleteDoc(doc(db, COLLECTIONS.SETTINGS, docId));
     } catch (error) {

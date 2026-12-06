@@ -6,13 +6,18 @@ import {
   ExamQuestion,
   ExamSubject,
   LetterheadConfig,
+  SchoolClass,
   Student,
   StudentAccountRecord,
 } from '../../types';
 import { ExportService } from '../../services/exportService';
 import {
+  computeHorizontalExamMatrix,
   computeRemainingSeconds,
+  doesClassMatchExam,
+  doesClassMatchExamSubject,
   formatCountdown,
+  generateExamToken,
   getSuspicionLevel,
   gradeAttempt,
   isQuestionAnswerCorrect,
@@ -25,10 +30,14 @@ import {
   Bell,
   Camera,
   CheckCircle2,
+  ClipboardList,
   Clock,
   Download,
+  Eye,
   FileSpreadsheet,
+  FileText,
   History,
+  KeyRound,
   Lock,
   MessageSquareWarning,
   PlusCircle,
@@ -51,13 +60,34 @@ interface ExamMonitorTabProps {
   attempts: ExamAttempt[];
   students: Student[];
   examSubjects?: ExamSubject[];
+  schoolClasses?: SchoolClass[];
   studentAccounts?: Record<string, StudentAccountRecord>;
   letterhead?: LetterheadConfig;
   currentUserName: string;
+  isSuperAdmin?: boolean;
+  assignedSubjectNames?: string[];
+  externalSubjectFilter?: string;
+  onExternalSubjectFilterChange?: (subject: string) => void;
   isDark: boolean;
   initialSubTab?: 'monitoring' | 'nilai';
+  onSaveExam?: (exam: ExamConfig) => Promise<void>;
   onSaveAttempt: (attempt: ExamAttempt) => Promise<void>;
   onDeleteAttempt: (attemptId: string) => Promise<void>;
+}
+
+const OPTION_LETTERS = ['A', 'B', 'C', 'D', 'E'];
+
+function formatQuestionAnswerDisplay(question: ExamQuestion, rawAnswer?: string): string {
+  const ans = (rawAnswer || '').trim();
+  if (!ans) return '(Tidak dijawab)';
+  if (question.type === 'pg' && Array.isArray(question.options) && question.options.length > 0) {
+    const upper = ans.toUpperCase();
+    const idx = OPTION_LETTERS.indexOf(upper);
+    if (idx >= 0 && question.options[idx]) {
+      return `${upper}. ${question.options[idx]}`;
+    }
+  }
+  return ans;
 }
 
 const PORTAL_ONLINE_WINDOW_MS = 45_000;
@@ -100,11 +130,17 @@ export function ExamMonitorTab({
   attempts,
   students,
   examSubjects = [],
+  schoolClasses = [],
   studentAccounts = {},
   letterhead,
   currentUserName,
+  isSuperAdmin = true,
+  assignedSubjectNames,
+  externalSubjectFilter,
+  onExternalSubjectFilterChange,
   isDark,
   initialSubTab = 'monitoring',
+  onSaveExam,
   onSaveAttempt,
   onDeleteAttempt,
 }: ExamMonitorTabProps) {
@@ -113,8 +149,17 @@ export function ExamMonitorTab({
     setSubTab(initialSubTab);
   }, [initialSubTab]);
 
+  const [recapDisplayMode, setRecapDisplayMode] = useState<'tabel' | 'lembar'>('tabel');
   const [nowMs, setNowMs] = useState<number>(() => Date.now());
-  const [subjectFilter, setSubjectFilter] = useState<string>('all');
+  const [subjectFilter, setSubjectFilter] = useState<string>(
+    () => externalSubjectFilter ?? 'all'
+  );
+  useEffect(() => {
+    if (externalSubjectFilter !== undefined) {
+      setSubjectFilter(externalSubjectFilter);
+    }
+  }, [externalSubjectFilter]);
+
   const [searchTerm, setSearchTerm] = useState('');
   const [classFilter, setClassFilter] = useState('all');
   const [selectedStudentId, setSelectedStudentId] = useState('all');
@@ -142,18 +187,24 @@ export function ExamMonitorTab({
   const [essayDraftNotes, setEssayDraftNotes] = useState<Record<string, string>>({});
   const [confirmForceSubmit, setConfirmForceSubmit] = useState<ExamAttempt | null>(null);
 
-  const availableSubjectNames = useMemo(
-    () =>
-      Array.from(
-        new Set([...examSubjects.map((s) => s.name), ...exams.map((e) => e.subject)])
-      )
-        .filter(Boolean)
-        .sort(),
-    [examSubjects, exams]
-  );
+  const normSub = (s: string) => (s || '').trim().toLowerCase();
+
+  const availableSubjectNames = useMemo(() => {
+    if (!isSuperAdmin && assignedSubjectNames) {
+      return [...assignedSubjectNames].filter(Boolean).sort();
+    }
+    return Array.from(
+      new Set([...examSubjects.map((s) => s.name), ...exams.map((e) => e.subject)])
+    )
+      .filter(Boolean)
+      .sort();
+  }, [examSubjects, exams, isSuperAdmin, assignedSubjectNames]);
 
   const filteredExams = useMemo(
-    () => (subjectFilter === 'all' ? exams : exams.filter((e) => e.subject === subjectFilter)),
+    () =>
+      subjectFilter === 'all'
+        ? exams
+        : exams.filter((e) => normSub(e.subject) === normSub(subjectFilter)),
     [exams, subjectFilter]
   );
 
@@ -179,26 +230,21 @@ export function ExamMonitorTab({
   const targetStudents = useMemo(() => {
     const activeStudents = students.filter((s) => s.status === 'aktif');
     if (selectedExam) {
-      if (selectedExam.targetClassIds.length > 0) {
-        const clsSet = new Set(selectedExam.targetClassIds);
-        return activeStudents.filter((s) => clsSet.has(s.classId));
-      }
       const matchedSub = examSubjects.find((sub) => sub.name === selectedExam.subject);
-      if (matchedSub && matchedSub.classIds.length > 0) {
-        const clsSet = new Set(matchedSub.classIds);
-        return activeStudents.filter((s) => clsSet.has(s.classId));
-      }
-      return activeStudents;
+      return activeStudents.filter((s) =>
+        doesClassMatchExam(s.classId, selectedExam, matchedSub, schoolClasses)
+      );
     }
     if (subjectFilter !== 'all') {
       const matchedSub = examSubjects.find((sub) => sub.name === subjectFilter);
-      if (matchedSub && matchedSub.classIds.length > 0) {
-        const clsSet = new Set(matchedSub.classIds);
-        return activeStudents.filter((s) => clsSet.has(s.classId));
+      if (matchedSub) {
+        return activeStudents.filter((s) =>
+          doesClassMatchExamSubject(s.classId, matchedSub, schoolClasses)
+        );
       }
     }
     return activeStudents;
-  }, [selectedExam, students, examSubjects, subjectFilter]);
+  }, [selectedExam, students, examSubjects, schoolClasses, subjectFilter]);
 
   const examAttempts = useMemo(() => {
     if (!selectedExam) return [];
@@ -273,8 +319,18 @@ export function ExamMonitorTab({
     if (!selectedExam) return [];
     const attemptMap = new Map(examAttempts.map((a) => [a.studentId, a]));
 
+    const matrixList = computeHorizontalExamMatrix(
+      examQuestions,
+      examAttempts,
+      targetStudents,
+      nowMs
+    );
+    const matrixMap = new Map(matrixList.map((m) => [m.studentId, m]));
+    const qMap = new Map(examQuestions.map((q) => [q.id, q]));
+
     const combined = targetStudents.map((stu) => {
       const att = attemptMap.get(stu.id);
+      const matrixRow = matrixMap.get(stu.id);
       const effectiveStatus = resolveEffectiveAttemptStatus(att, nowMs);
       const portalAcc = studentAccounts[stu.id];
       const isPortalOnline =
@@ -284,6 +340,7 @@ export function ExamMonitorTab({
           portalAcc?.isOnline &&
             (!portalAcc.lastSeenAt || nowMs - Date.parse(portalAcc.lastSeenAt) < PORTAL_ONLINE_WINDOW_MS)
         );
+      const hasWorked = Boolean(matrixRow?.hasWorked);
       const answeredCount = att
         ? examQuestions.filter((q) => Boolean((att.answers[q.id] || '').trim())).length
         : 0;
@@ -293,7 +350,7 @@ export function ExamMonitorTab({
           : att?.startedAt
           ? computeRemainingSeconds(selectedExam, att, nowMs)
           : selectedExam.durationMinutes * 60;
-      const graded = att
+      const graded = hasWorked && att
         ? gradeAttempt(examQuestions, att.answers, att.manualScores)
         : null;
       const latestViolation =
@@ -301,9 +358,18 @@ export function ExamMonitorTab({
           ? att.violations[att.violations.length - 1]
           : null;
 
+      const currentQNum = att?.currentQuestionNumber || (hasWorked ? 1 : undefined);
+      const currentQObj =
+        (att?.currentQuestionId ? qMap.get(att.currentQuestionId) : undefined) ||
+        (currentQNum ? examQuestions[currentQNum - 1] : undefined);
+
       return {
         student: stu,
         attempt: att,
+        hasWorked,
+        matrixRow,
+        currentQNum,
+        currentQObj,
         isPortalOnline,
         portalAcc,
         effectiveStatus,
@@ -315,9 +381,9 @@ export function ExamMonitorTab({
         suspicionScore: att?.suspicionScore || 0,
         latestViolation,
         graded,
-        liveGradePercent: graded ? graded.finalGradePercent : att?.finalGradePercent ?? 0,
-        liveTotalScore: graded ? graded.totalScore : att?.totalScore ?? 0,
-        liveMaxScore: graded ? graded.maxPossibleScore : att?.maxPossibleScore ?? 0,
+        liveGradePercent: graded ? graded.finalGradePercent : 0,
+        liveTotalScore: graded ? graded.totalScore : 0,
+        liveMaxScore: graded ? graded.maxPossibleScore : 0,
       };
     });
 
@@ -425,6 +491,46 @@ export function ExamMonitorTab({
         : targetStudents.filter((s) => s.classId === classFilter);
     return [...pool].sort((a, b) => a.name.localeCompare(b.name));
   }, [targetStudents, classFilter]);
+
+  const exportTargetStudents = useMemo(() => {
+    return targetStudents.filter((s) => {
+      if (classFilter !== 'all' && s.classId !== classFilter) return false;
+      if (selectedStudentId !== 'all' && s.id !== selectedStudentId) return false;
+      return true;
+    });
+  }, [targetStudents, classFilter, selectedStudentId]);
+
+  const recapSummary = useMemo(() => {
+    const workedRows = rows.filter((r) => r.hasWorked);
+    const essayQs = examQuestions.filter((q) => q.type === 'esai');
+    let needEssayGrading = 0;
+    if (essayQs.length > 0) {
+      workedRows.forEach((r) => {
+        const missing = essayQs.some(
+          (eq) =>
+            typeof r.attempt?.manualScores?.[eq.id] !== 'number' ||
+            Number.isNaN(r.attempt?.manualScores?.[eq.id])
+        );
+        if (missing) needEssayGrading += 1;
+      });
+    }
+    const scores = workedRows.map((r) => r.liveGradePercent);
+    const avg =
+      scores.length > 0
+        ? Math.round((scores.reduce((a, b) => a + b, 0) / scores.length) * 10) / 10
+        : null;
+    const maxScore = scores.length > 0 ? Math.max(...scores) : null;
+    const minScore = scores.length > 0 ? Math.min(...scores) : null;
+    return {
+      workedCount: workedRows.length,
+      unworkedCount: Math.max(0, rows.length - workedRows.length),
+      avg,
+      maxScore,
+      minScore,
+      needEssayGrading,
+      hasEssay: essayQs.length > 0,
+    };
+  }, [rows, examQuestions]);
 
   // Teacher Interventions
   const makeLog = (action: string, detail: string) => ({
@@ -583,14 +689,20 @@ export function ExamMonitorTab({
         <div className={`p-4 rounded-2xl border flex flex-wrap items-center justify-between gap-3 ${cardBg}`}>
           <div>
             <label className="block text-[10px] font-bold uppercase tracking-wider text-slate-400 mb-1">
-              Filter Mata Pelajaran
+              {isSuperAdmin ? 'Filter Mata Pelajaran' : 'Filter Mapel yang Diampu'}
             </label>
             <select
               value={subjectFilter}
-              onChange={(e) => setSubjectFilter(e.target.value)}
+              onChange={(e) => {
+                const nextSub = e.target.value;
+                setSubjectFilter(nextSub);
+                onExternalSubjectFilterChange?.(nextSub);
+              }}
               className={`px-3 py-2 border rounded-xl text-xs font-bold min-w-[220px] ${inputCls}`}
             >
-              <option value="all">Semua Mata Pelajaran</option>
+              <option value="all">
+                {isSuperAdmin ? 'Semua Mata Pelajaran' : 'Semua Mapel Ampu'}
+              </option>
               {availableSubjectNames.map((sub) => (
                 <option key={sub} value={sub}>
                   {sub}
@@ -602,12 +714,18 @@ export function ExamMonitorTab({
         <div className={`p-10 rounded-2xl border text-center space-y-2 ${cardBg}`}>
           <Activity className="w-10 h-10 text-slate-400 mx-auto" />
           <p className="text-sm font-bold">
-            {subjectFilter === 'all'
+            {!isSuperAdmin && availableSubjectNames.length === 0
+              ? 'Belum Ada Mata Pelajaran yang Ditugaskan'
+              : subjectFilter === 'all'
               ? 'Belum Ada Jadwal Ujian'
               : `Belum Ada Jadwal Ujian untuk Mapel "${subjectFilter}"`}
           </p>
-          <p className="text-xs text-slate-400">
-            Buat ujian pada tab &ldquo;Kelola Ujian&rdquo; atau pilih mata pelajaran lain.
+          <p className="text-xs text-slate-400 max-w-md mx-auto">
+            {!isSuperAdmin
+              ? availableSubjectNames.length === 0
+                ? 'Hubungi Super Admin untuk menugaskan Anda sebagai pengampu mata pelajaran di menu Pengaturan Ujian → Mapel.'
+                : 'Super Admin belum membuat jadwal ujian untuk mata pelajaran yang Anda ampu, atau pilih mata pelajaran ampu lain.'
+              : 'Buat ujian pada tab "Kelola & Buat Ujian" atau pilih mata pelajaran lain.'}
           </p>
         </div>
       </div>
@@ -646,24 +764,27 @@ export function ExamMonitorTab({
         <div className="flex flex-wrap items-center gap-3">
           <div>
             <label className="block text-[10px] font-bold uppercase tracking-wider text-slate-400 mb-1">
-              Mata Pelajaran
+              {isSuperAdmin ? 'Mata Pelajaran' : 'Mapel Diampu'}
             </label>
             <select
               value={subjectFilter}
               onChange={(e) => {
                 const nextSub = e.target.value;
                 setSubjectFilter(nextSub);
+                onExternalSubjectFilterChange?.(nextSub);
                 setClassFilter('all');
                 setSelectedStudentId('all');
                 const firstMatch =
                   nextSub === 'all'
                     ? exams[0]
-                    : exams.find((ex) => ex.subject === nextSub);
+                    : exams.find((ex) => normSub(ex.subject) === normSub(nextSub));
                 if (firstMatch) onSelectExamId(firstMatch.id);
               }}
               className={`px-3 py-2 border rounded-xl text-xs font-bold min-w-[180px] ${inputCls}`}
             >
-              <option value="all">Semua Mapel ({exams.length})</option>
+              <option value="all">
+                {isSuperAdmin ? `Semua Mapel (${exams.length})` : `Semua Mapel Ampu (${exams.length})`}
+              </option>
               {availableSubjectNames.map((sub) => (
                 <option key={sub} value={sub}>
                   {sub}
@@ -674,7 +795,7 @@ export function ExamMonitorTab({
 
           <div>
             <label className="block text-[10px] font-bold uppercase tracking-wider text-slate-400 mb-1">
-              Pilih Ujian Dipantau
+              Pilih Ujian ({filteredExams.length})
             </label>
             <select
               value={selectedExam.id}
@@ -692,11 +813,51 @@ export function ExamMonitorTab({
             </select>
           </div>
 
-          <div className="text-xs space-y-0.5">
-            <div className="flex flex-wrap items-center gap-2">
-              <span className="px-2 py-0.5 rounded-md bg-emerald-600 text-white font-mono font-bold">
-                Token: {selectedExam.requireToken ? selectedExam.token : 'Tanpa Token'}
+          <div className="text-xs space-y-1">
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span
+                className={`px-2 py-0.5 rounded-md font-mono font-bold inline-flex items-center gap-1 ${
+                  selectedExam.requireToken
+                    ? 'bg-emerald-600 text-white'
+                    : 'bg-amber-500 text-slate-950'
+                }`}
+              >
+                <KeyRound className="w-3 h-3" />
+                {selectedExam.requireToken
+                  ? `Token: ${selectedExam.token}`
+                  : 'Token Dibuka (Siswa Langsung Masuk)'}
               </span>
+              {onSaveExam && (
+                <>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onSaveExam({
+                        ...selectedExam,
+                        requireToken: !selectedExam.requireToken,
+                        updatedAt: new Date().toISOString(),
+                      })
+                    }
+                    className="px-2 py-0.5 rounded-md border border-slate-400/40 hover:border-emerald-500 font-bold text-[11px] cursor-pointer"
+                  >
+                    {selectedExam.requireToken ? 'Buka Proteksi Token' : 'Aktifkan Token'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onSaveExam({
+                        ...selectedExam,
+                        token: generateExamToken(),
+                        requireToken: true,
+                        updatedAt: new Date().toISOString(),
+                      })
+                    }
+                    className="px-2 py-0.5 rounded-md bg-amber-500/15 text-amber-500 font-bold text-[11px] cursor-pointer"
+                  >
+                    Acak Token
+                  </button>
+                </>
+              )}
               <span className="px-2 py-0.5 rounded-md bg-amber-500/15 text-amber-500 font-bold">
                 Maks Pelanggaran: {selectedExam.maxViolations}x (
                 {selectedExam.violationAutoAction === 'lock' ? 'Kunci Otomatis' : 'Submit Otomatis'})
@@ -745,7 +906,7 @@ export function ExamMonitorTab({
                   : 'text-slate-400 hover:text-emerald-500'
               }`}
             >
-              Nilai &amp; Analisis Soal
+              Rekap Hasil Jawaban
             </button>
           </div>
         </div>
@@ -869,13 +1030,15 @@ export function ExamMonitorTab({
                 selectedExam,
                 questions,
                 examAttempts,
-                targetStudents
+                exportTargetStudents
               )
             }
             className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-bold cursor-pointer"
           >
             <FileSpreadsheet className="w-3.5 h-3.5" />
-            <span>Ekspor Excel</span>
+            <span>
+              Ekspor Excel{classFilter !== 'all' ? ` (${classFilter})` : ''}
+            </span>
           </button>
           <button
             type="button"
@@ -884,14 +1047,16 @@ export function ExamMonitorTab({
                 selectedExam,
                 questions,
                 examAttempts,
-                targetStudents,
+                exportTargetStudents,
                 letterhead
               )
             }
             className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold cursor-pointer"
           >
             <Download className="w-3.5 h-3.5" />
-            <span>Ekspor PDF</span>
+            <span>
+              Ekspor PDF{classFilter !== 'all' ? ` (${classFilter})` : ''}
+            </span>
           </button>
         </div>
       </div>
@@ -943,21 +1108,51 @@ export function ExamMonitorTab({
                           : ''
                       }`}
                     >
-                      <td className="p-3">
-                        <div className="flex items-center gap-2">
-                          <div>
-                            <p className="font-bold">{r.student.name}</p>
+                      <td className="p-3 min-w-[230px]">
+                        <div className="flex items-start justify-between gap-2">
+                          <div className="min-w-0 flex-1">
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <p className="font-bold">{r.student.name}</p>
+                              <span
+                                className={`px-1.5 py-0.5 rounded border text-[10px] font-extrabold ${violBadgeCls}`}
+                              >
+                                {r.violationsCount > 0
+                                  ? `Pelanggaran ${r.violationsCount}x`
+                                  : 'Aman (0)'}
+                              </span>
+                            </div>
                             <p className="text-[11px] text-slate-400 font-mono">
                               {r.student.nis} · {r.student.classId}
                               {r.attempt?.deviceLabel ? ` · ${r.attempt.deviceLabel}` : ''}
                             </p>
+                            {r.effectiveStatus === 'selesai' ? (
+                              <p className="text-[10px] font-bold text-indigo-500 mt-0.5">
+                                Selesai mengerjakan semua soal
+                              </p>
+                            ) : r.hasWorked && r.currentQNum ? (
+                              <p
+                                className="text-[11px] font-semibold text-emerald-500 mt-0.5 truncate max-w-[260px]"
+                                title={r.currentQObj?.prompt || `Soal #${r.currentQNum}`}
+                              >
+                                Sedang: Soal #{r.currentQNum}
+                                {r.currentQObj
+                                  ? ` — ${r.currentQObj.prompt.slice(0, 42)}${
+                                      r.currentQObj.prompt.length > 42 ? '...' : ''
+                                    }`
+                                  : ''}
+                              </p>
+                            ) : (
+                              <p className="text-[10px] text-slate-400 italic mt-0.5">
+                                Belum mengerjakan soal
+                              </p>
+                            )}
                           </div>
                           {r.attempt?.lastWebcamSnapshotDataUrl && (
                             <button
                               type="button"
                               onClick={() => r.attempt && setLogTargetId(r.attempt.id)}
                               title="Lihat Snapshot Kamera & Log"
-                              className="p-1 rounded-lg bg-sky-500/15 text-sky-500 cursor-pointer"
+                              className="p-1 rounded-lg bg-sky-500/15 text-sky-500 cursor-pointer shrink-0"
                             >
                               <Camera className="w-3.5 h-3.5" />
                             </button>
@@ -1169,81 +1364,487 @@ export function ExamMonitorTab({
         </div>
       ) : (
         <div className="space-y-4">
-          {/* Scores & Essay Manual Grading Table */}
+          {/* Quick Exam Switcher if multiple exams match the mapel */}
+          {filteredExams.length > 1 && (
+            <div className={`p-3 rounded-2xl border flex flex-wrap items-center gap-2 ${cardBg}`}>
+              <span className="text-[11px] font-extrabold uppercase tracking-wider text-slate-400 mr-1">
+                Ujian Mapel Ini:
+              </span>
+              {filteredExams.map((ex) => {
+                const worked = attempts.filter(
+                  (a) =>
+                    a.examId === ex.id &&
+                    (a.status === 'selesai' ||
+                      Boolean(a.startedAt) ||
+                      Object.keys(a.answers || {}).length > 0)
+                ).length;
+                const active = ex.id === selectedExam.id;
+                return (
+                  <button
+                    key={ex.id}
+                    type="button"
+                    onClick={() => {
+                      onSelectExamId(ex.id);
+                      setSelectedStudentId('all');
+                    }}
+                    className={`px-3 py-1.5 rounded-xl border text-xs font-bold cursor-pointer transition ${
+                      active
+                        ? 'bg-emerald-700 border-emerald-700 text-white'
+                        : 'border-slate-500/25 hover:border-emerald-500'
+                    }`}
+                  >
+                    {ex.title} ({ex.subject}) · {worked} Masuk
+                  </button>
+                );
+              })}
+            </div>
+          )}
+
+          {/* Recap Summary Strip & Display Mode Switcher */}
+          <div className={`p-4 rounded-2xl border flex flex-col lg:flex-row lg:items-center justify-between gap-3 ${cardBg}`}>
+            <div className="flex flex-wrap items-center gap-3 text-xs tabular-nums">
+              <div className="px-3 py-1.5 rounded-xl bg-emerald-500/10 border border-emerald-500/25">
+                <span className="text-[10px] text-slate-400 block">Sudah Mengerjakan</span>
+                <span className="font-black text-emerald-500">{recapSummary.workedCount} Siswa</span>
+              </div>
+              <div className="px-3 py-1.5 rounded-xl bg-slate-500/10 border border-slate-500/25">
+                <span className="text-[10px] text-slate-400 block">Belum Mengerjakan</span>
+                <span className="font-black">{recapSummary.unworkedCount} Siswa</span>
+              </div>
+              <div className="px-3 py-1.5 rounded-xl bg-sky-500/10 border border-sky-500/25">
+                <span className="text-[10px] text-slate-400 block">Rata-Rata Nilai</span>
+                <span className="font-black text-sky-500">
+                  {recapSummary.avg !== null ? recapSummary.avg : '-'}
+                </span>
+              </div>
+              <div className="px-3 py-1.5 rounded-xl bg-indigo-500/10 border border-indigo-500/25">
+                <span className="text-[10px] text-slate-400 block">Tertinggi / Terendah</span>
+                <span className="font-black text-indigo-500">
+                  {recapSummary.maxScore !== null
+                    ? `${recapSummary.maxScore} / ${recapSummary.minScore}`
+                    : '-'}
+                </span>
+              </div>
+              {recapSummary.hasEssay && (
+                <div
+                  className={`px-3 py-1.5 rounded-xl border ${
+                    recapSummary.needEssayGrading > 0
+                      ? 'bg-amber-500/15 border-amber-500/35 text-amber-500'
+                      : 'bg-emerald-500/10 border-emerald-500/25 text-emerald-500'
+                  }`}
+                >
+                  <span className="text-[10px] opacity-80 block">Koreksi Esai</span>
+                  <span className="font-black">
+                    {recapSummary.needEssayGrading > 0
+                      ? `${recapSummary.needEssayGrading} Perlu Dinilai`
+                      : 'Semua Esai Dinilai'}
+                  </span>
+                </div>
+              )}
+            </div>
+
+            <div className="inline-flex rounded-xl border border-slate-400/30 p-0.5 self-start lg:self-auto">
+              <button
+                type="button"
+                onClick={() => setRecapDisplayMode('tabel')}
+                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold cursor-pointer ${
+                  recapDisplayMode === 'tabel'
+                    ? 'bg-emerald-700 text-white'
+                    : 'text-slate-400 hover:text-emerald-500'
+                }`}
+              >
+                <ClipboardList className="w-3.5 h-3.5" />
+                <span>Tabel &amp; Matriks Soal 1–N</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setRecapDisplayMode('lembar')}
+                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold cursor-pointer ${
+                  recapDisplayMode === 'lembar'
+                    ? 'bg-emerald-700 text-white'
+                    : 'text-slate-400 hover:text-emerald-500'
+                }`}
+              >
+                <FileText className="w-3.5 h-3.5" />
+                <span>Detail Lembar Jawaban ({recapSummary.workedCount})</span>
+              </button>
+            </div>
+          </div>
+
+          {recapDisplayMode === 'lembar' ? (
+            <div className="space-y-3">
+              {rows.filter((r) => r.hasWorked && r.attempt).length === 0 ? (
+                <div className={`p-10 rounded-2xl border text-center space-y-2 ${cardBg}`}>
+                  <FileText className="w-10 h-10 text-slate-400 mx-auto" />
+                  <p className="text-sm font-bold">Belum Ada Jawaban Siswa Masuk</p>
+                  <p className="text-xs text-slate-400">
+                    Hasil detail jawaban per siswa akan muncul otomatis segera setelah siswa mulai menjawab soal pada filter kelas/siswa yang dipilih.
+                  </p>
+                </div>
+              ) : (
+                rows
+                  .filter((r) => r.hasWorked && r.attempt)
+                  .map((r) => {
+                    const att = r.attempt!;
+                    const m = r.matrixRow;
+                    return (
+                      <div key={r.student.id} className={`rounded-2xl border overflow-hidden ${cardBg}`}>
+                        <div className="px-4 py-3 border-b border-slate-500/20 flex flex-wrap items-center justify-between gap-3">
+                          <div>
+                            <div className="flex flex-wrap items-center gap-2">
+                              <h4 className="text-sm font-extrabold">{r.student.name}</h4>
+                              <span
+                                className={`px-2 py-0.5 rounded border text-[10px] font-bold ${
+                                  STATUS_BADGES[r.effectiveStatus].cls
+                                }`}
+                              >
+                                {STATUS_BADGES[r.effectiveStatus].label}
+                              </span>
+                              {r.violationsCount > 0 && (
+                                <span className="px-2 py-0.5 rounded bg-rose-500/15 text-rose-500 text-[10px] font-bold">
+                                  Pelanggaran {r.violationsCount}x
+                                </span>
+                              )}
+                            </div>
+                            <p className="text-[11px] text-slate-400 font-mono mt-0.5">
+                              NIS {r.student.nis} · Kelas {r.student.classId} · Benar:{' '}
+                              {m?.correctCount ?? 0} · Salah: {m?.wrongCount ?? 0}
+                              {m && m.wrongQuestionNumbers.length > 0
+                                ? ` (No. ${m.wrongQuestionNumbers.join(', ')})`
+                                : ''}
+                            </p>
+                          </div>
+
+                          <div className="flex items-center gap-2">
+                            <div className="text-right">
+                              <span className="text-[10px] text-slate-400 block">Nilai Akhir</span>
+                              <span className="px-2.5 py-0.5 rounded-lg bg-emerald-600 text-white font-mono font-black text-xs">
+                                {r.graded ? r.graded.finalGradePercent : 0}
+                              </span>
+                            </div>
+                            <button
+                              type="button"
+                              onClick={() => openGradingModal(att)}
+                              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-bold cursor-pointer"
+                            >
+                              <Eye className="w-3.5 h-3.5" />
+                              <span>Koreksi &amp; Nilai Esai</span>
+                            </button>
+                          </div>
+                        </div>
+
+                        <div className="p-4 grid grid-cols-1 md:grid-cols-2 gap-2.5 text-xs">
+                          {examQuestions.map((q, idx) => {
+                            const rawAns = att.answers[q.id] || '';
+                            const isCorrect = isQuestionAnswerCorrect(q, rawAns);
+                            const manualVal = att.manualScores?.[q.id];
+                            const hasManual =
+                              typeof manualVal === 'number' && !Number.isNaN(manualVal);
+                            const displayAns = formatQuestionAnswerDisplay(q, rawAns);
+                            const displayKey = q.correctAnswer
+                              ? formatQuestionAnswerDisplay(q, q.correctAnswer)
+                              : 'Koreksi Manual Esai';
+
+                            return (
+                              <div
+                                key={q.id}
+                                className={`p-3 rounded-xl border space-y-1.5 ${
+                                  q.type === 'esai'
+                                    ? 'border-slate-500/25'
+                                    : isCorrect
+                                    ? 'border-emerald-500/30 bg-emerald-500/5'
+                                    : 'border-rose-500/30 bg-rose-500/5'
+                                }`}
+                              >
+                                <div className="flex items-center justify-between gap-2">
+                                  <span className="font-extrabold">
+                                    Soal #{idx + 1}{' '}
+                                    <span className="text-[10px] uppercase text-slate-400">
+                                      ({q.type})
+                                    </span>
+                                  </span>
+                                  {q.type === 'esai' ? (
+                                    <span
+                                      className={`px-2 py-0.5 rounded text-[10px] font-bold ${
+                                        hasManual
+                                          ? 'bg-sky-500/15 text-sky-500'
+                                          : 'bg-amber-500/15 text-amber-500'
+                                      }`}
+                                    >
+                                      {hasManual ? `Skor Esai: ${manualVal}/${q.points}` : 'Belum Dinilai'}
+                                    </span>
+                                  ) : (
+                                    <span
+                                      className={`px-2 py-0.5 rounded text-[10px] font-bold ${
+                                        isCorrect
+                                          ? 'bg-emerald-500/15 text-emerald-500'
+                                          : 'bg-rose-500/15 text-rose-500'
+                                      }`}
+                                    >
+                                      {isCorrect ? `Benar (+${q.points})` : 'Salah (0)'}
+                                    </span>
+                                  )}
+                                </div>
+                                <p className="text-[11px] opacity-90 line-clamp-2 whitespace-pre-line">
+                                  {q.prompt}
+                                </p>
+                                <div className="text-[11px] pt-1 space-y-0.5">
+                                  <p>
+                                    <span className="text-slate-400">Jawaban Siswa: </span>
+                                    <span className="font-bold">{displayAns}</span>
+                                  </p>
+                                  {q.type !== 'esai' && (
+                                    <p>
+                                      <span className="text-slate-400">Kunci: </span>
+                                      <span className="font-bold text-emerald-500">{displayKey}</span>
+                                    </p>
+                                  )}
+                                </div>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    );
+                  })
+              )}
+            </div>
+          ) : (
+            <>
+              {/* Scores & Essay Manual Grading Table */}
+              <div className={`rounded-2xl border overflow-hidden ${cardBg}`}>
+                <div className="px-4 py-3 border-b border-slate-500/20 flex items-center justify-between">
+                  <h4 className="text-xs font-extrabold uppercase tracking-wider flex items-center gap-2">
+                    <CheckCircle2 className="w-4 h-4 text-emerald-500" />
+                    <span>Rekap Nilai, Benar/Salah &amp; Nomor Soal Salah (Siswa Belum Mengerjakan Dikosongkan)</span>
+                  </h4>
+                  <span className="text-[11px] text-slate-400">{rows.length} Siswa</span>
+                </div>
+                <div className="overflow-x-auto">
+                  <table className="w-full text-xs text-left">
+                    <thead className={isDark ? 'bg-slate-900 text-slate-300' : 'bg-slate-50 text-slate-600'}>
+                      <tr className="border-b border-slate-500/20 font-bold">
+                        <th className="p-3">Siswa</th>
+                        <th className="p-3">Status</th>
+                        <th className="p-3 text-center">Benar</th>
+                        <th className="p-3 text-center">Salah</th>
+                        <th className="p-3">Soal Salah (No.)</th>
+                        <th className="p-3 text-center">Skor Otomatis</th>
+                        <th className="p-3 text-center">Skor Esai</th>
+                        <th className="p-3 text-center">Nilai Akhir</th>
+                        <th className="p-3 text-center">Pelanggaran</th>
+                        <th className="p-3 text-right">Tindakan</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-500/15 tabular-nums">
+                      {rows.map((r) => {
+                        const m = r.matrixRow;
+                        return (
+                          <tr key={r.student.id} className="hover:bg-slate-500/5">
+                            <td className="p-3">
+                              <p className="font-bold">{r.student.name}</p>
+                              <p className="text-[11px] text-slate-400 font-mono">
+                                {r.student.nis} · {r.student.classId}
+                              </p>
+                            </td>
+                            <td className="p-3">
+                              <span
+                                className={`px-2 py-0.5 rounded border text-[11px] font-bold ${
+                                  STATUS_BADGES[r.effectiveStatus].cls
+                                }`}
+                              >
+                                {STATUS_BADGES[r.effectiveStatus].label}
+                              </span>
+                            </td>
+                            <td className="p-3 text-center font-mono font-bold text-emerald-500">
+                              {r.hasWorked && m?.correctCount !== null ? m?.correctCount : ''}
+                            </td>
+                            <td className="p-3 text-center font-mono font-bold text-rose-500">
+                              {r.hasWorked && m?.wrongCount !== null ? m?.wrongCount : ''}
+                            </td>
+                            <td className="p-3 text-xs font-mono text-rose-500 max-w-[170px]">
+                              {!r.hasWorked
+                                ? ''
+                                : m && m.wrongQuestionNumbers.length > 0
+                                ? m.wrongQuestionNumbers.map((n) => `#${n}`).join(', ')
+                                : 'Tidak ada'}
+                            </td>
+                            <td className="p-3 text-center font-mono font-bold">
+                              {r.hasWorked && r.graded ? r.graded.autoScore : ''}
+                            </td>
+                            <td className="p-3 text-center font-mono font-bold">
+                              {r.hasWorked && r.graded ? r.graded.manualScore : ''}
+                            </td>
+                            <td className="p-3 text-center">
+                              {r.hasWorked && r.graded ? (
+                                <span className="px-2.5 py-1 rounded-lg bg-emerald-600 text-white font-mono font-black">
+                                  {r.graded.finalGradePercent}
+                                </span>
+                              ) : null}
+                            </td>
+                            <td className="p-3 text-center font-mono text-[11px]">
+                              {r.attempt
+                                ? `${r.violationsCount}x · ${r.totalAwaySeconds} dtk · ${r.suspicionScore}/100`
+                                : ''}
+                            </td>
+                            <td className="p-3 text-right space-x-1 whitespace-nowrap">
+                              {r.attempt && (
+                                <>
+                                  <button
+                                    type="button"
+                                    onClick={() => openGradingModal(r.attempt!)}
+                                    className="px-3 py-1.5 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-[11px] font-bold cursor-pointer"
+                                  >
+                                    Detail Jawaban &amp; Esai
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => onDeleteAttempt(r.attempt!.id)}
+                                    className="px-2.5 py-1.5 rounded-xl bg-rose-500/15 hover:bg-rose-500/25 text-rose-500 text-[11px] font-bold cursor-pointer"
+                                    title="Hapus & Izinkan Ulang Ujian dari Awal"
+                                  >
+                                    Reset Total
+                                  </button>
+                                </>
+                              )}
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+
+              {/* Matriks Jawaban Horizontal: Nama | Jumlah Benar | Soal 1 .. Soal N */}
+              <div className={`rounded-2xl border overflow-hidden ${cardBg}`}>
+                <div className="px-4 py-3 border-b border-slate-500/20 flex flex-wrap items-center justify-between gap-2">
+                  <h4 className="text-xs font-extrabold uppercase tracking-wider flex items-center gap-2">
+                    <BarChart3 className="w-4 h-4 text-emerald-500" />
+                    <span>Matriks Rekapan Jawaban Siswa (Soal 1 s/d Soal {examQuestions.length})</span>
+                  </h4>
+                  <span className="text-[11px] text-slate-400">
+                    Hijau = Benar · Merah = Salah/Kosong · Klik nama siswa untuk lihat detail jawaban
+                  </span>
+                </div>
+                <div className="overflow-x-auto">
+                  <table className="w-full text-xs text-left border-collapse">
+                    <thead className={isDark ? 'bg-slate-900 text-slate-300' : 'bg-slate-50 text-slate-600'}>
+                      <tr className="border-b border-slate-500/20 font-bold">
+                        <th className="p-2.5 sticky left-0 z-10 bg-inherit min-w-[180px] border-r border-slate-500/20">
+                          Nama Siswa
+                        </th>
+                        <th className="p-2.5 text-center whitespace-nowrap border-r border-slate-500/20">
+                          Jumlah Benar
+                        </th>
+                        {examQuestions.map((q, idx) => (
+                          <th
+                            key={q.id}
+                            className="p-2.5 text-center whitespace-nowrap min-w-[85px] border-r border-slate-500/15"
+                            title={q.prompt}
+                          >
+                            Soal {idx + 1}
+                          </th>
+                        ))}
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-500/15 tabular-nums">
+                      {rows.map((r) => {
+                        const m = r.matrixRow;
+                        return (
+                          <tr key={r.student.id} className="hover:bg-slate-500/5">
+                            <td
+                              className={`p-2.5 sticky left-0 z-10 border-r border-slate-500/20 ${
+                                isDark ? 'bg-slate-800' : 'bg-white'
+                              }`}
+                            >
+                              {r.attempt ? (
+                                <button
+                                  type="button"
+                                  onClick={() => openGradingModal(r.attempt!)}
+                                  className="text-left hover:text-emerald-500 transition cursor-pointer"
+                                  title="Klik untuk membuka lembar jawaban lengkap siswa"
+                                >
+                                  <p className="font-bold whitespace-nowrap underline-offset-2 hover:underline">
+                                    {r.student.name}
+                                  </p>
+                                </button>
+                              ) : (
+                                <p className="font-bold whitespace-nowrap">{r.student.name}</p>
+                              )}
+                              <p className="text-[10px] text-slate-400 font-mono">
+                                {r.student.classId} · {r.student.nis}
+                              </p>
+                            </td>
+                            <td className="p-2.5 text-center font-mono font-black border-r border-slate-500/20 text-emerald-500">
+                              {r.hasWorked && m?.correctCount !== null ? m?.correctCount : ''}
+                            </td>
+                            {examQuestions.map((q, idx) => {
+                              const cell = m?.cells[idx];
+                              if (!r.hasWorked || !cell) {
+                                return (
+                                  <td
+                                    key={q.id}
+                                    className="p-2.5 text-center border-r border-slate-500/15"
+                                  />
+                                );
+                              }
+                              const cellCls =
+                                cell.isCorrect === true
+                                  ? 'bg-emerald-500/15 text-emerald-600 font-bold'
+                                  : cell.isCorrect === false
+                                  ? 'bg-rose-500/15 text-rose-500 font-bold'
+                                  : 'text-slate-400';
+                              const fullTitle = `${formatQuestionAnswerDisplay(q, cell.answer)}${
+                                q.correctAnswer ? ` | Kunci: ${q.correctAnswer}` : ''
+                              }`;
+                              return (
+                                <td
+                                  key={q.id}
+                                  onClick={() => r.attempt && openGradingModal(r.attempt)}
+                                  className={`p-2 text-center font-mono text-[11px] max-w-[140px] truncate border-r border-slate-500/15 cursor-pointer ${cellCls}`}
+                                  title={fullTitle}
+                                >
+                                  {cell.answer || '-'}
+                                </td>
+                              );
+                            })}
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+
+          {/* Tabel Keterangan Daftar Soal & Kunci */}
           <div className={`rounded-2xl border overflow-hidden ${cardBg}`}>
-            <div className="px-4 py-3 border-b border-slate-500/20 flex items-center justify-between">
-              <h4 className="text-xs font-extrabold uppercase tracking-wider flex items-center gap-2">
-                <CheckCircle2 className="w-4 h-4 text-emerald-500" />
-                <span>Rekap Nilai Otomatis &amp; Koreksi Esai Manual</span>
+            <div className="px-4 py-3 border-b border-slate-500/20">
+              <h4 className="text-xs font-extrabold uppercase tracking-wider">
+                Keterangan Tabel Soal &amp; Kunci Jawaban ({examQuestions.length} Soal)
               </h4>
-              <span className="text-[11px] text-slate-400">{rows.length} Siswa</span>
             </div>
             <div className="overflow-x-auto">
               <table className="w-full text-xs text-left">
                 <thead className={isDark ? 'bg-slate-900 text-slate-300' : 'bg-slate-50 text-slate-600'}>
                   <tr className="border-b border-slate-500/20 font-bold">
-                    <th className="p-3">Siswa</th>
-                    <th className="p-3">Status</th>
-                    <th className="p-3 text-center">Skor Otomatis</th>
-                    <th className="p-3 text-center">Skor Esai</th>
-                    <th className="p-3 text-center">Nilai Akhir</th>
-                    <th className="p-3 text-center">Pelanggaran / Kecurigaan</th>
-                    <th className="p-3 text-right">Tindakan</th>
+                    <th className="p-2.5 w-20">Nomor</th>
+                    <th className="p-2.5 w-28">Tipe</th>
+                    <th className="p-2.5">Isi Pertanyaan</th>
+                    <th className="p-2.5 w-32">Kunci Jawaban</th>
+                    <th className="p-2.5 w-20 text-center">Bobot</th>
                   </tr>
                 </thead>
-                <tbody className="divide-y divide-slate-500/15 tabular-nums">
-                  {rows.map((r) => (
-                    <tr key={r.student.id} className="hover:bg-slate-500/5">
-                      <td className="p-3">
-                        <p className="font-bold">{r.student.name}</p>
-                        <p className="text-[11px] text-slate-400 font-mono">
-                          {r.student.nis} · {r.student.classId}
-                        </p>
+                <tbody className="divide-y divide-slate-500/15">
+                  {examQuestions.map((q, idx) => (
+                    <tr key={q.id} className="hover:bg-slate-500/5">
+                      <td className="p-2.5 font-mono font-extrabold">Soal {idx + 1}</td>
+                      <td className="p-2.5 uppercase text-[11px] font-bold">{q.type}</td>
+                      <td className="p-2.5 whitespace-pre-line">{q.prompt}</td>
+                      <td className="p-2.5 font-mono font-bold text-emerald-500">
+                        {q.correctAnswer || 'Koreksi Manual'}
                       </td>
-                      <td className="p-3">
-                        <span
-                          className={`px-2 py-0.5 rounded border text-[11px] font-bold ${
-                            STATUS_BADGES[r.effectiveStatus].cls
-                          }`}
-                        >
-                          {STATUS_BADGES[r.effectiveStatus].label}
-                        </span>
-                      </td>
-                      <td className="p-3 text-center font-mono font-bold">
-                        {r.graded ? r.graded.autoScore : '-'}
-                      </td>
-                      <td className="p-3 text-center font-mono font-bold">
-                        {r.graded ? r.graded.manualScore : '-'}
-                      </td>
-                      <td className="p-3 text-center">
-                        <span className="px-2.5 py-1 rounded-lg bg-emerald-600 text-white font-mono font-black">
-                          {r.graded ? r.graded.finalGradePercent : 0}
-                        </span>
-                      </td>
-                      <td className="p-3 text-center font-mono text-[11px]">
-                        {r.violationsCount}x · {r.totalAwaySeconds} dtk · {r.suspicionScore}/100
-                      </td>
-                      <td className="p-3 text-right space-x-1">
-                        {r.attempt && (
-                          <>
-                            <button
-                              type="button"
-                              onClick={() => openGradingModal(r.attempt!)}
-                              className="px-3 py-1.5 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-[11px] font-bold cursor-pointer"
-                            >
-                              Periksa &amp; Nilai Esai
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => onDeleteAttempt(r.attempt!.id)}
-                              className="px-2.5 py-1.5 rounded-xl bg-rose-500/15 hover:bg-rose-500/25 text-rose-500 text-[11px] font-bold cursor-pointer"
-                              title="Hapus & Izinkan Ulang Ujian dari Awal"
-                            >
-                              Reset Total
-                            </button>
-                          </>
-                        )}
-                      </td>
+                      <td className="p-2.5 text-center font-mono font-bold">{q.points}</td>
                     </tr>
                   ))}
                 </tbody>
@@ -1326,6 +1927,8 @@ export function ExamMonitorTab({
               </table>
             </div>
           </div>
+            </>
+          )}
         </div>
       )}
 
@@ -1571,7 +2174,7 @@ export function ExamMonitorTab({
             <div className="flex items-center justify-between border-b border-slate-500/20 pb-3">
               <div>
                 <h3 className="text-sm font-extrabold">
-                  Koreksi Jawaban &amp; Nilai Esai — {gradingTargetAttempt.studentName}
+                  Detail Hasil Jawaban &amp; Koreksi — {gradingTargetAttempt.studentName}
                 </h3>
                 <p className="text-[11px] text-slate-400 font-mono">
                   {gradingTargetAttempt.studentNis} · {gradingTargetAttempt.classId}
@@ -1610,12 +2213,12 @@ export function ExamMonitorTab({
                         Jawaban Siswa:
                       </span>
                       <p className="whitespace-pre-line font-semibold">
-                        {ans || '(Tidak dijawab)'}
+                        {formatQuestionAnswerDisplay(q, ans)}
                       </p>
                     </div>
                     {q.correctAnswer && q.type !== 'esai' && (
                       <p className="text-[11px] text-emerald-500 font-bold">
-                        Kunci: {q.correctAnswer}
+                        Kunci: {formatQuestionAnswerDisplay(q, q.correctAnswer)}
                       </p>
                     )}
 

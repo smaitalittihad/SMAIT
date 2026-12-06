@@ -3,11 +3,14 @@ import {
   AttendanceCategory,
   AttendanceRecord,
   AttendanceStatus,
+  SchoolClass,
+  SemesterRankRecord,
   Student,
   User,
 } from '../../types';
 import { getLocalDateStr } from '../../utils/dateUtils';
 import { ExportService } from '../../services/exportService';
+import { SemesterRankingView } from '../Ranking/SemesterRankingView';
 import {
   GraduationCap,
   Users,
@@ -23,6 +26,7 @@ import {
   FileSpreadsheet,
   ArrowLeftRight,
   AlertCircle,
+  Trophy,
 } from 'lucide-react';
 
 interface WalasViewProps {
@@ -30,6 +34,11 @@ interface WalasViewProps {
   students: Student[];
   categories: AttendanceCategory[];
   attendanceRecords: AttendanceRecord[];
+  schoolClasses?: SchoolClass[];
+  semesterRanks?: SemesterRankRecord[];
+  onSaveSemesterRank?: (record: SemesterRankRecord) => Promise<void>;
+  onBatchSaveSemesterRanks?: (records: SemesterRankRecord[]) => Promise<void>;
+  onDeleteSemesterRank?: (id: string) => Promise<void>;
   onAddAttendance: (record: Omit<AttendanceRecord, 'id'>) => void;
   onSendWhatsApp: (record: AttendanceRecord) => void;
   onNavigateRekap?: () => void;
@@ -40,10 +49,16 @@ export function WalasView({
   students,
   categories,
   attendanceRecords,
+  schoolClasses = [],
+  semesterRanks = [],
+  onSaveSemesterRank,
+  onBatchSaveSemesterRanks,
+  onDeleteSemesterRank,
   onAddAttendance,
   onSendWhatsApp,
   onNavigateRekap,
 }: WalasViewProps) {
+  const [walasSection, setWalasSection] = useState<'presensi' | 'ranking'>('presensi');
   const isSuperAdmin = currentUser.role === 'super_admin';
   const localToday = getLocalDateStr();
 
@@ -269,12 +284,59 @@ export function WalasView({
         </div>
       </div>
 
-      {toastMsg && (
-        <div className="p-3.5 bg-emerald-50 border border-emerald-200 rounded-xl text-emerald-800 text-xs font-semibold flex items-center gap-2">
-          <CheckCircle className="w-4 h-4 text-emerald-600 shrink-0" />
-          <span>{toastMsg}</span>
+      {/* Mode Switcher: Presensi vs Input Ranking Ujian Semester */}
+      {onSaveSemesterRank && onBatchSaveSemesterRanks && onDeleteSemesterRank && (
+        <div className="inline-flex flex-wrap bg-slate-100 p-1 rounded-2xl border border-slate-200 gap-1">
+          <button
+            type="button"
+            onClick={() => setWalasSection('presensi')}
+            className={`inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-bold transition cursor-pointer ${
+              walasSection === 'presensi'
+                ? 'bg-emerald-700 text-white shadow-xs'
+                : 'text-slate-600 hover:text-slate-900'
+            }`}
+          >
+            <Users className="w-4 h-4" />
+            <span>Monitoring &amp; Presensi Kelas</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setWalasSection('ranking')}
+            className={`inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-bold transition cursor-pointer ${
+              walasSection === 'ranking'
+                ? 'bg-amber-500 text-emerald-950 shadow-xs font-black'
+                : 'text-slate-600 hover:text-slate-900'
+            }`}
+          >
+            <Trophy className="w-4 h-4" />
+            <span>Input Ranking Ujian Semester</span>
+          </button>
         </div>
       )}
+
+      {walasSection === 'ranking' &&
+      onSaveSemesterRank &&
+      onBatchSaveSemesterRanks &&
+      onDeleteSemesterRank ? (
+        <SemesterRankingView
+          currentUser={currentUser}
+          students={students}
+          schoolClasses={schoolClasses}
+          semesterRanks={semesterRanks}
+          onSaveRank={onSaveSemesterRank}
+          onBatchSaveRanks={onBatchSaveSemesterRanks}
+          onDeleteRank={onDeleteSemesterRank}
+          initialSubTab="input_kelas"
+          embeddedInWalas
+        />
+      ) : (
+        <>
+          {toastMsg && (
+            <div className="p-3.5 bg-emerald-50 border border-emerald-200 rounded-xl text-emerald-800 text-xs font-semibold flex items-center gap-2">
+              <CheckCircle className="w-4 h-4 text-emerald-600 shrink-0" />
+              <span>{toastMsg}</span>
+            </div>
+          )}
 
       {/* Class KPI Summary */}
       <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3 tabular-nums">
@@ -531,6 +593,8 @@ export function WalasView({
           </table>
         </div>
       </div>
+        </>
+      )}
     </div>
   );
 }

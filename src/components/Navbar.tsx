@@ -12,6 +12,7 @@ import {
   PanelLeftOpen,
   Maximize2,
   Minimize2,
+  SlidersHorizontal,
 } from 'lucide-react';
 
 interface NavbarProps {
@@ -22,6 +23,7 @@ interface NavbarProps {
   onToggleSidebarMobile: () => void;
   onOpenScanner: () => void;
   onOpenSync: () => void;
+  onOpenExamSettings?: () => void;
   onLogout: () => void;
   canScan?: boolean;
 }
@@ -34,6 +36,7 @@ export function Navbar({
   onToggleSidebarMobile,
   onOpenScanner,
   onOpenSync,
+  onOpenExamSettings,
   onLogout,
   canScan = true,
 }: NavbarProps) {
@@ -173,6 +176,19 @@ export function Navbar({
             )}
             <span className="hidden xl:inline">{isFullscreen ? 'Keluar Fullscreen' : 'Fullscreen'}</span>
           </button>
+
+          {/* Dedicated Super Admin Exam Hub Button */}
+          {isSuperAdmin && onOpenExamSettings && (
+            <button
+              type="button"
+              onClick={onOpenExamSettings}
+              title="Pusat Pengaturan Ujian, Mapel Per Angkatan/Kelas & Pemantauan"
+              className="hidden sm:flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-amber-50 hover:bg-amber-100 text-amber-900 border border-amber-300 text-xs font-bold transition cursor-pointer whitespace-nowrap"
+            >
+              <SlidersHorizontal className="w-3.5 h-3.5 text-amber-700" />
+              <span>Pengaturan Ujian</span>
+            </button>
+          )}
 
           {/* Central Cloud API Status (Super Admin only) */}
           {isSuperAdmin && (

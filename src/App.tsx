@@ -29,6 +29,7 @@ import {
   ExamConfig,
   ExamAttempt,
   ExamSubject,
+  SemesterRankRecord,
 } from './types';
 import { StorageService } from './services/storage';
 import { ApiSyncService } from './services/apiSyncService';
@@ -85,6 +86,7 @@ import { StudentAccountManagerView } from './components/StudentPortal/StudentAcc
 import { StudentAnnouncementManagerView } from './components/StudentPortal/StudentAnnouncementManagerView';
 import { ClassManagerView } from './components/Classes/ClassManagerView';
 import { ExamPortalView } from './components/Exam/ExamPortalView';
+import { SemesterRankingView } from './components/Ranking/SemesterRankingView';
 
 const DEFAULT_ORGANIZATIONS: StudentOrganization[] = [
   {
@@ -122,6 +124,7 @@ export default function App() {
   const [examQuestions, setExamQuestions] = useState<ExamQuestion[]>([]);
   const [exams, setExams] = useState<ExamConfig[]>([]);
   const [examAttempts, setExamAttempts] = useState<ExamAttempt[]>([]);
+  const [semesterRanks, setSemesterRanks] = useState<SemesterRankRecord[]>([]);
 
   // Sync & UI States
   const [isDbSyncing, setIsDbSyncing] = useState<boolean>(true);
@@ -916,6 +919,10 @@ export default function App() {
       setExamAttempts(remoteAttempts);
     });
 
+    const unsubSemesterRanks = FirestoreService.subscribeSemesterRanks((remoteRanks) => {
+      setSemesterRanks(remoteRanks);
+    });
+
     return () => {
       active = false;
       unsubUsers();
@@ -935,6 +942,7 @@ export default function App() {
       unsubExamQuestions();
       unsubExams();
       unsubExamAttempts();
+      unsubSemesterRanks();
     };
   }, []);
 
@@ -1650,7 +1658,15 @@ export default function App() {
   }, []);
 
   // Online Exam Handlers
+  const examsRef = useRef<ExamConfig[]>(exams);
+  examsRef.current = exams;
+  const examSubjectsRef = useRef<ExamSubject[]>(examSubjects);
+  examSubjectsRef.current = examSubjects;
+  const examQuestionsRef = useRef<ExamQuestion[]>(examQuestions);
+  examQuestionsRef.current = examQuestions;
+
   const handleSaveExamSubject = useCallback(async (subject: ExamSubject) => {
+    if (currentUserRef.current?.role !== 'super_admin') return;
     setExamSubjects((prev) => {
       const exists = prev.some((s) => s.id === subject.id);
       return exists ? prev.map((s) => (s.id === subject.id ? subject : s)) : [subject, ...prev];
@@ -1659,31 +1675,169 @@ export default function App() {
   }, []);
 
   const handleDeleteExamSubject = useCallback(async (subjectId: string) => {
+    if (currentUserRef.current?.role !== 'super_admin') return;
     setExamSubjects((prev) => prev.filter((s) => s.id !== subjectId));
     await FirestoreService.deleteExamSubject(subjectId).catch(console.warn);
   }, []);
 
-  const handleSaveExamQuestion = useCallback(async (q: ExamQuestion) => {
-    setExamQuestions((prev) => {
-      const exists = prev.some((item) => item.id === q.id);
-      return exists ? prev.map((item) => (item.id === q.id ? q : item)) : [q, ...prev];
-    });
-    await FirestoreService.saveExamQuestion(q).catch(console.warn);
-  }, []);
+  const syncQuestionsIntoExams = useCallback(
+    async (
+      qs: ExamQuestion[],
+      options?: {
+        explicitExamIds?: string[];
+        removedFromSubjects?: Array<{ questionId: string; oldSubject: string; newSubject: string }>;
+      }
+    ) => {
+      const actor = currentUserRef.current;
+      const assignedSubjectSet = new Set(
+        examSubjectsRef.current
+          .filter((sub) => actor && sub.teacherUserIds.includes(actor.id))
+          .map((sub) => (sub.name || '').trim().toLowerCase())
+      );
+      const explicitSet =
+        options?.explicitExamIds !== undefined ? new Set(options.explicitExamIds) : null;
+      const nowIso = new Date().toISOString();
+      const updatedExams: ExamConfig[] = [];
 
-  const handleBatchSaveExamQuestions = useCallback(async (qs: ExamQuestion[]) => {
-    if (qs.length === 0) return;
-    const idSet = new Set(qs.map((q) => q.id));
-    setExamQuestions((prev) => [...qs, ...prev.filter((item) => !idSet.has(item.id))]);
-    await FirestoreService.batchSaveExamQuestions(qs).catch(console.warn);
-  }, []);
+      for (const existing of examsRef.current) {
+        if (explicitSet) {
+          if (!explicitSet.has(existing.id)) continue;
+        } else if (existing.status === 'selesai') {
+          continue;
+        }
+
+        const normExamSubj = (existing.subject || '').trim().toLowerCase();
+        const isAuthorized =
+          actor?.role === 'super_admin' || assignedSubjectSet.has(normExamSubj);
+        if (!isAuthorized) continue;
+
+        let nextQuestionIds = [...(existing.questionIds || [])];
+        let changed = false;
+
+        if (options?.removedFromSubjects) {
+          for (const moved of options.removedFromSubjects) {
+            if (
+              moved.oldSubject === normExamSubj &&
+              moved.newSubject !== normExamSubj &&
+              nextQuestionIds.includes(moved.questionId)
+            ) {
+              nextQuestionIds = nextQuestionIds.filter((qid) => qid !== moved.questionId);
+              changed = true;
+            }
+          }
+        }
+
+        const matchingNewIds = qs
+          .filter((q) => (q.subject || '').trim().toLowerCase() === normExamSubj)
+          .map((q) => q.id);
+
+        if (matchingNewIds.length > 0) {
+          const existingSet = new Set(nextQuestionIds);
+          for (const qid of matchingNewIds) {
+            if (!existingSet.has(qid)) {
+              nextQuestionIds.push(qid);
+              existingSet.add(qid);
+              changed = true;
+            }
+          }
+        }
+
+        if (changed) {
+          updatedExams.push({
+            ...existing,
+            questionIds: nextQuestionIds,
+            updatedAt: nowIso,
+          });
+        }
+      }
+
+      if (updatedExams.length > 0) {
+        const updatedMap = new Map(updatedExams.map((e) => [e.id, e]));
+        setExams((prev) => prev.map((e) => updatedMap.get(e.id) || e));
+        await Promise.all(
+          updatedExams.map((ex) => FirestoreService.saveExam(ex).catch(console.warn))
+        );
+      }
+    },
+    []
+  );
+
+  const handleSaveExamQuestion = useCallback(
+    async (q: ExamQuestion) => {
+      const prevQuestion = examQuestionsRef.current.find((item) => item.id === q.id);
+      const isNew = !prevQuestion;
+      const oldSubNorm = (prevQuestion?.subject || '').trim().toLowerCase();
+      const newSubNorm = (q.subject || '').trim().toLowerCase();
+      const subjectChanged = Boolean(prevQuestion && oldSubNorm !== newSubNorm);
+
+      setExamQuestions((prev) => {
+        const exists = prev.some((item) => item.id === q.id);
+        return exists ? prev.map((item) => (item.id === q.id ? q : item)) : [q, ...prev];
+      });
+      await FirestoreService.saveExamQuestion(q).catch(console.warn);
+
+      if (isNew || subjectChanged) {
+        await syncQuestionsIntoExams([q], {
+          removedFromSubjects: subjectChanged
+            ? [{ questionId: q.id, oldSubject: oldSubNorm, newSubject: newSubNorm }]
+            : undefined,
+        });
+      }
+    },
+    [syncQuestionsIntoExams]
+  );
+
+  const handleBatchSaveExamQuestions = useCallback(
+    async (qs: ExamQuestion[], syncExamIds?: string[]) => {
+      if (qs.length === 0) return;
+      const idSet = new Set(qs.map((q) => q.id));
+      setExamQuestions((prev) => [...qs, ...prev.filter((item) => !idSet.has(item.id))]);
+      await FirestoreService.batchSaveExamQuestions(qs).catch(console.warn);
+
+      // If syncExamIds is undefined, auto-sync into all active/draft exams of the matching subject
+      await syncQuestionsIntoExams(
+        qs,
+        syncExamIds !== undefined ? { explicitExamIds: syncExamIds } : undefined
+      );
+    },
+    [syncQuestionsIntoExams]
+  );
 
   const handleDeleteExamQuestion = useCallback(async (id: string) => {
     setExamQuestions((prev) => prev.filter((q) => q.id !== id));
     await FirestoreService.deleteExamQuestion(id).catch(console.warn);
+
+    const nowIso = new Date().toISOString();
+    const affectedExams = examsRef.current.filter((ex) => (ex.questionIds || []).includes(id));
+    if (affectedExams.length > 0) {
+      const updatedExams = affectedExams.map((ex) => ({
+        ...ex,
+        questionIds: ex.questionIds.filter((qid) => qid !== id),
+        updatedAt: nowIso,
+      }));
+      const updatedMap = new Map(updatedExams.map((e) => [e.id, e]));
+      setExams((prev) => prev.map((e) => updatedMap.get(e.id) || e));
+      await Promise.all(
+        updatedExams.map((ex) => FirestoreService.saveExam(ex).catch(console.warn))
+      );
+    }
   }, []);
 
   const handleSaveExam = useCallback(async (exam: ExamConfig) => {
+    const actor = currentUserRef.current;
+    const existing = examsRef.current.find((e) => e.id === exam.id);
+    if (actor?.role !== 'super_admin') {
+      if (!existing) return;
+      const tokenOnlyPatch: ExamConfig = {
+        ...existing,
+        token: exam.token,
+        requireToken: exam.requireToken,
+        updatedAt: exam.updatedAt || new Date().toISOString(),
+      };
+      setExams((prev) => prev.map((e) => (e.id === existing.id ? tokenOnlyPatch : e)));
+      await FirestoreService.saveExam(tokenOnlyPatch).catch(console.warn);
+      return;
+    }
     setExams((prev) => {
       const exists = prev.some((e) => e.id === exam.id);
       return exists ? prev.map((e) => (e.id === exam.id ? exam : e)) : [exam, ...prev];
@@ -1692,6 +1846,7 @@ export default function App() {
   }, []);
 
   const handleDeleteExam = useCallback(async (examId: string) => {
+    if (currentUserRef.current?.role !== 'super_admin') return;
     setExams((prev) => prev.filter((e) => e.id !== examId));
     setExamAttempts((prev) => prev.filter((a) => a.examId !== examId));
     await FirestoreService.deleteExam(examId).catch(console.warn);
@@ -1708,6 +1863,27 @@ export default function App() {
   const handleDeleteExamAttempt = useCallback(async (attemptId: string) => {
     setExamAttempts((prev) => prev.filter((a) => a.id !== attemptId));
     await FirestoreService.deleteExamAttempt(attemptId).catch(console.warn);
+  }, []);
+
+  // Semester Ranking Handlers
+  const handleSaveSemesterRank = useCallback(async (record: SemesterRankRecord) => {
+    setSemesterRanks((prev) => {
+      const exists = prev.some((r) => r.id === record.id);
+      return exists ? prev.map((r) => (r.id === record.id ? record : r)) : [record, ...prev];
+    });
+    await FirestoreService.saveSemesterRank(record).catch(console.warn);
+  }, []);
+
+  const handleBatchSaveSemesterRanks = useCallback(async (records: SemesterRankRecord[]) => {
+    if (records.length === 0) return;
+    const idSet = new Set(records.map((r) => r.id));
+    setSemesterRanks((prev) => [...records, ...prev.filter((r) => !idSet.has(r.id))]);
+    await FirestoreService.batchSaveSemesterRanks(records).catch(console.warn);
+  }, []);
+
+  const handleDeleteSemesterRank = useCallback(async (id: string) => {
+    setSemesterRanks((prev) => prev.filter((r) => r.id !== id));
+    await FirestoreService.deleteSemesterRank(id).catch(console.warn);
   }, []);
 
   // WhatsApp Handlers
@@ -1875,17 +2051,28 @@ export default function App() {
   }, []);
 
   const isSuperAdmin = currentUser?.role === 'super_admin';
-  const allowedMenus = getUserAllowedMenus(currentUser);
+  const currentStudentAccount =
+    currentUser?.role === 'siswa' && currentUser.studentId
+      ? studentAccounts[currentUser.studentId]
+      : undefined;
+  const allowedMenus = getUserAllowedMenus(
+    currentUser,
+    studentPortalConfig,
+    currentStudentAccount
+  );
   const canAccessTab = (tab: string): boolean => {
     if (isSuperAdmin) return tab !== 'dashboard_siswa';
+    if (tab === 'ujian_rekap') {
+      return allowedMenus.has('ujian_pantau') || allowedMenus.has('ujian_rekap');
+    }
     return allowedMenus.has(tab);
   };
   const fallbackTab =
     currentUser?.role === 'siswa'
-      ? 'dashboard_siswa'
+      ? Array.from(allowedMenus)[0] || ''
       : currentUser?.role === 'walas' && allowedMenus.has('walas')
       ? 'walas'
-      : Array.from(allowedMenus)[0] || 'dashboard';
+      : Array.from(allowedMenus)[0] || '';
   const effectiveTab =
     currentUser && !canAccessTab(currentTab) ? fallbackTab : currentTab;
   effectiveTabRef.current = effectiveTab;
@@ -2232,6 +2419,7 @@ export default function App() {
         onToggleSidebarMobile={() => setIsMobileSidebarOpen((prev) => !prev)}
         onOpenScanner={() => setCurrentTab('scanner')}
         onOpenSync={() => setCurrentTab('sync')}
+        onOpenExamSettings={() => setCurrentTab('pengaturan_ujian')}
         onLogout={handleLogout}
         canScan={canAccessTab('scanner')}
       />
@@ -2331,6 +2519,8 @@ export default function App() {
           currentTab={effectiveTab}
           onTabChange={(tab) => setCurrentTab(tab)}
           currentUser={currentUser}
+          studentPortalConfig={studentPortalConfig}
+          studentAccount={currentStudentAccount}
           isMobileOpen={isMobileSidebarOpen}
           onCloseMobile={() => setIsMobileSidebarOpen(false)}
           isDesktopOpen={isDesktopSidebarOpen}
@@ -2354,6 +2544,16 @@ export default function App() {
             isDesktopSidebarOpen ? 'lg:pl-64' : 'lg:pl-0'
           } p-4 md:p-6 lg:p-8 w-full transition-[padding] duration-200`}
         >
+          {!isSuperAdmin && allowedMenus.size === 0 && (
+            <div className="max-w-lg mx-auto my-12 p-8 rounded-2xl bg-white border border-slate-200 shadow-sm text-center space-y-2">
+              <ShieldAlert className="w-10 h-10 text-amber-500 mx-auto" />
+              <h2 className="text-lg font-extrabold text-slate-900">Semua Menu Dinonaktifkan</h2>
+              <p className="text-xs text-slate-500">
+                Saat ini seluruh menu untuk akun Anda dinonaktifkan oleh Super Admin. Silakan hubungi pengelola sekolah untuk mengaktifkan akses menu.
+              </p>
+            </div>
+          )}
+
           {effectiveTab === 'dashboard_siswa' && canAccessTab('dashboard_siswa') && (
             <StudentDashboardView
               currentUser={currentUser}
@@ -2371,18 +2571,42 @@ export default function App() {
                   ? studentPersonalAnnouncements[currentUser.studentId] || null
                   : null
               }
+              semesterRanks={semesterRanks}
+              schoolClasses={schoolClasses}
               onChangePassword={handleStudentChangePassword}
               onUpdateOwnProfile={handleStudentUpdateOwnProfile}
               onOpenExam={() => setCurrentTab('ujian')}
+              onOpenRanking={() => setCurrentTab('ranking_semester')}
             />
           )}
 
-          {(effectiveTab === 'ujian' ||
+          {effectiveTab === 'ranking_semester' && canAccessTab('ranking_semester') && (
+            <SemesterRankingView
+              currentUser={currentUser}
+              students={students}
+              schoolClasses={schoolClasses}
+              semesterRanks={semesterRanks}
+              onSaveRank={handleSaveSemesterRank}
+              onBatchSaveRanks={handleBatchSaveSemesterRanks}
+              onDeleteRank={handleDeleteSemesterRank}
+            />
+          )}
+
+          {(effectiveTab === 'pengaturan_ujian' ||
+            effectiveTab === 'ujian' ||
             effectiveTab === 'ujian_soal' ||
-            effectiveTab === 'ujian_pantau') &&
+            effectiveTab === 'ujian_pantau' ||
+            effectiveTab === 'ujian_rekap') &&
             canAccessTab(effectiveTab) && (
               <ExamPortalView
-                activeSection={effectiveTab as 'ujian' | 'ujian_soal' | 'ujian_pantau'}
+                activeSection={
+                  effectiveTab as
+                    | 'pengaturan_ujian'
+                    | 'ujian'
+                    | 'ujian_soal'
+                    | 'ujian_pantau'
+                    | 'ujian_rekap'
+                }
                 currentUser={currentUser}
                 users={users}
                 examSubjects={examSubjects}
@@ -2392,7 +2616,9 @@ export default function App() {
                 attempts={examAttempts}
                 students={students}
                 availableClasses={availableClasses}
+                schoolClasses={schoolClasses}
                 letterhead={letterhead}
+                studentPortalConfig={studentPortalConfig}
                 onSaveExamSubject={handleSaveExamSubject}
                 onDeleteExamSubject={handleDeleteExamSubject}
                 onSaveQuestion={handleSaveExamQuestion}
@@ -2402,6 +2628,8 @@ export default function App() {
                 onDeleteExam={handleDeleteExam}
                 onSaveAttempt={handleSaveExamAttempt}
                 onDeleteAttempt={handleDeleteExamAttempt}
+                onUpdateUser={handleUpdateUser}
+                onSaveStudentPortalConfig={handleSaveStudentPortalConfig}
               />
             )}
 
@@ -2436,6 +2664,11 @@ export default function App() {
               students={students}
               categories={categories}
               attendanceRecords={academicRecords}
+              schoolClasses={schoolClasses}
+              semesterRanks={semesterRanks}
+              onSaveSemesterRank={handleSaveSemesterRank}
+              onBatchSaveSemesterRanks={handleBatchSaveSemesterRanks}
+              onDeleteSemesterRank={handleDeleteSemesterRank}
               onAddAttendance={handleAddAttendance}
               onSendWhatsApp={handleSendSingleWhatsApp}
               onNavigateRekap={

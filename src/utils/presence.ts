@@ -23,6 +23,9 @@ export const TAB_DISPLAY_LABELS: Record<string, string> = {
   ujian: 'Ujian Online & Jadwal',
   ujian_soal: 'Guru & Bank Soal',
   ujian_pantau: 'Pemantauan Ujian & Skor Live',
+  ujian_rekap: 'Rekap Hasil Jawaban Ujian',
+  pengaturan_ujian: 'Pengaturan Ujian (Pusat)',
+  ranking_semester: 'Cek Ranking Semester',
   sync: 'Sinkronisasi API Pusat',
   akses: 'Kontrol & Kelola Admin',
 };

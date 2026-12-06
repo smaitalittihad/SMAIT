@@ -7,6 +7,7 @@ import {
 } from '../../types';
 import { hashPassword } from '../../services/crypto';
 import { PRESENCE_STALE_MS } from '../../utils/presence';
+import { DEFAULT_STUDENT_MENUS, STUDENT_MENU_OPTIONS } from '../../utils/permissions';
 import {
   UserCog,
   Key,
@@ -18,6 +19,7 @@ import {
   ShieldCheck,
   Users,
   Radio,
+  SlidersHorizontal,
 } from 'lucide-react';
 
 interface StudentAccountManagerViewProps {
@@ -70,6 +72,7 @@ export function StudentAccountManagerView({
   const [statusFilter, setStatusFilter] = useState<'all' | 'online'>('all');
   const [searchQuery, setSearchQuery] = useState('');
   const [editingPwStudentId, setEditingPwStudentId] = useState<string | null>(null);
+  const [editingMenusStudentId, setEditingMenusStudentId] = useState<string | null>(null);
   const [newPasswordInput, setNewPasswordInput] = useState('');
   const [isSaving, setIsSaving] = useState(false);
   const [feedback, setFeedback] = useState<string | null>(null);
@@ -121,9 +124,70 @@ export function StudentAccountManagerView({
       });
   }, [activeStudents, classFilter, statusFilter, searchQuery, onlineStudentIds]);
 
+  const globalStudentMenus = useMemo(
+    () =>
+      Array.isArray(portalConfig.allowedStudentMenus)
+        ? portalConfig.allowedStudentMenus
+        : DEFAULT_STUDENT_MENUS,
+    [portalConfig.allowedStudentMenus]
+  );
+
   const showToast = (msg: string) => {
     setFeedback(msg);
     setTimeout(() => setFeedback(null), 4000);
+  };
+
+  const handleToggleGlobalStudentMenu = async (menuId: string) => {
+    const next = globalStudentMenus.includes(menuId)
+      ? globalStudentMenus.filter((m) => m !== menuId)
+      : [...globalStudentMenus, menuId];
+    await onSavePortalConfig({
+      ...portalConfig,
+      allowedStudentMenus: next,
+    });
+    showToast('Menu portal untuk seluruh siswa berhasil diperbarui.');
+  };
+
+  const handleSetAllGlobalStudentMenus = async (enabled: boolean) => {
+    await onSavePortalConfig({
+      ...portalConfig,
+      allowedStudentMenus: enabled ? [...DEFAULT_STUDENT_MENUS] : [],
+    });
+    showToast(
+      enabled
+        ? 'Semua menu siswa diaktifkan secara global.'
+        : 'Semua menu siswa dinonaktifkan secara global.'
+    );
+  };
+
+  const handleToggleStudentSpecificMenu = async (student: Student, menuId: string) => {
+    const existing = studentAccounts[student.id] || {
+      id: student.id,
+      studentId: student.id,
+    };
+    const currentMenus = Array.isArray(existing.allowedMenus)
+      ? existing.allowedMenus
+      : globalStudentMenus;
+    const nextMenus = currentMenus.includes(menuId)
+      ? currentMenus.filter((m) => m !== menuId)
+      : [...currentMenus, menuId];
+    await onSaveStudentAccount({
+      ...existing,
+      id: student.id,
+      studentId: student.id,
+      allowedMenus: nextMenus,
+      updatedAt: new Date().toISOString(),
+    });
+    showToast(`Akses menu khusus untuk ${student.name} diperbarui.`);
+  };
+
+  const handleResetStudentMenusToGlobal = async (student: Student) => {
+    const existing = studentAccounts[student.id];
+    if (!existing) return;
+    const nextAcc = { ...existing, updatedAt: new Date().toISOString() };
+    delete nextAcc.allowedMenus;
+    await onSaveStudentAccount(nextAcc);
+    showToast(`Akses menu ${student.name} dikembalikan mengikuti pengaturan global.`);
   };
 
   const handleToggleEditableField = async (field: StudentEditableField) => {
@@ -192,14 +256,14 @@ export function StudentAccountManagerView({
       <div className="bg-white p-5 rounded-2xl border border-slate-200/80 shadow-sm flex flex-col md:flex-row md:items-center justify-between gap-4">
         <div>
           <span className="text-xs uppercase font-extrabold tracking-wider text-emerald-700 bg-emerald-50 px-2.5 py-1 rounded-md">
-            Portal Akun Siswa (Default User &amp; Pass = NIS)
+            Kelola Murid &amp; Portal Akun Siswa (Default User &amp; Pass = NIS)
           </span>
           <h2 className="text-xl font-bold text-slate-900 mt-1 flex items-center gap-2">
             <UserCog className="w-5 h-5 text-emerald-700" />
-            <span>Pengaturan Akun Siswa &amp; Pantau Login</span>
+            <span>Pengaturan Akun, Menu &amp; Pantau Login Siswa</span>
           </h2>
           <p className="text-slate-500 text-xs mt-0.5">
-            Semua siswa aktif otomatis dapat login memakai Username &amp; Password default = NIS masing-masing dan hanya membuka menu Dashboard Siswa.
+            Aktif/nonaktifkan menu siswa secara global atau per murid, ubah password, serta pantau kehadiran login siswa real-time.
           </p>
         </div>
 
@@ -222,6 +286,65 @@ export function StudentAccountManagerView({
         </div>
       )}
 
+      {/* Global Student Menu Access Controls */}
+      <div className="bg-white p-5 rounded-2xl border border-emerald-200 shadow-xs space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h3 className="text-sm font-bold text-slate-900 flex items-center gap-2">
+              <SlidersHorizontal className="w-4 h-4 text-emerald-700" />
+              <span>Aktif / Nonaktifkan Menu Portal Murid (Global)</span>
+            </h3>
+            <p className="text-xs text-slate-500">
+              Ceklis menu yang boleh diakses oleh akun siswa. Perubahan berlaku seketika di sidebar dan portal siswa.
+            </p>
+          </div>
+          <div className="flex items-center gap-2 text-[11px]">
+            <button
+              type="button"
+              onClick={() => handleSetAllGlobalStudentMenus(true)}
+              className="px-2.5 py-1 rounded-lg bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 font-bold text-emerald-800 cursor-pointer"
+            >
+              Aktifkan Semua
+            </button>
+            <button
+              type="button"
+              onClick={() => handleSetAllGlobalStudentMenus(false)}
+              className="px-2.5 py-1 rounded-lg bg-rose-50 hover:bg-rose-100 border border-rose-200 font-bold text-rose-700 cursor-pointer"
+            >
+              Nonaktifkan Semua
+            </button>
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+          {STUDENT_MENU_OPTIONS.map((opt) => {
+            const checked = globalStudentMenus.includes(opt.id);
+            return (
+              <button
+                key={opt.id}
+                type="button"
+                onClick={() => handleToggleGlobalStudentMenu(opt.id)}
+                className={`p-3 rounded-xl border text-left transition flex items-start gap-2.5 cursor-pointer ${
+                  checked
+                    ? 'bg-emerald-50 border-emerald-300 text-emerald-950'
+                    : 'bg-slate-50 border-slate-200 text-slate-500'
+                }`}
+              >
+                {checked ? (
+                  <CheckSquare className="w-4 h-4 text-emerald-600 mt-0.5 shrink-0" />
+                ) : (
+                  <Square className="w-4 h-4 text-slate-400 mt-0.5 shrink-0" />
+                )}
+                <div>
+                  <p className="text-xs font-bold">{opt.label}</p>
+                  <p className="text-[10px] text-slate-500 mt-0.5">{opt.description}</p>
+                </div>
+              </button>
+            );
+          })}
+        </div>
+      </div>
+
       {/* Super Admin Checkboxes: Profile Fields Students Can Self-Edit */}
       <div className="bg-white p-5 rounded-2xl border border-slate-200 shadow-xs space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
@@ -236,7 +359,7 @@ export function StudentAccountManagerView({
           </div>
           {!isSuperAdmin && (
             <span className="text-[11px] font-bold text-amber-700 bg-amber-50 px-2.5 py-1 rounded-lg border border-amber-200">
-              Hanya Super Admin yang dapat mengubah ceklis
+              Hanya Super Admin yang dapat mengubah ceklis profil
             </span>
           )}
         </div>
@@ -332,8 +455,9 @@ export function StudentAccountManagerView({
                 <th className="py-2.5 px-3">Siswa &amp; Username (NIS)</th>
                 <th className="py-2.5 px-3">Kelas</th>
                 <th className="py-2.5 px-3">Status Login</th>
+                <th className="py-2.5 px-3">Akses Menu</th>
                 <th className="py-2.5 px-3">Status Password</th>
-                <th className="py-2.5 px-4 text-right">Ubah / Reset Password</th>
+                <th className="py-2.5 px-4 text-right">Kelola Akses &amp; Password</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
@@ -341,6 +465,11 @@ export function StudentAccountManagerView({
                 const acc = studentAccounts[student.id];
                 const online = onlineStudentIds.has(student.id);
                 const isEditingPw = editingPwStudentId === student.id;
+                const isEditingMenus = editingMenusStudentId === student.id;
+                const hasCustomMenus = Array.isArray(acc?.allowedMenus);
+                const effectiveStudentMenus = hasCustomMenus
+                  ? (acc?.allowedMenus as string[])
+                  : globalStudentMenus;
 
                 return (
                   <React.Fragment key={student.id}>
@@ -385,6 +514,20 @@ export function StudentAccountManagerView({
                         )}
                       </td>
                       <td className="py-2.5 px-3">
+                        <div className="flex flex-wrap items-center gap-1">
+                          <span
+                            className={`px-2 py-0.5 rounded text-[10px] font-bold ${
+                              hasCustomMenus
+                                ? 'bg-amber-50 text-amber-800 border border-amber-200'
+                                : 'bg-emerald-50 text-emerald-800 border border-emerald-200'
+                            }`}
+                          >
+                            {effectiveStudentMenus.length}/{STUDENT_MENU_OPTIONS.length}{' '}
+                            {hasCustomMenus ? '(Khusus)' : '(Global)'}
+                          </span>
+                        </div>
+                      </td>
+                      <td className="py-2.5 px-3">
                         {acc?.isCustomPassword ? (
                           <span className="px-2 py-0.5 rounded bg-indigo-50 text-indigo-800 border border-indigo-200 text-[10px] font-bold">
                             Password Kustom
@@ -396,10 +539,27 @@ export function StudentAccountManagerView({
                         )}
                       </td>
                       <td className="py-2.5 px-4 text-right">
-                        <div className="inline-flex items-center gap-1.5">
+                        <div className="inline-flex flex-wrap items-center justify-end gap-1.5">
                           <button
                             type="button"
                             onClick={() => {
+                              setEditingPwStudentId(null);
+                              setEditingMenusStudentId(isEditingMenus ? null : student.id);
+                            }}
+                            className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg font-bold text-[11px] cursor-pointer ${
+                              isEditingMenus
+                                ? 'bg-emerald-700 text-white'
+                                : 'bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-200'
+                            }`}
+                          >
+                            <SlidersHorizontal className="w-3 h-3" />
+                            <span>Atur Menu</span>
+                          </button>
+
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setEditingMenusStudentId(null);
                               setEditingPwStudentId(isEditingPw ? null : student.id);
                               setNewPasswordInput('');
                             }}
@@ -425,9 +585,63 @@ export function StudentAccountManagerView({
                       </td>
                     </tr>
 
+                    {isEditingMenus && (
+                      <tr className="bg-emerald-50/70">
+                        <td colSpan={7} className="px-4 py-3">
+                          <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
+                            <span className="text-xs font-bold text-emerald-950">
+                              Menu Khusus untuk {student.name} ({student.classId}):
+                            </span>
+                            <div className="flex items-center gap-2">
+                              {hasCustomMenus && (
+                                <button
+                                  type="button"
+                                  onClick={() => handleResetStudentMenusToGlobal(student)}
+                                  className="px-2.5 py-1 rounded-lg bg-white border border-slate-200 text-[11px] font-bold text-slate-700 cursor-pointer"
+                                >
+                                  Ikut Pengaturan Global
+                                </button>
+                              )}
+                              <button
+                                type="button"
+                                onClick={() => setEditingMenusStudentId(null)}
+                                className="px-2.5 py-1 rounded-lg bg-white border border-slate-200 text-[11px] font-semibold text-slate-600 cursor-pointer"
+                              >
+                                Tutup
+                              </button>
+                            </div>
+                          </div>
+                          <div className="flex flex-wrap gap-2">
+                            {STUDENT_MENU_OPTIONS.map((opt) => {
+                              const checked = effectiveStudentMenus.includes(opt.id);
+                              return (
+                                <button
+                                  key={opt.id}
+                                  type="button"
+                                  onClick={() => handleToggleStudentSpecificMenu(student, opt.id)}
+                                  className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border text-xs font-bold cursor-pointer ${
+                                    checked
+                                      ? 'bg-white border-emerald-400 text-emerald-900'
+                                      : 'bg-slate-100 border-slate-200 text-slate-500'
+                                  }`}
+                                >
+                                  {checked ? (
+                                    <CheckSquare className="w-3.5 h-3.5 text-emerald-600" />
+                                  ) : (
+                                    <Square className="w-3.5 h-3.5 text-slate-400" />
+                                  )}
+                                  <span>{opt.label}</span>
+                                </button>
+                              );
+                            })}
+                          </div>
+                        </td>
+                      </tr>
+                    )}
+
                     {isEditingPw && (
                       <tr className="bg-emerald-50/60">
-                        <td colSpan={6} className="px-4 py-3">
+                        <td colSpan={7} className="px-4 py-3">
                           <div className="flex flex-wrap items-center gap-2">
                             <span className="text-xs font-bold text-emerald-950">
                               Set Password Baru untuk {student.name}:
@@ -465,7 +679,7 @@ export function StudentAccountManagerView({
 
               {filteredStudents.length === 0 && (
                 <tr>
-                  <td colSpan={6} className="p-8 text-center text-xs text-slate-400">
+                  <td colSpan={7} className="p-8 text-center text-xs text-slate-400">
                     Tidak ada siswa sesuai filter saat ini.
                   </td>
                 </tr>

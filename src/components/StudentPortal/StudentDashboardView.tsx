@@ -2,6 +2,8 @@ import React, { useState, useMemo, useEffect } from 'react';
 import {
   AttendanceRecord,
   AttendanceCategory,
+  SchoolClass,
+  SemesterRankRecord,
   Student,
   StudentAccountRecord,
   StudentEditableField,
@@ -15,6 +17,7 @@ import {
   computeStudentMonthMatrix,
   parseYmd,
 } from '../../services/exportService';
+import { extractGradeLevel } from '../Ranking/SemesterRankingView';
 import {
   GraduationCap,
   Megaphone,
@@ -27,6 +30,7 @@ import {
   Clock,
   Lock,
   Save,
+  Trophy,
 } from 'lucide-react';
 
 interface StudentDashboardViewProps {
@@ -37,9 +41,12 @@ interface StudentDashboardViewProps {
   categories: AttendanceCategory[];
   portalConfig: StudentPortalConfig;
   personalAnnouncement?: StudentPersonalAnnouncement | null;
+  semesterRanks?: SemesterRankRecord[];
+  schoolClasses?: SchoolClass[];
   onChangePassword: (studentId: string, newPasswordHash: string) => Promise<void>;
   onUpdateOwnProfile: (studentId: string, updates: Partial<Student>) => Promise<void>;
   onOpenExam?: () => void;
+  onOpenRanking?: () => void;
 }
 
 const EDITABLE_FIELD_LABELS: Record<StudentEditableField, string> = {
@@ -59,9 +66,12 @@ export function StudentDashboardView({
   categories,
   portalConfig,
   personalAnnouncement,
+  semesterRanks = [],
+  schoolClasses = [],
   onChangePassword,
   onUpdateOwnProfile,
   onOpenExam,
+  onOpenRanking,
 }: StudentDashboardViewProps) {
   const now = new Date();
   const [selectedMonth, setSelectedMonth] = useState<number>(now.getMonth() + 1);
@@ -257,6 +267,16 @@ export function StudentDashboardView({
         </div>
 
         <div className="flex flex-col sm:flex-row sm:items-center gap-3">
+          {onOpenRanking && (
+            <button
+              type="button"
+              onClick={onOpenRanking}
+              className="inline-flex items-center justify-center gap-1.5 px-4 py-2.5 rounded-xl bg-white/15 hover:bg-white/25 border border-white/25 text-white text-xs font-black shadow-md transition cursor-pointer shrink-0"
+            >
+              <Trophy className="w-4 h-4 text-amber-300" />
+              <span>Cek Ranking Semester</span>
+            </button>
+          )}
           {onOpenExam && (
             <button
               type="button"
@@ -277,6 +297,69 @@ export function StudentDashboardView({
           </div>
         </div>
       </div>
+
+      {/* Semester Ranking Quick Card (Large Numeral or Belum) */}
+      {(() => {
+        const myRanks = semesterRanks
+          .filter((r) => r.studentId === student.id)
+          .sort((a, b) => (b.updatedAt || '').localeCompare(a.updatedAt || ''));
+        const latestRank = myRanks[0] || null;
+        const level = extractGradeLevel(student.classId, schoolClasses);
+
+        return (
+          <div className="bg-white p-5 rounded-2xl border border-emerald-200 shadow-xs flex flex-col md:flex-row md:items-center justify-between gap-4">
+            <div className="space-y-1">
+              <div className="inline-flex items-center gap-1.5 text-xs font-extrabold text-emerald-800 uppercase tracking-wider">
+                <Trophy className="w-4 h-4 text-amber-500" />
+                <span>Peringkat Ujian Semester</span>
+              </div>
+              <p className="text-xs text-slate-600">
+                {latestRank
+                  ? `Periode Semester ${latestRank.semester} · TA ${latestRank.academicYear}`
+                  : `Kelas ${student.classId} · Angkatan ${level}`}
+              </p>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-3">
+              <div className="px-5 py-2.5 rounded-2xl bg-emerald-50 border border-emerald-200 text-center min-w-[130px]">
+                <p className="text-[10px] font-extrabold uppercase text-emerald-700">
+                  Ranking Kelas
+                </p>
+                {latestRank?.rankKelas ? (
+                  <p className="text-4xl font-black text-emerald-900 tabular-nums leading-tight">
+                    #{latestRank.rankKelas}
+                  </p>
+                ) : (
+                  <p className="text-xl font-black text-amber-700 uppercase mt-1">Belum</p>
+                )}
+              </div>
+
+              <div className="px-5 py-2.5 rounded-2xl bg-indigo-50 border border-indigo-200 text-center min-w-[130px]">
+                <p className="text-[10px] font-extrabold uppercase text-indigo-700">
+                  Ranking Angkatan
+                </p>
+                {latestRank?.rankAngkatan ? (
+                  <p className="text-4xl font-black text-indigo-950 tabular-nums leading-tight">
+                    #{latestRank.rankAngkatan}
+                  </p>
+                ) : (
+                  <p className="text-xl font-black text-amber-700 uppercase mt-1">Belum</p>
+                )}
+              </div>
+
+              {onOpenRanking && (
+                <button
+                  type="button"
+                  onClick={onOpenRanking}
+                  className="px-4 py-2.5 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-bold cursor-pointer"
+                >
+                  Lihat Detail Ranking
+                </button>
+              )}
+            </div>
+          </div>
+        );
+      })()}
 
       {/* Announcements Strip: Global + Personal */}
       {(hasGlobalAnnouncement || hasPersonalAnnouncement) && (

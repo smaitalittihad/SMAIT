@@ -14,9 +14,8 @@ import {
   ExamAttempt,
 } from '../types';
 import {
-  gradeAttempt,
+  computeHorizontalExamMatrix,
   isQuestionAnswerCorrect,
-  resolveEffectiveAttemptStatus,
 } from '../components/Exam/examUtils';
 
 export const MONTH_NAMES_ID = [
@@ -1858,7 +1857,7 @@ export const ExportService = {
   },
 
   /**
-   * Export Exam Scores, Violations, and Item Analysis to Excel (.xlsx)
+   * Export Exam Scores, Horizontal Answer Matrix (Soal 1..N with full answers), Question Legend, and Violations to Excel (.xlsx)
    */
   exportExamScoresToExcel(
     exam: ExamConfig,
@@ -1866,37 +1865,140 @@ export const ExportService = {
     attempts: ExamAttempt[],
     targetStudents: Student[]
   ) {
+    const OPTION_LETTERS = ['A', 'B', 'C', 'D', 'E'];
+    const formatFullAnswer = (question: ExamQuestion, rawAnswer?: string): string => {
+      const ans = (rawAnswer || '').trim();
+      if (!ans) return '';
+      if (
+        question.type === 'pg' &&
+        Array.isArray(question.options) &&
+        question.options.length > 0
+      ) {
+        const upper = ans.toUpperCase();
+        const idx = OPTION_LETTERS.indexOf(upper);
+        if (idx >= 0 && question.options[idx]) {
+          return `${upper}. ${question.options[idx]}`;
+        }
+      }
+      return ans;
+    };
+
     const examQuestions = exam.questionIds
       .map((qid) => questions.find((q) => q.id === qid))
       .filter((q): q is ExamQuestion => Boolean(q));
 
-    const attemptMap = new Map(attempts.map((a) => [a.studentId, a]));
+    const matrix = computeHorizontalExamMatrix(examQuestions, attempts, targetStudents);
 
-    const scoreRows = targetStudents.map((stu, idx) => {
-      const att = attemptMap.get(stu.id);
-      const effectiveStatus = resolveEffectiveAttemptStatus(att);
-      const graded = att ? gradeAttempt(examQuestions, att.answers, att.manualScores) : null;
-
+    const scoreRows = matrix.map((m, idx) => {
+      const att = m.attempt;
       return {
         No: idx + 1,
-        NIS: stu.nis,
-        'Nama Siswa': stu.name,
-        Kelas: stu.classId,
-        Status: effectiveStatus.replace('_', ' ').toUpperCase(),
-        'Skor Otomatis (PG/BS/Isian)': graded ? graded.autoScore : 0,
-        'Skor Manual (Esai)': graded ? graded.manualScore : 0,
-        'Total Skor': graded ? graded.totalScore : 0,
-        'Skor Maksimal': graded ? graded.maxPossibleScore : 0,
-        'Nilai Akhir (0-100)': graded ? graded.finalGradePercent : 0,
-        'Jumlah Pelanggaran': att?.violationsCount || 0,
-        'Total Keluar Tab (dtk)': att?.totalAwaySeconds || 0,
-        'Skor Kecurigaan (0-100)': att?.suspicionScore || 0,
-        'Waktu Mulai': att?.startedAt ? new Date(att.startedAt).toLocaleString('id-ID') : '-',
-        'Waktu Selesai': att?.submittedAt ? new Date(att.submittedAt).toLocaleString('id-ID') : '-',
+        NIS: m.studentNis,
+        'Nama Siswa': m.studentName,
+        Kelas: m.classId,
+        Status: m.effectiveStatus.replace('_', ' ').toUpperCase(),
+        'Jumlah Benar': m.hasWorked && m.correctCount !== null ? m.correctCount : '',
+        'Jumlah Salah': m.hasWorked && m.wrongCount !== null ? m.wrongCount : '',
+        'Nomor Soal Salah': m.hasWorked ? m.wrongQuestionNumbers.join(', ') : '',
+        'Skor Otomatis (PG/BS/Isian)': m.hasWorked && att ? att.autoScore : '',
+        'Skor Manual (Esai)': m.hasWorked && att ? att.manualScore : '',
+        'Total Skor': m.hasWorked && m.totalScore !== null ? m.totalScore : '',
+        'Skor Maksimal': m.hasWorked ? m.maxPossibleScore : '',
+        'Nilai Akhir (0-100)': m.hasWorked && m.finalGradePercent !== null ? m.finalGradePercent : '',
+        'Jumlah Pelanggaran': att ? att.violationsCount : '',
+        'Total Keluar Tab (dtk)': att ? att.totalAwaySeconds : '',
+        'Skor Kecurigaan (0-100)': att ? att.suspicionScore : '',
+        'Waktu Mulai': att?.startedAt ? new Date(att.startedAt).toLocaleString('id-ID') : '',
+        'Waktu Selesai': att?.submittedAt ? new Date(att.submittedAt).toLocaleString('id-ID') : '',
       };
     });
 
-    const submittedAttempts = attempts.filter((a) => a.status === 'selesai' || Object.keys(a.answers).length > 0);
+    // Horizontal Matrix Sheet: NIS | Nama Siswa | Kelas | Jumlah Benar | Nilai Akhir | Soal 1 .. Soal N (Full Answers)
+    const matrixHeaders = [
+      'NIS',
+      'Nama Siswa',
+      'Kelas',
+      'Jumlah Benar',
+      'Nilai Akhir',
+      ...examQuestions.map((_, i) => `Soal ${i + 1}`),
+    ];
+    const matrixDataRows = matrix.map((m) => [
+      m.studentNis,
+      m.studentName,
+      m.classId,
+      m.hasWorked && m.correctCount !== null ? m.correctCount : '',
+      m.hasWorked && m.finalGradePercent !== null ? m.finalGradePercent : '',
+      ...examQuestions.map((q, idx) => {
+        if (!m.hasWorked) return '';
+        return formatFullAnswer(q, m.cells[idx]?.answer) || '(Tidak dijawab)';
+      }),
+    ]);
+    const matrixSheet = XLSX.utils.aoa_to_sheet([matrixHeaders, ...matrixDataRows]);
+    matrixSheet['!cols'] = [
+      { wch: 14 },
+      { wch: 24 },
+      { wch: 12 },
+      { wch: 14 },
+      { wch: 12 },
+      ...examQuestions.map(() => ({ wch: 28 })),
+    ];
+
+    const detailRows: Record<string, string | number>[] = [];
+    matrix.forEach((m) => {
+      if (!m.hasWorked) return;
+      examQuestions.forEach((q, idx) => {
+        const cell = m.cells[idx];
+        const fullAns = formatFullAnswer(q, cell?.answer);
+        const fullKey =
+          q.type === 'esai'
+            ? q.explanation || 'Koreksi Manual Esai'
+            : formatFullAnswer(q, q.correctAnswer) || '-';
+        const statusLabel =
+          q.type === 'esai'
+            ? fullAns
+              ? 'Dinilai Manual'
+              : 'Kosong'
+            : cell?.isCorrect === true
+            ? 'Benar'
+            : fullAns
+            ? 'Salah'
+            : 'Kosong';
+
+        detailRows.push({
+          NIS: m.studentNis,
+          'Nama Siswa': m.studentName,
+          Kelas: m.classId,
+          'No. Soal': `Soal ${idx + 1}`,
+          'Tipe Soal': q.type.toUpperCase(),
+          Pertanyaan: q.prompt,
+          'Jawaban Siswa': fullAns || '(Tidak dijawab)',
+          'Kunci Jawaban': fullKey,
+          Status: statusLabel,
+        });
+      });
+    });
+
+    const questionLegendRows = examQuestions.map((q, idx) => ({
+      'Nomor Soal': `Soal ${idx + 1}`,
+      Tipe: q.type.toUpperCase(),
+      Pertanyaan: q.prompt,
+      'Pilihan Jawaban':
+        q.type === 'pg' && Array.isArray(q.options) && q.options.length > 0
+          ? q.options.map((opt, i) => `${OPTION_LETTERS[i] || i + 1}. ${opt}`).join(' | ')
+          : q.type === 'benar_salah'
+          ? 'Benar | Salah'
+          : '-',
+      'Kunci Jawaban':
+        q.type === 'esai'
+          ? q.explanation || 'Koreksi Manual Esai'
+          : formatFullAnswer(q, q.correctAnswer) || '-',
+      Bobot: q.points,
+      Topik: q.topic || '-',
+    }));
+
+    const submittedAttempts = attempts.filter(
+      (a) => a.status === 'selesai' || Object.keys(a.answers).length > 0
+    );
     const itemAnalysisRows = examQuestions.map((q, idx) => {
       let answered = 0;
       let correct = 0;
@@ -1946,6 +2048,21 @@ export const ExportService = {
 
     const workbook = XLSX.utils.book_new();
     XLSX.utils.book_append_sheet(workbook, XLSX.utils.json_to_sheet(scoreRows), 'Rekap Nilai');
+    XLSX.utils.book_append_sheet(workbook, matrixSheet, 'Rekap Jawaban Soal 1-N');
+    XLSX.utils.book_append_sheet(
+      workbook,
+      XLSX.utils.json_to_sheet(
+        detailRows.length > 0
+          ? detailRows
+          : [{ Info: 'Belum ada siswa yang mengerjakan ujian ini.' }]
+      ),
+      'Detail Jawaban Siswa'
+    );
+    XLSX.utils.book_append_sheet(
+      workbook,
+      XLSX.utils.json_to_sheet(questionLegendRows),
+      'Keterangan Soal'
+    );
     XLSX.utils.book_append_sheet(
       workbook,
       XLSX.utils.json_to_sheet(itemAnalysisRows),
@@ -1966,7 +2083,7 @@ export const ExportService = {
   },
 
   /**
-   * Export Exam Scores & Violation Report to Official Landscape A4 PDF
+   * Export Exam Scores, Horizontal Question Matrix & Violation Report to Official Landscape A4 PDF
    */
   exportExamScoresToPdf(
     exam: ExamConfig,
@@ -1984,7 +2101,7 @@ export const ExportService = {
     const examQuestions = exam.questionIds
       .map((qid) => questions.find((q) => q.id === qid))
       .filter((q): q is ExamQuestion => Boolean(q));
-    const attemptMap = new Map(attempts.map((a) => [a.studentId, a]));
+    const matrix = computeHorizontalExamMatrix(examQuestions, attempts, targetStudents);
 
     drawLandscapeKop(
       doc,
@@ -2001,32 +2118,25 @@ export const ExportService = {
       { header: 'Nama Siswa', dataKey: 'name' },
       { header: 'Kelas', dataKey: 'kelas' },
       { header: 'Status', dataKey: 'status' },
-      { header: 'Skor PG/BS', dataKey: 'auto' },
-      { header: 'Skor Esai', dataKey: 'manual' },
+      { header: 'Benar', dataKey: 'benar' },
+      { header: 'Salah', dataKey: 'salah' },
+      { header: 'No. Soal Salah', dataKey: 'soalSalah' },
       { header: 'Nilai Akhir', dataKey: 'nilai' },
       { header: 'Pelanggaran', dataKey: 'pelanggaran' },
-      { header: 'Keluar Tab', dataKey: 'away' },
-      { header: 'Kecurigaan', dataKey: 'susp' },
     ];
 
-    const rows = targetStudents.map((stu, idx) => {
-      const att = attemptMap.get(stu.id);
-      const eff = resolveEffectiveAttemptStatus(att);
-      const graded = att ? gradeAttempt(examQuestions, att.answers, att.manualScores) : null;
-      return {
-        no: idx + 1,
-        nis: stu.nis,
-        name: stu.name,
-        kelas: stu.classId,
-        status: eff.replace('_', ' ').toUpperCase(),
-        auto: graded ? graded.autoScore : 0,
-        manual: graded ? graded.manualScore : 0,
-        nilai: graded ? `${graded.finalGradePercent}` : '0',
-        pelanggaran: att ? `${att.violationsCount}x` : '0x',
-        away: att ? `${att.totalAwaySeconds} dtk` : '0 dtk',
-        susp: att ? `${att.suspicionScore}/100` : '0/100',
-      };
-    });
+    const rows = matrix.map((m, idx) => ({
+      no: idx + 1,
+      nis: m.studentNis,
+      name: m.studentName,
+      kelas: m.classId,
+      status: m.effectiveStatus.replace('_', ' ').toUpperCase(),
+      benar: m.hasWorked && m.correctCount !== null ? String(m.correctCount) : '',
+      salah: m.hasWorked && m.wrongCount !== null ? String(m.wrongCount) : '',
+      soalSalah: m.hasWorked ? m.wrongQuestionNumbers.join(', ') : '',
+      nilai: m.hasWorked && m.finalGradePercent !== null ? String(m.finalGradePercent) : '',
+      pelanggaran: m.attempt ? `${m.attempt.violationsCount}x (${m.attempt.totalAwaySeconds} dtk)` : '',
+    }));
 
     autoTable(doc, {
       startY: 50,
@@ -2038,6 +2148,65 @@ export const ExportService = {
       alternateRowStyles: { fillColor: [248, 250, 252] },
       margin: { left: 10, right: 10 },
     });
+
+    // Horizontal Answer Matrix Pages (chunk 15 questions per page for legibility)
+    if (examQuestions.length > 0) {
+      const chunkSize = 15;
+      for (let start = 0; start < examQuestions.length; start += chunkSize) {
+        doc.addPage('a4', 'landscape');
+        const slice = examQuestions.slice(start, start + chunkSize);
+        doc.setFontSize(11);
+        doc.setFont('helvetica', 'bold');
+        doc.text(
+          `MATRIKS JAWABAN SISWA — SOAL ${start + 1} s/d ${start + slice.length}`,
+          14,
+          15
+        );
+
+        const mHead = [['Nama Siswa', 'Jumlah Benar', ...slice.map((_, k) => `Soal ${start + k + 1}`)]];
+        const mBody = matrix.map((m) => [
+          m.studentName,
+          m.hasWorked && m.correctCount !== null ? String(m.correctCount) : '',
+          ...slice.map((_, k) => {
+            if (!m.hasWorked) return '';
+            return m.cells[start + k]?.answer || '';
+          }),
+        ]);
+
+        autoTable(doc, {
+          startY: 20,
+          head: mHead,
+          body: mBody,
+          theme: 'grid',
+          styles: { fontSize: 7, cellPadding: 1.4, textColor: [30, 41, 59] },
+          headStyles: { fillColor: [6, 95, 70], textColor: [255, 255, 255], halign: 'center' },
+          alternateRowStyles: { fillColor: [248, 250, 252] },
+          margin: { left: 10, right: 10 },
+        });
+      }
+
+      // Question Legend Page
+      doc.addPage('a4', 'landscape');
+      doc.setFontSize(11);
+      doc.setFont('helvetica', 'bold');
+      doc.text('KETERANGAN SOAL & KUNCI JAWABAN', 14, 15);
+      autoTable(doc, {
+        startY: 20,
+        head: [['No Soal', 'Tipe', 'Pertanyaan', 'Kunci Jawaban', 'Bobot']],
+        body: examQuestions.map((q, idx) => [
+          `Soal ${idx + 1}`,
+          q.type.toUpperCase(),
+          q.prompt,
+          q.correctAnswer || 'Koreksi Manual',
+          String(q.points),
+        ]),
+        theme: 'grid',
+        styles: { fontSize: 7.5, cellPadding: 1.5, textColor: [30, 41, 59] },
+        headStyles: { fillColor: [6, 95, 70], textColor: [255, 255, 255], halign: 'center' },
+        alternateRowStyles: { fillColor: [248, 250, 252] },
+        margin: { left: 10, right: 10 },
+      });
+    }
 
     drawLandscapeSignatures(doc, letterhead);
     const safeTitle = exam.title.replace(/[^a-zA-Z0-9_-]+/g, '_');

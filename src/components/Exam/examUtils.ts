@@ -6,7 +6,9 @@ import {
   ExamDifficulty,
   ExamQuestion,
   ExamQuestionType,
+  ExamSubject,
   ExamViolationLog,
+  SchoolClass,
 } from '../../types';
 import { sanitizeDocId } from '../../services/crypto';
 
@@ -575,3 +577,426 @@ export function parseQuestionsFromExcelBuffer(
 
   return list;
 }
+
+function normalizeQuestionType(raw: unknown, options: string[], correctAnswer: string): ExamQuestionType {
+  const s = String(raw ?? '').trim().toLowerCase();
+  if (s === 'pg' || s.includes('pilihan') || s.includes('multiple') || s === 'mc') return 'pg';
+  if (s === 'benar_salah' || s === 'bs' || (s.includes('benar') && s.includes('salah')) || s.includes('true')) {
+    return 'benar_salah';
+  }
+  if (s === 'isian' || s.includes('isian') || s.includes('singkat') || s.includes('short')) return 'isian';
+  if (s === 'esai' || s.includes('esai') || s.includes('essay') || s.includes('uraian')) return 'esai';
+
+  if (options.length >= 2) return 'pg';
+  if (/^(benar|salah|true|false|b|s)$/i.test(correctAnswer.trim())) return 'benar_salah';
+  if (correctAnswer.trim().length > 0) return 'isian';
+  return 'esai';
+}
+
+function extractOptionsFromRaw(rawOpts: unknown, obj?: Record<string, unknown>): string[] {
+  if (Array.isArray(rawOpts)) {
+    return rawOpts.map((o) => String(o ?? '').trim()).filter(Boolean).slice(0, 5);
+  }
+  if (rawOpts && typeof rawOpts === 'object') {
+    const rec = rawOpts as Record<string, unknown>;
+    return ['A', 'B', 'C', 'D', 'E', 'a', 'b', 'c', 'd', 'e']
+      .map((k) => rec[k])
+      .filter((v, idx, arr) => v !== undefined && v !== null && String(v).trim() !== '' && idx < 5)
+      .map((v) => String(v).trim());
+  }
+  if (obj) {
+    const keys = [
+      ['opsiA', 'opsi_a', 'pilihanA', 'a', 'A'],
+      ['opsiB', 'opsi_b', 'pilihanB', 'b', 'B'],
+      ['opsiC', 'opsi_c', 'pilihanC', 'c', 'C'],
+      ['opsiD', 'opsi_d', 'pilihanD', 'd', 'D'],
+      ['opsiE', 'opsi_e', 'pilihanE', 'e', 'E'],
+    ];
+    const found: string[] = [];
+    for (const group of keys) {
+      for (const k of group) {
+        if (obj[k] !== undefined && String(obj[k]).trim() !== '') {
+          found.push(String(obj[k]).trim());
+          break;
+        }
+      }
+    }
+    return found;
+  }
+  return [];
+}
+
+function normalizeCorrectAnswer(
+  type: ExamQuestionType,
+  rawKey: unknown,
+  options: string[]
+): string | undefined {
+  const key = String(rawKey ?? '').trim();
+  if (type === 'esai') return undefined;
+  if (type === 'benar_salah') {
+    if (!key) return 'Benar';
+    return /^(s|salah|false|0)$/i.test(key) ? 'Salah' : 'Benar';
+  }
+  if (type === 'isian') return key || undefined;
+
+  // PG: accept A-E letter, 0-4 index, or matching option text
+  if (!key) return 'A';
+  const letterMatch = key.match(/^([A-Ea-e])(?:[\.)].*)?$/);
+  if (letterMatch) return letterMatch[1].toUpperCase();
+  if (/^[0-4]$/.test(key)) return OPTION_LETTERS[Number(key)] || 'A';
+  const byTextIdx = options.findIndex((o) => o.toLowerCase() === key.toLowerCase());
+  if (byTextIdx >= 0 && OPTION_LETTERS[byTextIdx]) return OPTION_LETTERS[byTextIdx];
+  return key.charAt(0).toUpperCase() || 'A';
+}
+
+export function normalizeRawQuestionList(
+  rawItems: unknown[],
+  defaultSubject: string,
+  createdBy: string
+): ExamQuestion[] {
+  const nowIso = new Date().toISOString();
+  const parsed: ExamQuestion[] = [];
+
+  rawItems.forEach((entry, idx) => {
+    if (!entry || typeof entry !== 'object') return;
+    const obj = entry as Record<string, unknown>;
+    const prompt = String(
+      obj.prompt ?? obj.pertanyaan ?? obj.soal ?? obj.question ?? obj.text ?? ''
+    ).trim();
+    if (!prompt) return;
+
+    const rawOpts = obj.options ?? obj.pilihan ?? obj.opsi ?? obj.choices;
+    const extractedOpts = extractOptionsFromRaw(rawOpts, obj);
+    const rawKeyStr = String(
+      obj.correctAnswer ?? obj.kunci ?? obj.kunciJawaban ?? obj.jawaban ?? obj.answer ?? ''
+    ).trim();
+    const type = normalizeQuestionType(
+      obj.type ?? obj.tipe ?? obj.jenis ?? obj.kategori,
+      extractedOpts,
+      rawKeyStr
+    );
+
+    const finalOptions =
+      type === 'pg'
+        ? extractedOpts.length >= 2
+          ? extractedOpts
+          : ['Pilihan A', 'Pilihan B', 'Pilihan C', 'Pilihan D']
+        : type === 'benar_salah'
+        ? ['Benar', 'Salah']
+        : undefined;
+
+    const correctAnswer = normalizeCorrectAnswer(type, rawKeyStr, finalOptions || []);
+    const rawDiff = String(obj.difficulty ?? obj.kesulitan ?? obj.level ?? 'sedang')
+      .trim()
+      .toLowerCase();
+    const difficulty: ExamDifficulty =
+      rawDiff === 'mudah' || rawDiff === 'sulit' ? rawDiff : 'sedang';
+    const points = Math.max(
+      1,
+      Number(obj.points ?? obj.bobot ?? obj.poin ?? obj.skor ?? 10) || 10
+    );
+
+    parsed.push({
+      id: sanitizeDocId(`q-${Date.now()}-${idx}-${Math.random().toString(36).slice(2, 5)}`, 'exq'),
+      subject: defaultSubject,
+      topic: String(obj.topic ?? obj.topik ?? obj.materi ?? '').trim() || undefined,
+      difficulty,
+      type,
+      prompt,
+      formulaNote: String(obj.formulaNote ?? obj.rumus ?? obj.formula ?? '').trim() || undefined,
+      imageUrl: String(obj.imageUrl ?? obj.gambar ?? '').trim() || undefined,
+      options: finalOptions,
+      correctAnswer,
+      points,
+      explanation: String(obj.explanation ?? obj.pembahasan ?? obj.rubrik ?? '').trim() || undefined,
+      createdBy,
+      createdAt: nowIso,
+    });
+  });
+
+  return parsed;
+}
+
+export function parseQuestionsFromJson(
+  rawJson: string,
+  defaultSubject: string,
+  createdBy: string
+): ExamQuestion[] {
+  const trimmed = rawJson.trim();
+  if (!trimmed) {
+    throw new Error('Konten JSON masih kosong.');
+  }
+  const decoded = JSON.parse(trimmed) as unknown;
+  let items: unknown[] = [];
+  if (Array.isArray(decoded)) {
+    items = decoded;
+  } else if (decoded && typeof decoded === 'object') {
+    const rec = decoded as Record<string, unknown>;
+    const candidate = rec.questions ?? rec.soal ?? rec.items ?? rec.data;
+    if (Array.isArray(candidate)) {
+      items = candidate;
+    } else if (rec.prompt || rec.pertanyaan || rec.soal) {
+      items = [rec];
+    }
+  }
+  if (items.length === 0) {
+    throw new Error('Struktur JSON harus berupa array soal atau objek berisi properti "questions" / "soal".');
+  }
+  return normalizeRawQuestionList(items, defaultSubject, createdBy);
+}
+
+export interface HorizontalQuestionCell {
+  questionId: string;
+  questionNumber: number;
+  answer: string;
+  isCorrect: boolean | null;
+}
+
+export interface HorizontalExamMatrixRow {
+  studentId: string;
+  studentName: string;
+  studentNis: string;
+  classId: string;
+  hasWorked: boolean;
+  attempt?: ExamAttempt;
+  effectiveStatus: ExamAttemptStatus;
+  correctCount: number | null;
+  wrongCount: number | null;
+  wrongQuestionNumbers: number[];
+  answeredCount: number;
+  totalScore: number | null;
+  maxPossibleScore: number;
+  finalGradePercent: number | null;
+  cells: HorizontalQuestionCell[];
+}
+
+export function computeHorizontalExamMatrix(
+  examQuestions: ExamQuestion[],
+  attempts: ExamAttempt[],
+  students: { id: string; nis: string; name: string; classId: string }[],
+  nowMs: number = Date.now()
+): HorizontalExamMatrixRow[] {
+  const attMap = new Map(attempts.map((a) => [a.studentId, a]));
+
+  return students.map((stu) => {
+    const attempt = attMap.get(stu.id);
+    const effectiveStatus = resolveEffectiveAttemptStatus(attempt, nowMs);
+    const rawAnswers = attempt?.answers || {};
+    const hasAnyAnswer = Object.values(rawAnswers).some((v) => String(v || '').trim().length > 0);
+    const hasWorked = Boolean(
+      attempt &&
+        (attempt.startedAt ||
+          attempt.submittedAt ||
+          attempt.status === 'sedang_mengerjakan' ||
+          attempt.status === 'selesai' ||
+          attempt.status === 'terkunci' ||
+          hasAnyAnswer)
+    );
+
+    if (!hasWorked || !attempt) {
+      return {
+        studentId: stu.id,
+        studentName: stu.name,
+        studentNis: stu.nis,
+        classId: stu.classId,
+        hasWorked: false,
+        attempt,
+        effectiveStatus,
+        correctCount: null,
+        wrongCount: null,
+        wrongQuestionNumbers: [],
+        answeredCount: 0,
+        totalScore: null,
+        maxPossibleScore: examQuestions.reduce((acc, q) => acc + (Number(q.points) || 0), 0),
+        finalGradePercent: null,
+        cells: examQuestions.map((q, idx) => ({
+          questionId: q.id,
+          questionNumber: idx + 1,
+          answer: '',
+          isCorrect: null,
+        })),
+      };
+    }
+
+    const graded = gradeAttempt(examQuestions, rawAnswers, attempt.manualScores || {});
+    let correctCount = 0;
+    let answeredCount = 0;
+    const wrongQuestionNumbers: number[] = [];
+
+    const cells: HorizontalQuestionCell[] = examQuestions.map((q, idx) => {
+      const qNum = idx + 1;
+      const ans = String(rawAnswers[q.id] ?? '').trim();
+      if (ans) answeredCount += 1;
+
+      let cellCorrect: boolean | null = null;
+      if (q.type === 'esai') {
+        const manualVal = attempt.manualScores?.[q.id];
+        if (typeof manualVal === 'number' && !Number.isNaN(manualVal)) {
+          const pts = Math.max(1, Number(q.points) || 10);
+          cellCorrect = manualVal >= pts * 0.5;
+        } else {
+          cellCorrect = null;
+        }
+      } else {
+        cellCorrect = isQuestionAnswerCorrect(q, ans);
+      }
+
+      if (cellCorrect === true) correctCount += 1;
+      else if (cellCorrect === false) wrongQuestionNumbers.push(qNum);
+
+      return {
+        questionId: q.id,
+        questionNumber: qNum,
+        answer: ans,
+        isCorrect: cellCorrect,
+      };
+    });
+
+    return {
+      studentId: stu.id,
+      studentName: stu.name,
+      studentNis: stu.nis,
+      classId: stu.classId,
+      hasWorked: true,
+      attempt,
+      effectiveStatus,
+      correctCount,
+      wrongCount: wrongQuestionNumbers.length,
+      wrongQuestionNumbers,
+      answeredCount,
+      totalScore: graded.totalScore,
+      maxPossibleScore: graded.maxPossibleScore,
+      finalGradePercent: graded.finalGradePercent,
+      cells,
+    };
+  });
+}
+
+export function extractExamGradeLevel(
+  classId: string,
+  schoolClasses: SchoolClass[] = []
+): string {
+  const matched = schoolClasses.find((c) => c.name === classId);
+  if (matched?.level?.trim()) {
+    return matched.level.trim().toUpperCase();
+  }
+  const clean = (classId || '').trim().toUpperCase();
+  const romanMatch = clean.match(/^(XII|XI|X)(?:\b|[\s_-]|$)/);
+  if (romanMatch) return romanMatch[1];
+  const numMatch = clean.match(/^(12|11|10)(?:\b|[\s_-]|$)/);
+  if (numMatch) {
+    return numMatch[1] === '12' ? 'XII' : numMatch[1] === '11' ? 'XI' : 'X';
+  }
+  return clean.split(/[\s_-]+/)[0] || 'LAINNYA';
+}
+
+export function getAvailableGradeLevels(
+  availableClasses: string[],
+  schoolClasses: SchoolClass[] = []
+): string[] {
+  const order = ['X', 'XI', 'XII'];
+  const set = new Set<string>(['X', 'XI', 'XII']);
+  availableClasses.forEach((cls) => {
+    const lvl = extractExamGradeLevel(cls, schoolClasses);
+    if (lvl) set.add(lvl);
+  });
+  schoolClasses.forEach((sc) => {
+    if (sc.level?.trim()) set.add(sc.level.trim().toUpperCase());
+  });
+  return Array.from(set).sort((a, b) => {
+    const ia = order.indexOf(a);
+    const ib = order.indexOf(b);
+    if (ia >= 0 && ib >= 0) return ia - ib;
+    if (ia >= 0) return -1;
+    if (ib >= 0) return 1;
+    return a.localeCompare(b);
+  });
+}
+
+export function resolveSubjectEffectiveClassIds(
+  subject: ExamSubject | undefined,
+  availableClasses: string[],
+  schoolClasses: SchoolClass[] = []
+): string[] {
+  if (!subject) return [];
+  const scope = subject.targetScope;
+  if (scope === 'semua') return [];
+
+  const gradeLevels = (subject.gradeLevels || []).map((g) => g.trim().toUpperCase()).filter(Boolean);
+  const explicitClasses = (subject.classIds || []).filter(Boolean);
+
+  if (scope === 'angkatan' || (!scope && gradeLevels.length > 0)) {
+    if (gradeLevels.length === 0) return [];
+    const glSet = new Set(gradeLevels);
+    const matchedByLevel = availableClasses.filter((cls) =>
+      glSet.has(extractExamGradeLevel(cls, schoolClasses))
+    );
+    return Array.from(new Set([...matchedByLevel, ...explicitClasses]));
+  }
+
+  return explicitClasses;
+}
+
+export function doesClassMatchExamSubject(
+  classId: string,
+  subject: ExamSubject | undefined,
+  schoolClasses: SchoolClass[] = []
+): boolean {
+  if (!subject) return true;
+  if (subject.targetScope === 'semua') return true;
+  const gradeLevels = (subject.gradeLevels || []).map((g) => g.trim().toUpperCase()).filter(Boolean);
+  const explicitClasses = (subject.classIds || []).filter(Boolean);
+
+  if (subject.targetScope === 'angkatan' || (!subject.targetScope && gradeLevels.length > 0)) {
+    if (gradeLevels.length === 0 && explicitClasses.length === 0) return true;
+    const stuLevel = extractExamGradeLevel(classId, schoolClasses);
+    return gradeLevels.includes(stuLevel) || explicitClasses.includes(classId);
+  }
+
+  if (explicitClasses.length === 0) return true;
+  return explicitClasses.includes(classId);
+}
+
+export function doesClassMatchExam(
+  classId: string,
+  exam: ExamConfig,
+  subject: ExamSubject | undefined,
+  schoolClasses: SchoolClass[] = []
+): boolean {
+  if (subject && !doesClassMatchExamSubject(classId, subject, schoolClasses)) {
+    return false;
+  }
+  const exLevels = (exam.targetGradeLevels || []).map((g) => g.trim().toUpperCase()).filter(Boolean);
+  const exClasses = (exam.targetClassIds || []).filter(Boolean);
+  if (exLevels.length > 0) {
+    const stuLevel = extractExamGradeLevel(classId, schoolClasses);
+    if (exLevels.includes(stuLevel)) return true;
+    if (exClasses.length > 0) return exClasses.includes(classId);
+    return false;
+  }
+  if (exClasses.length > 0) {
+    return exClasses.includes(classId);
+  }
+  return true;
+}
+
+export function formatSubjectTargetSummary(
+  subject: ExamSubject,
+  availableClasses: string[],
+  schoolClasses: SchoolClass[] = []
+): string {
+  const scope = subject.targetScope;
+  const gradeLevels = (subject.gradeLevels || []).filter(Boolean);
+  const classIds = (subject.classIds || []).filter(Boolean);
+
+  if (scope === 'semua' || (!scope && gradeLevels.length === 0 && classIds.length === 0)) {
+    return 'Semua Angkatan & Kelas';
+  }
+  if (scope === 'angkatan' || (!scope && gradeLevels.length > 0)) {
+    const effective = resolveSubjectEffectiveClassIds(subject, availableClasses, schoolClasses);
+    return `Angkatan ${gradeLevels.join(', ')}${effective.length > 0 ? ` (${effective.length} kelas)` : ''}`;
+  }
+  return `Kelas: ${classIds.join(', ')}`;
+}
+
+
