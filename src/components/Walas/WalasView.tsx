@@ -1,4 +1,4 @@
-import { useState, useMemo } from 'react';
+import { useState, useMemo, useEffect } from 'react';
 import {
   AttendanceCategory,
   AttendanceRecord,
@@ -9,6 +9,7 @@ import {
   User,
 } from '../../types';
 import { getLocalDateStr } from '../../utils/dateUtils';
+import { getUserAllowedMenus } from '../../utils/permissions';
 import { ExportService } from '../../services/exportService';
 import { SemesterRankingView } from '../Ranking/SemesterRankingView';
 import {
@@ -60,6 +61,13 @@ export function WalasView({
 }: WalasViewProps) {
   const [walasSection, setWalasSection] = useState<'presensi' | 'ranking'>('presensi');
   const isSuperAdmin = currentUser.role === 'super_admin';
+  const canAccessRanking =
+    isSuperAdmin || getUserAllowedMenus(currentUser).has('ranking_semester');
+  useEffect(() => {
+    if (!canAccessRanking && walasSection === 'ranking') {
+      setWalasSection('presensi');
+    }
+  }, [canAccessRanking, walasSection]);
   const localToday = getLocalDateStr();
 
   const classes = useMemo(
@@ -285,7 +293,10 @@ export function WalasView({
       </div>
 
       {/* Mode Switcher: Presensi vs Input Ranking Ujian Semester */}
-      {onSaveSemesterRank && onBatchSaveSemesterRanks && onDeleteSemesterRank && (
+      {canAccessRanking &&
+        onSaveSemesterRank &&
+        onBatchSaveSemesterRanks &&
+        onDeleteSemesterRank && (
         <div className="inline-flex flex-wrap bg-slate-100 p-1 rounded-2xl border border-slate-200 gap-1">
           <button
             type="button"
@@ -314,7 +325,8 @@ export function WalasView({
         </div>
       )}
 
-      {walasSection === 'ranking' &&
+      {canAccessRanking &&
+      walasSection === 'ranking' &&
       onSaveSemesterRank &&
       onBatchSaveSemesterRanks &&
       onDeleteSemesterRank ? (

@@ -2039,7 +2039,7 @@ export default function App() {
   const canAccessTab = (tab: string): boolean => {
     if (isSuperAdmin) return tab !== 'dashboard_siswa';
     if (tab === 'ujian_rekap') {
-      return allowedMenus.has('ujian_pantau') || allowedMenus.has('ujian_rekap');
+      return allowedMenus.has('ujian_pantau');
     }
     return allowedMenus.has(tab);
   };
@@ -2703,8 +2703,12 @@ export default function App() {
               schoolClasses={schoolClasses}
               onChangePassword={handleStudentChangePassword}
               onUpdateOwnProfile={handleStudentUpdateOwnProfile}
-              onOpenExam={() => setCurrentTab('ujian')}
-              onOpenRanking={() => setCurrentTab('ranking_semester')}
+              onOpenExam={canAccessTab('ujian') ? () => setCurrentTab('ujian') : undefined}
+              onOpenRanking={
+                canAccessTab('ranking_semester')
+                  ? () => setCurrentTab('ranking_semester')
+                  : undefined
+              }
             />
           )}
 
@@ -2794,10 +2798,16 @@ export default function App() {
               categories={categories}
               attendanceRecords={academicRecords}
               schoolClasses={schoolClasses}
-              semesterRanks={semesterRanks}
-              onSaveSemesterRank={handleSaveSemesterRank}
-              onBatchSaveSemesterRanks={handleBatchSaveSemesterRanks}
-              onDeleteSemesterRank={handleDeleteSemesterRank}
+              semesterRanks={canAccessTab('ranking_semester') ? semesterRanks : undefined}
+              onSaveSemesterRank={
+                canAccessTab('ranking_semester') ? handleSaveSemesterRank : undefined
+              }
+              onBatchSaveSemesterRanks={
+                canAccessTab('ranking_semester') ? handleBatchSaveSemesterRanks : undefined
+              }
+              onDeleteSemesterRank={
+                canAccessTab('ranking_semester') ? handleDeleteSemesterRank : undefined
+              }
               onAddAttendance={handleAddAttendance}
               onSendWhatsApp={handleSendSingleWhatsApp}
               onNavigateRekap={

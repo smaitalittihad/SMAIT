@@ -271,7 +271,7 @@ export function Sidebar({
       return false;
     }
     if (item.id === 'ujian_rekap') {
-      return allowedMenus.has('ujian_pantau') || allowedMenus.has('ujian_rekap');
+      return allowedMenus.has('ujian_pantau');
     }
     return isSuperAdmin || (!item.superAdminOnly && allowedMenus.has(item.id));
   });

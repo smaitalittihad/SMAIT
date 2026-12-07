@@ -18,6 +18,7 @@ import {
   parseYmd,
 } from '../../services/exportService';
 import { extractGradeLevel } from '../Ranking/SemesterRankingView';
+import { getUserAllowedMenus } from '../../utils/permissions';
 import {
   GraduationCap,
   Megaphone,
@@ -74,6 +75,12 @@ export function StudentDashboardView({
   onOpenRanking,
 }: StudentDashboardViewProps) {
   const now = new Date();
+  const allowedMenus = useMemo(
+    () => getUserAllowedMenus(currentUser, portalConfig, studentAccount),
+    [currentUser, portalConfig, studentAccount]
+  );
+  const canOpenExam = allowedMenus.has('ujian') && Boolean(onOpenExam);
+  const canOpenRanking = allowedMenus.has('ranking_semester');
   const [selectedMonth, setSelectedMonth] = useState<number>(now.getMonth() + 1);
   const [selectedYear, setSelectedYear] = useState<number>(now.getFullYear());
   const [selectedCategory, setSelectedCategory] = useState<string>('all');
@@ -267,7 +274,7 @@ export function StudentDashboardView({
         </div>
 
         <div className="flex flex-col sm:flex-row sm:items-center gap-3">
-          {onOpenRanking && (
+          {canOpenRanking && onOpenRanking && (
             <button
               type="button"
               onClick={onOpenRanking}
@@ -277,7 +284,7 @@ export function StudentDashboardView({
               <span>Cek Ranking Semester</span>
             </button>
           )}
-          {onOpenExam && (
+          {canOpenExam && onOpenExam && (
             <button
               type="button"
               onClick={onOpenExam}
@@ -298,8 +305,8 @@ export function StudentDashboardView({
         </div>
       </div>
 
-      {/* Semester Ranking Quick Card (Large Numeral or Belum) */}
-      {(() => {
+      {/* Semester Ranking Quick Card (Large Numeral or Belum) - hidden if ranking_semester is disabled */}
+      {canOpenRanking && (() => {
         const myRanks = semesterRanks
           .filter((r) => r.studentId === student.id)
           .sort((a, b) => (b.updatedAt || '').localeCompare(a.updatedAt || ''));

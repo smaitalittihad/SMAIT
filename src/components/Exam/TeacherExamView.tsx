@@ -494,8 +494,11 @@ export function TeacherExamView({
   ) => {
     if (!isSuperAdmin || !onUpdateUser) return;
     const currentSet = getUserAllowedMenus(targetUser);
-    const nextMenus = currentSet.has(menuId)
-      ? Array.from(currentSet).filter((id) => id !== menuId)
+    const isEnabled = currentSet.has(menuId);
+    const nextMenus = isEnabled
+      ? Array.from(currentSet).filter(
+          (id) => id !== menuId && (menuId !== 'ujian_pantau' || id !== 'ujian_rekap')
+        )
       : [...Array.from(currentSet), menuId];
     await onUpdateUser(targetUser.id, { allowedMenus: nextMenus });
   };
@@ -595,7 +598,7 @@ export function TeacherExamView({
       )}
 
       {/* Bank Soal Tab (Guru sees assigned mapel card + QuestionBankTab; Super Admin manages all questions) */}
-      {effectiveActiveTab === 'bank' && (
+      {canTeacherManageQuestions && effectiveActiveTab === 'bank' && (
         <div className="space-y-4">
           {!isSuperAdmin && (
             <SubjectManagerTab
@@ -626,7 +629,8 @@ export function TeacherExamView({
       )}
 
       {/* Monitoring & Nilai Tab */}
-      {(effectiveActiveTab === 'monitoring' || effectiveActiveTab === 'nilai') && (
+      {canTeacherMonitor &&
+        (effectiveActiveTab === 'monitoring' || effectiveActiveTab === 'nilai') && (
         <div className="space-y-4">
           {!isSuperAdmin && effectiveActiveTab === 'nilai' && (
             <div className={`p-4 rounded-2xl border space-y-3 ${cardBg}`}>
@@ -872,7 +876,7 @@ export function TeacherExamView({
       )}
 
       {/* Exam Schedule List Tab */}
-      {effectiveActiveTab === 'ujian' && (
+      {canTeacherViewSchedule && effectiveActiveTab === 'ujian' && (
         <>
           {!isSuperAdmin && (
             <div className="p-3.5 rounded-xl border border-amber-500/40 bg-amber-500/10 text-xs text-amber-600 font-semibold flex items-center gap-2">

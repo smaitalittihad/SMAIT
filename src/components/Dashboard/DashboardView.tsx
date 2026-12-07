@@ -343,6 +343,34 @@ export function DashboardView({
         </div>
       </div>
 
+      {/* Monitoring Rombel & Pratinjau (Tepat di bawah Kop Dashboard) */}
+      <div className="w-full">
+        <ClassOverview
+          students={scopedStudents}
+          categories={categories}
+          attendanceRecords={scopedRecords}
+          todayDateStr={monitoringDate}
+          externalCategoryId={selectedSessionId}
+          onSelectClass={(cls) => {
+            if (allowedMenus.has('presensi')) {
+              if (onSelectClassFilter) onSelectClassFilter(cls);
+              onNavigate('presensi');
+            } else if (allowedMenus.has('walas')) {
+              onNavigate('walas');
+            }
+          }}
+          onOpenAbsentInput={
+            allowedMenus.has('izin_sakit_alpa')
+              ? onOpenAbsentInput
+              : allowedMenus.has('walas')
+              ? () => onNavigate('walas')
+              : undefined
+          }
+          onQuickMarkAbsent={canAbsentInput ? onQuickMarkAbsent : undefined}
+          onSendWhatsApp={canNotifications ? onSendWhatsApp : undefined}
+        />
+      </div>
+
       {/* Pinned Shared Announcements Strip (shown when at least one announcement is pinned) */}
       {pinnedAnnouncements.length > 0 && (
         <div className="bg-amber-50/80 border border-amber-200 rounded-2xl p-4 space-y-2.5">
@@ -499,34 +527,6 @@ export function DashboardView({
             }
           )}
         </div>
-      </div>
-
-      {/* Monitoring Rombel (Full Width & Moved Up Above Stats) */}
-      <div className="w-full">
-        <ClassOverview
-          students={scopedStudents}
-          categories={categories}
-          attendanceRecords={scopedRecords}
-          todayDateStr={monitoringDate}
-          externalCategoryId={selectedSessionId}
-          onSelectClass={(cls) => {
-            if (allowedMenus.has('presensi')) {
-              if (onSelectClassFilter) onSelectClassFilter(cls);
-              onNavigate('presensi');
-            } else if (allowedMenus.has('walas')) {
-              onNavigate('walas');
-            }
-          }}
-          onOpenAbsentInput={
-            allowedMenus.has('izin_sakit_alpa')
-              ? onOpenAbsentInput
-              : allowedMenus.has('walas')
-              ? () => onNavigate('walas')
-              : undefined
-          }
-          onQuickMarkAbsent={canAbsentInput ? onQuickMarkAbsent : undefined}
-          onSendWhatsApp={canNotifications ? onSendWhatsApp : undefined}
-        />
       </div>
 
       {/* Primary Key Stats Grid */}
