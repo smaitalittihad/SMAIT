@@ -1,6 +1,15 @@
-import { useState, useMemo } from 'react';
-import { Student, LetterheadConfig, AttendanceRecord } from '../../types';
+import { useState, useMemo, useEffect } from 'react';
+import {
+  Student,
+  LetterheadConfig,
+  AttendanceRecord,
+  StudentAccountRecord,
+  ExamAttempt,
+  ExamConfig,
+} from '../../types';
 import { ExportService } from '../../services/exportService';
+import { isStudentAccountOnline } from '../StudentPortal/StudentAccountManagerView';
+import { PRESENCE_STALE_MS, getTabDisplayLabel } from '../../utils/presence';
 import { StudentFormModal } from './StudentFormModal';
 import { BulkImportModal } from './BulkImportModal';
 import { StudentIdCardModal } from '../Scanner/StudentIdCardModal';
@@ -20,6 +29,13 @@ import {
   Calendar,
   GraduationCap,
   X,
+  Radio,
+  Eye,
+  Power,
+  SplitSquareHorizontal,
+  MonitorSmartphone,
+  FileCheck2,
+  Clock,
 } from 'lucide-react';
 
 interface StudentListProps {
@@ -27,6 +43,12 @@ interface StudentListProps {
   availableClasses?: string[];
   letterhead: LetterheadConfig;
   attendanceRecords: AttendanceRecord[];
+  studentAccounts?: Record<string, StudentAccountRecord>;
+  examAttempts?: ExamAttempt[];
+  exams?: ExamConfig[];
+  studentMonitoringEnabled?: boolean;
+  activityRecordingEnabled?: boolean;
+  onToggleStudentMonitoring?: (enabled: boolean) => Promise<void> | void;
   onAddStudent: (data: Omit<Student, 'id' | 'qrCodeData' | 'createdDate'>) => void;
   onUpdateStudent: (id: string, data: Partial<Student>) => void;
   onDeleteStudent: (id: string) => void;
@@ -45,6 +67,12 @@ export function StudentList({
   availableClasses = [],
   letterhead,
   attendanceRecords,
+  studentAccounts = {},
+  examAttempts = [],
+  exams = [],
+  studentMonitoringEnabled = true,
+  activityRecordingEnabled = true,
+  onToggleStudentMonitoring,
   onAddStudent,
   onUpdateStudent,
   onDeleteStudent,
@@ -72,6 +100,15 @@ export function StudentList({
   const [bulkGradNote, setBulkGradNote] = useState(
     () => `Lulus Tahun ${new Date().getFullYear()}`
   );
+  const [monitorSearch, setMonitorSearch] = useState('');
+  const [monitorClassFilter, setMonitorClassFilter] = useState('all');
+  const [monitorOnlyExam, setMonitorOnlyExam] = useState(false);
+  const [nowMs, setNowMs] = useState<number>(() => Date.now());
+
+  useEffect(() => {
+    const timer = setInterval(() => setNowMs(Date.now()), 10_000);
+    return () => clearInterval(timer);
+  }, []);
 
   // Extract unique classes merged with configured classes
   const classes = useMemo(() => {
@@ -107,6 +144,129 @@ export function StudentList({
       return matchSearch && matchClass && matchGender && matchStatus;
     });
   }, [students, searchQuery, selectedClass, selectedGender, selectedStatus]);
+
+  const examById = useMemo(() => {
+    const map = new Map<string, ExamConfig>();
+    exams.forEach((ex) => map.set(ex.id, ex));
+    return map;
+  }, [exams]);
+
+  const activeExamAttemptByStudentId = useMemo(() => {
+    const map = new Map<string, ExamAttempt>();
+    examAttempts.forEach((att) => {
+      if (att.status === 'sedang_mengerjakan' || att.status === 'online') {
+        const prev = map.get(att.studentId);
+        if (!prev || (att.updatedAt || '') > (prev.updatedAt || '')) {
+          map.set(att.studentId, att);
+        }
+      }
+    });
+    return map;
+  }, [examAttempts]);
+
+  const activeOnlineStudents = useMemo(() => {
+    if (!studentMonitoringEnabled) return [];
+    const list: Array<{
+      student: Student;
+      account: StudentAccountRecord;
+      activeSessions: NonNullable<StudentAccountRecord['activeSessions']>[string][];
+      currentTabLabel: string;
+      openedDetail: string;
+      isSplitScreen: boolean;
+      isExamActive: boolean;
+      lastSeenAt?: string;
+    }> = [];
+
+    students.forEach((s) => {
+      if (s.status !== 'aktif') return;
+      const acc = studentAccounts[s.id];
+      if (!isStudentAccountOnline(acc, nowMs)) return;
+
+      const rawSessions = Object.values(acc?.activeSessions || {});
+      const activeSessions = rawSessions
+        .filter((sess) => {
+          if (!sess || !sess.isActive) return false;
+          if (!sess.lastSeenAt) return true;
+          const parsed = Date.parse(sess.lastSeenAt);
+          return Number.isNaN(parsed) ? true : nowMs - parsed <= PRESENCE_STALE_MS;
+        })
+        .sort((a, b) => (b.lastSeenAt || '').localeCompare(a.lastSeenAt || ''));
+
+      const latestSess = activeSessions[0];
+      const currentTabId = latestSess?.currentTab || acc?.currentTab || 'dashboard_siswa';
+      const currentTabLabel =
+        latestSess?.currentTabLabel ||
+        acc?.currentTabLabel ||
+        getTabDisplayLabel(currentTabId);
+
+      const liveAttempt = activeExamAttemptByStudentId.get(s.id);
+      const liveAttemptExam = liveAttempt ? examById.get(liveAttempt.examId) : undefined;
+      const attemptFallbackDetail =
+        currentTabId === 'ujian' && liveAttempt
+          ? `Mengerjakan Ujian: ${liveAttemptExam?.subject || 'Ujian'}${
+              liveAttemptExam?.title ? ` — ${liveAttemptExam.title}` : ''
+            }${
+              liveAttempt.currentQuestionNumber
+                ? ` (Soal No. ${liveAttempt.currentQuestionNumber})`
+                : ''
+            }`
+          : '';
+
+      const openedDetail =
+        latestSess?.currentPageDetail ||
+        acc?.currentPageDetail ||
+        attemptFallbackDetail ||
+        (currentTabId === 'dashboard_siswa'
+          ? 'Beranda Siswa, Presensi & Biodata'
+          : currentTabId === 'ranking_semester'
+          ? 'Melihat Ranking Semester'
+          : currentTabLabel);
+
+      const isSplitScreen =
+        activeSessions.some((sess) => sess.isSplitScreen) || Boolean(acc?.isSplitScreen);
+
+      const isExamActive =
+        currentTabId === 'ujian' || Boolean(liveAttempt);
+
+      list.push({
+        student: s,
+        account: acc,
+        activeSessions,
+        currentTabLabel,
+        openedDetail,
+        isSplitScreen,
+        isExamActive,
+        lastSeenAt: latestSess?.lastSeenAt || acc?.lastSeenAt,
+      });
+    });
+
+    return list.sort((a, b) => a.student.name.localeCompare(b.student.name));
+  }, [
+    studentMonitoringEnabled,
+    students,
+    studentAccounts,
+    nowMs,
+    activeExamAttemptByStudentId,
+    examById,
+  ]);
+
+  const filteredOnlineStudents = useMemo(() => {
+    const q = monitorSearch.trim().toLowerCase();
+    return activeOnlineStudents.filter((item) => {
+      if (monitorClassFilter !== 'all' && item.student.classId !== monitorClassFilter) {
+        return false;
+      }
+      if (monitorOnlyExam && !item.isExamActive) return false;
+      if (!q) return true;
+      return (
+        item.student.name.toLowerCase().includes(q) ||
+        item.student.nis.toLowerCase().includes(q) ||
+        item.student.classId.toLowerCase().includes(q) ||
+        item.openedDetail.toLowerCase().includes(q) ||
+        item.currentTabLabel.toLowerCase().includes(q)
+      );
+    });
+  }, [activeOnlineStudents, monitorSearch, monitorClassFilter, monitorOnlyExam]);
 
   const allFilteredSelected =
     filteredStudents.length > 0 && filteredStudents.every((s) => selectedIds.has(s.id));
@@ -457,6 +617,234 @@ export function StudentList({
             </tbody>
           </table>
         </div>
+      </div>
+
+      {/* Bottom Live Active Student & Open-Page Monitoring Panel (Toggleable ON/OFF) */}
+      <div className="bg-white rounded-2xl border border-slate-200/90 shadow-sm overflow-hidden">
+        <div className="p-4 sm:p-5 border-b border-slate-100 flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-slate-50/70">
+          <div className="flex items-start gap-3">
+            <div
+              className={`p-2.5 rounded-xl shrink-0 ${
+                studentMonitoringEnabled
+                  ? 'bg-emerald-700 text-white shadow-xs'
+                  : 'bg-slate-200 text-slate-500'
+              }`}
+            >
+              <Eye className="w-4 h-4" />
+            </div>
+            <div>
+              <div className="flex flex-wrap items-center gap-2">
+                <h3 className="text-sm sm:text-base font-extrabold text-slate-900">
+                  Pemantauan Siswa Aktif &amp; Halaman yang Dibuka
+                </h3>
+                {studentMonitoringEnabled ? (
+                  <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-emerald-100 text-emerald-800 border border-emerald-200">
+                    <Radio className="w-3 h-3 text-emerald-600 animate-pulse" />
+                    <span>{activeOnlineStudents.length} Siswa Online</span>
+                  </span>
+                ) : (
+                  <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-slate-200 text-slate-600">
+                    <span>Dinonaktifkan</span>
+                  </span>
+                )}
+              </div>
+              <p className="text-xs text-slate-500 mt-0.5">
+                Pantau siswa yang sedang login di portal beserta menu, halaman, dan soal ujian yang sedang dibuka secara real-time.
+              </p>
+            </div>
+          </div>
+
+          {onToggleStudentMonitoring && (
+            <button
+              type="button"
+              onClick={() => onToggleStudentMonitoring(!studentMonitoringEnabled)}
+              className={`inline-flex items-center gap-2 px-3.5 py-2 rounded-xl text-xs font-bold border transition cursor-pointer shrink-0 ${
+                studentMonitoringEnabled
+                  ? 'bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border-emerald-300'
+                  : 'bg-slate-100 hover:bg-slate-200 text-slate-700 border-slate-300'
+              }`}
+            >
+              <Power
+                className={`w-3.5 h-3.5 ${
+                  studentMonitoringEnabled ? 'text-emerald-600' : 'text-slate-500'
+                }`}
+              />
+              <span>
+                Pemantauan: {studentMonitoringEnabled ? 'Aktif (Klik Matikan)' : 'Nonaktif (Klik Hidupkan)'}
+              </span>
+            </button>
+          )}
+        </div>
+
+        {!studentMonitoringEnabled ? (
+          <div className="p-8 text-center space-y-3">
+            <Power className="w-9 h-9 text-slate-300 mx-auto" />
+            <div className="space-y-1">
+              <p className="text-sm font-bold text-slate-700">
+                Pemantauan Siswa Aktif Dinonaktifkan
+              </p>
+              <p className="text-xs text-slate-500 max-w-md mx-auto">
+                Pelacakan menu dan halaman yang dibuka siswa sedang dimatikan. Aktifkan kembali kapan saja melalui tombol di kanan atas panel ini.
+              </p>
+            </div>
+            {onToggleStudentMonitoring && (
+              <button
+                type="button"
+                onClick={() => onToggleStudentMonitoring(true)}
+                className="inline-flex items-center gap-1.5 px-4 py-2 bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-bold rounded-xl shadow-xs transition cursor-pointer"
+              >
+                <Power className="w-3.5 h-3.5" />
+                <span>Aktifkan Pemantauan Siswa</span>
+              </button>
+            )}
+          </div>
+        ) : (
+          <div className="p-4 sm:p-5 space-y-4">
+            {!activityRecordingEnabled && (
+              <div className="px-3.5 py-2.5 rounded-xl bg-amber-50 border border-amber-200 text-[11px] font-semibold text-amber-900">
+                Catatan: Perekaman log aktivitas di Kelola Admin saat ini dimatikan, namun status siswa online dan halaman yang sedang dibuka tetap dipantau di sini selama fitur ini Aktif.
+              </div>
+            )}
+
+            <div className="grid grid-cols-1 md:grid-cols-12 gap-2.5 items-center">
+              <div className="md:col-span-5 relative">
+                <Search className="w-4 h-4 text-slate-400 absolute left-3 top-2.5" />
+                <input
+                  type="text"
+                  value={monitorSearch}
+                  onChange={(e) => setMonitorSearch(e.target.value)}
+                  placeholder="Cari nama siswa, NIS, atau halaman yang dibuka..."
+                  className="w-full pl-9 pr-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs focus:bg-white focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                />
+              </div>
+              <div className="md:col-span-4">
+                <select
+                  value={monitorClassFilter}
+                  onChange={(e) => setMonitorClassFilter(e.target.value)}
+                  className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-semibold text-slate-700 focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                >
+                  <option value="all">Semua Kelas ({activeOnlineStudents.length} aktif)</option>
+                  {classes.map((cls) => (
+                    <option key={cls} value={cls}>
+                      Kelas {cls}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div className="md:col-span-3 flex items-center justify-end">
+                <button
+                  type="button"
+                  onClick={() => setMonitorOnlyExam((v) => !v)}
+                  className={`w-full px-3 py-2 rounded-xl border text-xs font-bold transition cursor-pointer flex items-center justify-center gap-1.5 ${
+                    monitorOnlyExam
+                      ? 'bg-indigo-600 text-white border-indigo-600'
+                      : 'bg-slate-50 hover:bg-slate-100 text-slate-700 border-slate-200'
+                  }`}
+                >
+                  <FileCheck2 className="w-3.5 h-3.5" />
+                  <span>{monitorOnlyExam ? 'Semua Halaman' : 'Filter Menu Ujian'}</span>
+                </button>
+              </div>
+            </div>
+
+            {filteredOnlineStudents.length === 0 ? (
+              <div className="py-8 px-4 text-center rounded-xl bg-slate-50 border border-dashed border-slate-200 space-y-1.5">
+                <Users className="w-8 h-8 text-slate-300 mx-auto" />
+                <p className="text-xs font-bold text-slate-600">
+                  {activeOnlineStudents.length === 0
+                    ? 'Belum ada siswa yang sedang aktif membuka portal saat ini.'
+                    : 'Tidak ada siswa aktif yang cocok dengan filter.'}
+                </p>
+              </div>
+            ) : (
+              <div className="overflow-x-auto border border-slate-200 rounded-xl">
+                <table className="w-full text-left text-xs">
+                  <thead className="bg-slate-50 text-slate-600 font-bold uppercase tracking-wider border-b border-slate-200">
+                    <tr>
+                      <th className="py-2.5 px-3">Siswa &amp; Kelas</th>
+                      <th className="py-2.5 px-3">Menu &amp; Halaman yang Dibuka</th>
+                      <th className="py-2.5 px-3">Perangkat &amp; Sesi</th>
+                      <th className="py-2.5 px-3 text-right">Aktif Terakhir</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {filteredOnlineStudents.map((item) => (
+                      <tr key={item.student.id} className="hover:bg-emerald-50/30 transition">
+                        <td className="py-2.5 px-3">
+                          <div className="flex items-center gap-2">
+                            <span className="w-2.5 h-2.5 rounded-full bg-emerald-500 animate-pulse shrink-0" />
+                            <div>
+                              <p className="font-bold text-slate-900">{item.student.name}</p>
+                              <p className="text-[11px] font-mono text-slate-500">
+                                NIS {item.student.nis} · Kelas {item.student.classId}
+                              </p>
+                            </div>
+                          </div>
+                        </td>
+                        <td className="py-2.5 px-3">
+                          <div className="space-y-1">
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <span
+                                className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-bold border ${
+                                  item.isExamActive
+                                    ? 'bg-indigo-50 text-indigo-800 border-indigo-200'
+                                    : 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                                }`}
+                              >
+                                <Eye className="w-3 h-3" />
+                                <span>{item.currentTabLabel}</span>
+                              </span>
+                              {item.isSplitScreen && (
+                                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-bold bg-amber-100 text-amber-800 border border-amber-300">
+                                  <SplitSquareHorizontal className="w-3 h-3" />
+                                  <span>Membagi Layar</span>
+                                </span>
+                              )}
+                            </div>
+                            <p className="text-[11px] text-slate-700 font-medium">
+                              Dibuka: <b>{item.openedDetail}</b>
+                            </p>
+                          </div>
+                        </td>
+                        <td className="py-2.5 px-3">
+                          {item.activeSessions.length > 0 ? (
+                            <div className="flex flex-wrap gap-1">
+                              {item.activeSessions.map((sess) => (
+                                <span
+                                  key={sess.sessionId}
+                                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-slate-100 border border-slate-200 text-[10px] font-mono text-slate-700"
+                                >
+                                  <MonitorSmartphone className="w-3 h-3 text-emerald-600" />
+                                  <span>{sess.deviceLabel}</span>
+                                </span>
+                              ))}
+                            </div>
+                          ) : (
+                            <span className="text-[11px] text-slate-400">Sesi Portal Aktif</span>
+                          )}
+                        </td>
+                        <td className="py-2.5 px-3 text-right font-mono text-[11px] text-slate-500 whitespace-nowrap">
+                          <span className="inline-flex items-center gap-1">
+                            <Clock className="w-3 h-3 text-emerald-600" />
+                            <span>
+                              {item.lastSeenAt
+                                ? new Date(item.lastSeenAt).toLocaleTimeString('id-ID', {
+                                    hour: '2-digit',
+                                    minute: '2-digit',
+                                    second: '2-digit',
+                                  })
+                                : 'Sekarang'}
+                            </span>
+                          </span>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </div>
+        )}
       </div>
 
       {/* Modal Add / Edit */}

@@ -15,7 +15,6 @@ export const TAB_DISPLAY_LABELS: Record<string, string> = {
   student_admin: 'Pengaturan Akun Siswa',
   student_announcements: 'Pengumuman Dashboard Siswa',
   database: 'Database & Upload Bersama',
-  drive: 'Arsip Google Drive',
   siswa: 'Pengelolaan Siswa',
   kelas: 'Kelola Kelas & Wali Kelas',
   kategori: 'Kategori & Jadwal Sesi',

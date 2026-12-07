@@ -1262,6 +1262,10 @@ export const FirestoreService = {
     studentId: string,
     presence: {
       isOnline: boolean;
+      isSplitScreen?: boolean;
+      currentTab?: string;
+      currentTabLabel?: string;
+      currentPageDetail?: string;
       lastSeenAt: string;
       lastLoginAt?: string;
       activeSessionId?: string;
@@ -1292,6 +1296,10 @@ export const FirestoreService = {
     studentId: string,
     presence: {
       isOnline: boolean;
+      isSplitScreen?: boolean;
+      currentTab?: string;
+      currentTabLabel?: string;
+      currentPageDetail?: string;
       lastSeenAt: string;
       activeSessionId?: string;
       sessionId?: string;
@@ -1309,6 +1317,22 @@ export const FirestoreService = {
     };
     const masks = ['id', 'studentId', 'isOnline', 'lastSeenAt', '_kind'];
 
+    if (presence.isSplitScreen !== undefined) {
+      payload.isSplitScreen = presence.isSplitScreen;
+      masks.push('isSplitScreen');
+    }
+    if (presence.currentTab !== undefined) {
+      payload.currentTab = presence.currentTab;
+      masks.push('currentTab');
+    }
+    if (presence.currentTabLabel !== undefined) {
+      payload.currentTabLabel = presence.currentTabLabel;
+      masks.push('currentTabLabel');
+    }
+    if (presence.currentPageDetail !== undefined) {
+      payload.currentPageDetail = presence.currentPageDetail;
+      masks.push('currentPageDetail');
+    }
     if (presence.activeSessionId) {
       payload.activeSessionId = presence.activeSessionId;
       masks.push('activeSessionId');

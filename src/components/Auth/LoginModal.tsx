@@ -34,14 +34,14 @@ const PRIMARY_ADMIN_EMAIL = 'alkis.saputra48@guru.sma.belajar.id';
 const PRIMARY_ALKIS_DIGEST = '1485345f298cbc9e7381a18f4d08710fd30e67da5f0613d713ad97d87d2a1f46';
 
 interface LoginModalProps {
-  onLoginSuccess: (user: User, driveToken?: string) => void;
+  onLoginSuccess: (user: User) => void;
   onRegisterUser?: (user: User) => Promise<void> | void;
   onRegisterStudent?: (payload: {
     existingStudent?: Student;
     newStudentData?: Omit<Student, 'id' | 'qrCodeData' | 'createdDate'>;
     passwordHash: string;
   }) => Promise<Student | void> | Student | void;
-  onGoogleAdminLogin?: () => Promise<{ email: string; accessToken: string } | null>;
+  onGoogleAdminLogin?: () => Promise<{ email: string } | null>;
   users: User[];
   students?: Student[];
   studentAccounts?: Record<string, StudentAccountRecord>;
@@ -584,16 +584,13 @@ export function LoginModal({
         return;
       }
 
-      onLoginSuccess(
-        {
-          ...matchedUser,
-          email: res.email,
-          isAdmin: true,
-          approvalStatus: 'approved',
-          lastLoginAt: new Date().toISOString(),
-        },
-        res.accessToken || undefined
-      );
+      onLoginSuccess({
+        ...matchedUser,
+        email: res.email,
+        isAdmin: true,
+        approvalStatus: 'approved',
+        lastLoginAt: new Date().toISOString(),
+      });
     } catch (err) {
       console.error('Google Admin login error:', err);
       setErrorMsg('Gagal melakukan verifikasi akun Google. Pastikan popup browser diizinkan.');

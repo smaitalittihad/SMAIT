@@ -3,7 +3,6 @@ import {
   getAuth,
   GoogleAuthProvider,
   signInWithPopup,
-  onAuthStateChanged,
   User as FirebaseUser,
 } from 'firebase/auth';
 import { getFirestore, doc, getDocFromServer } from 'firebase/firestore';
@@ -19,83 +18,15 @@ const firestoreDatabaseId =
 export const db = getFirestore(app, firestoreDatabaseId);
 export const auth = getAuth(app);
 
-// Google Workspace Drive OAuth Scopes
-export const SCOPES = [
-  'https://www.googleapis.com/auth/drive',
-  'https://www.googleapis.com/auth/drive.activity',
-  'https://www.googleapis.com/auth/drive.activity.readonly',
-  'https://www.googleapis.com/auth/drive.appdata',
-  'https://www.googleapis.com/auth/drive.apps.readonly',
-  'https://www.googleapis.com/auth/drive.file',
-  'https://www.googleapis.com/auth/drive.install',
-  'https://www.googleapis.com/auth/drive.meet.readonly',
-  'https://www.googleapis.com/auth/drive.metadata',
-  'https://www.googleapis.com/auth/drive.metadata.readonly',
-  'https://www.googleapis.com/auth/drive.photos.readonly',
-  'https://www.googleapis.com/auth/drive.readonly',
-  'https://www.googleapis.com/auth/drive.scripts',
-];
-
-const googleProvider = new GoogleAuthProvider();
-SCOPES.forEach((scope) => googleProvider.addScope(scope));
-googleProvider.setCustomParameters({ prompt: 'consent' });
-
 const adminGoogleProvider = new GoogleAuthProvider();
 adminGoogleProvider.setCustomParameters({ prompt: 'select_account' });
-
-// In-memory access token cache (never stored in localStorage/sessionStorage)
-let isSigningIn = false;
-let cachedAccessToken: string | null = null;
-
-export const initDriveAuth = (
-  onAuthSuccess?: (user: FirebaseUser, token: string) => void,
-  onAuthFailure?: () => void
-) => {
-  return onAuthStateChanged(auth, (user: FirebaseUser | null) => {
-    if (user) {
-      if (cachedAccessToken) {
-        if (onAuthSuccess) onAuthSuccess(user, cachedAccessToken);
-      } else if (!isSigningIn) {
-        cachedAccessToken = null;
-        if (onAuthFailure) onAuthFailure();
-      }
-    } else {
-      cachedAccessToken = null;
-      if (onAuthFailure) onAuthFailure();
-    }
-  });
-};
-
-export const googleSignInForDrive = async (): Promise<{
-  user: FirebaseUser;
-  accessToken: string;
-} | null> => {
-  try {
-    isSigningIn = true;
-    const result = await signInWithPopup(auth, googleProvider);
-    const credential = GoogleAuthProvider.credentialFromResult(result);
-    if (!credential?.accessToken) {
-      throw new Error('Gagal mendapatkan token akses Google Drive.');
-    }
-    cachedAccessToken = credential.accessToken;
-    return { user: result.user, accessToken: cachedAccessToken };
-  } catch (error) {
-    console.error('Google Sign-In error:', error);
-    throw error;
-  } finally {
-    isSigningIn = false;
-  }
-};
 
 export const googleSignInForAdmin = async (): Promise<{
   user: FirebaseUser;
   email: string;
-  accessToken?: string;
 } | null> => {
   try {
-    isSigningIn = true;
     const result = await signInWithPopup(auth, adminGoogleProvider);
-    const credential = GoogleAuthProvider.credentialFromResult(result);
     const email = result.user.email || result.user.providerData?.[0]?.email || '';
     if (!email) {
       throw new Error('Email akun Google tidak ditemukan.');
@@ -103,27 +34,11 @@ export const googleSignInForAdmin = async (): Promise<{
     return {
       user: result.user,
       email,
-      accessToken: credential?.accessToken || undefined,
     };
   } catch (error) {
     console.error('Google Admin Sign-In error:', error);
     throw error;
-  } finally {
-    isSigningIn = false;
   }
-};
-
-export const getDriveAccessToken = (): string | null => {
-  return cachedAccessToken;
-};
-
-export const clearDriveAccessToken = () => {
-  cachedAccessToken = null;
-};
-
-export const logoutDriveAuth = async () => {
-  await auth.signOut();
-  cachedAccessToken = null;
 };
 
 export enum OperationType {

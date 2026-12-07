@@ -43,6 +43,9 @@ import {
   AlertOctagon,
   Volume2,
   VolumeX,
+  BellOff,
+  Radio,
+  PauseCircle,
 } from 'lucide-react';
 
 export function isUserCurrentlyOnline(
@@ -61,7 +64,11 @@ interface UserManagementProps {
   currentUser: User;
   presenceAlerts?: AdminPresenceAlert[];
   proctorSoundEnabled?: boolean;
+  adminNotificationsEnabled?: boolean;
+  activityRecordingEnabled?: boolean;
   onToggleProctorSound?: () => void;
+  onToggleAdminNotifications?: () => void;
+  onToggleActivityRecording?: () => void;
   onMarkAlertsRead?: () => void;
   onClearAlerts?: () => void;
   onAddUser: (u: User) => Promise<void> | void;
@@ -81,7 +88,11 @@ export function UserManagement({
   currentUser,
   presenceAlerts = [],
   proctorSoundEnabled = true,
+  adminNotificationsEnabled = true,
+  activityRecordingEnabled = true,
   onToggleProctorSound,
+  onToggleAdminNotifications,
+  onToggleActivityRecording,
   onMarkAlertsRead,
   onClearAlerts,
   onAddUser,
@@ -982,26 +993,77 @@ export function UserManagement({
             </div>
           </div>
           <div className="flex flex-wrap items-center gap-2">
+            {onToggleAdminNotifications && (
+              <button
+                type="button"
+                onClick={onToggleAdminNotifications}
+                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border text-[11px] font-bold cursor-pointer transition ${
+                  adminNotificationsEnabled
+                    ? 'bg-emerald-50 text-emerald-800 border-emerald-300 hover:bg-emerald-100'
+                    : 'bg-rose-50 text-rose-700 border-rose-200 hover:bg-rose-100'
+                }`}
+                title="Hidupkan atau matikan popup notifikasi real-time admin"
+              >
+                {adminNotificationsEnabled ? (
+                  <Bell className="w-3.5 h-3.5 text-emerald-600" />
+                ) : (
+                  <BellOff className="w-3.5 h-3.5 text-rose-500" />
+                )}
+                <span>Notifikasi: {adminNotificationsEnabled ? 'Hidup' : 'Mati'}</span>
+              </button>
+            )}
+
+            {onToggleActivityRecording && (
+              <button
+                type="button"
+                onClick={onToggleActivityRecording}
+                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border text-[11px] font-bold cursor-pointer transition ${
+                  activityRecordingEnabled
+                    ? 'bg-sky-50 text-sky-900 border-sky-300 hover:bg-sky-100'
+                    : 'bg-slate-100 text-slate-600 border-slate-300 hover:bg-slate-200'
+                }`}
+                title="Hidupkan atau matikan perekaman log aktivitas dan deteksi sesi"
+              >
+                {activityRecordingEnabled ? (
+                  <Radio className="w-3.5 h-3.5 text-rose-600 animate-pulse" />
+                ) : (
+                  <PauseCircle className="w-3.5 h-3.5 text-slate-500" />
+                )}
+                <span>Perekaman: {activityRecordingEnabled ? 'Hidup' : 'Mati'}</span>
+              </button>
+            )}
+
             {onToggleProctorSound && (
               <button
                 type="button"
                 onClick={onToggleProctorSound}
-                className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-[11px] font-bold cursor-pointer transition ${
-                  proctorSoundEnabled
+                className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-[11px] font-bold cursor-pointer transition ${
+                  proctorSoundEnabled && adminNotificationsEnabled
                     ? 'bg-amber-50 text-amber-800 border-amber-300'
                     : 'bg-slate-100 text-slate-600 border-slate-200'
                 }`}
               >
-                {proctorSoundEnabled ? (
+                {proctorSoundEnabled && adminNotificationsEnabled ? (
                   <Volume2 className="w-3.5 h-3.5 text-amber-600" />
                 ) : (
                   <VolumeX className="w-3.5 h-3.5 text-slate-400" />
                 )}
-                <span>{proctorSoundEnabled ? 'Suara Sensor Aktif' : 'Suara Senyap'}</span>
+                <span>
+                  {proctorSoundEnabled && adminNotificationsEnabled
+                    ? 'Suara Sensor Aktif'
+                    : 'Suara Senyap'}
+                </span>
               </button>
             )}
-            <span className="text-[11px] font-bold text-emerald-700 bg-emerald-50 border border-emerald-200 px-2.5 py-1 rounded-lg">
-              Sensor Ketat Real-Time
+
+            <span
+              className={`text-[11px] font-bold px-2.5 py-1.5 rounded-lg border ${
+                activityRecordingEnabled
+                  ? 'text-emerald-700 bg-emerald-50 border-emerald-200'
+                  : 'text-slate-600 bg-slate-100 border-slate-200'
+              }`}
+            >
+              {activityRecordingEnabled ? 'Sensor Ketat Real-Time' : 'Perekaman Nonaktif'}
             </span>
           </div>
         </div>
@@ -1211,6 +1273,26 @@ export function UserManagement({
               )}
             </div>
           </div>
+
+          {!activityRecordingEnabled && (
+            <div className="px-4 py-2.5 bg-amber-50 border-b border-amber-200 text-[11px] font-semibold text-amber-900 flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <PauseCircle className="w-4 h-4 text-amber-600 shrink-0" />
+                <span>
+                  Perekaman aktivitas sedang dimatikan. Aktivitas pindah tab, keluar browser, atau split-screen baru tidak direkam ke log.
+                </span>
+              </div>
+              {onToggleActivityRecording && (
+                <button
+                  type="button"
+                  onClick={onToggleActivityRecording}
+                  className="px-2.5 py-1 rounded-lg bg-amber-600 hover:bg-amber-700 text-white text-[10px] font-bold shrink-0 cursor-pointer"
+                >
+                  Hidupkan Perekaman
+                </button>
+              )}
+            </div>
+          )}
 
           {filteredAlerts.length === 0 ? (
             <div className="p-6 text-center text-xs text-slate-500">

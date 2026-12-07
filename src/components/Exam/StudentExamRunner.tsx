@@ -55,6 +55,7 @@ interface StudentExamRunnerProps {
   questions: ExamQuestion[];
   attempts: ExamAttempt[];
   onSaveAttempt: (attempt: ExamAttempt) => Promise<void>;
+  onActivityChange?: (detail: string) => void;
 }
 
 const OPTION_LETTERS = ['A', 'B', 'C', 'D', 'E'];
@@ -68,6 +69,7 @@ export function StudentExamRunner({
   questions,
   attempts,
   onSaveAttempt,
+  onActivityChange,
 }: StudentExamRunnerProps) {
   const [phase, setPhase] = useState<'list' | 'instructions' | 'active' | 'finished'>('list');
   const [selectedExamId, setSelectedExamId] = useState<string>('');
@@ -984,6 +986,27 @@ export function StudentExamRunner({
     }
     setPhase('active');
   };
+
+  useEffect(() => {
+    if (!onActivityChange) return;
+    if (phase === 'list') {
+      onActivityChange('Daftar Ujian Online');
+      return;
+    }
+    if (phase === 'instructions' && selectedExam) {
+      onActivityChange(`Persiapan Ujian: ${selectedExam.subject} — ${selectedExam.title}`);
+      return;
+    }
+    if (phase === 'active' && selectedExam) {
+      onActivityChange(
+        `Mengerjakan Ujian: ${selectedExam.subject} — ${selectedExam.title} (Soal No. ${currentIdx + 1})`
+      );
+      return;
+    }
+    if (phase === 'finished' && selectedExam) {
+      onActivityChange(`Hasil Ujian: ${selectedExam.subject} — ${selectedExam.title}`);
+    }
+  }, [phase, selectedExam, currentIdx, onActivityChange]);
 
   if (!student) {
     return (

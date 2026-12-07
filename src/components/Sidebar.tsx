@@ -12,7 +12,6 @@ import {
   Server,
   ShieldCheck,
   X,
-  HardDrive,
   Database,
   UserMinus,
   PanelLeftClose,
@@ -45,7 +44,6 @@ interface SidebarProps {
   pinnedAnnouncementsCount?: number;
   activeExamsCount?: number;
   liveExamAlertsCount?: number;
-  isDriveConnected?: boolean;
 }
 
 export function Sidebar({
@@ -64,7 +62,6 @@ export function Sidebar({
   pinnedAnnouncementsCount = 0,
   activeExamsCount = 0,
   liveExamAlertsCount = 0,
-  isDriveConnected = false,
 }: SidebarProps) {
   const isSuperAdmin = currentUser.role === 'super_admin';
   const allowedMenus = getUserAllowedMenus(currentUser, studentPortalConfig, studentAccount);
@@ -140,13 +137,6 @@ export function Sidebar({
       label: 'Database & Upload Bersama',
       icon: <Database className="w-4 h-4 text-teal-400" />,
       badge: 'Sync',
-      superAdminOnly: false,
-    },
-    {
-      id: 'drive',
-      label: 'Arsip Google Drive',
-      icon: <HardDrive className="w-4 h-4 text-blue-400" />,
-      badge: isDriveConnected ? 'Aktif' : undefined,
       superAdminOnly: false,
     },
     {

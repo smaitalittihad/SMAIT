@@ -13,7 +13,6 @@ import {
 } from '../../services/exportService';
 import { LetterheadEditorModal } from './LetterheadEditorModal';
 import { StudentAnnualRecapModal } from './StudentAnnualRecapModal';
-import { GoogleDriveService } from '../../services/googleDriveService';
 import {
   FileSpreadsheet,
   FileText,
@@ -25,8 +24,6 @@ import {
   TrendingUp,
   Settings2,
   ExternalLink,
-  HardDrive,
-  CheckCircle2,
   CheckSquare,
   Square,
   User,
@@ -41,8 +38,6 @@ interface MonthlyRecapMatrixProps {
   categories: AttendanceCategory[];
   letterhead: LetterheadConfig;
   onUpdateLetterhead: (letterhead: LetterheadConfig) => void;
-  driveAccessToken?: string | null;
-  onOpenDriveTab?: () => void;
   userRole?: string;
   lockedClassId?: string;
 }
@@ -56,8 +51,6 @@ export function MonthlyRecapMatrix({
   categories,
   letterhead,
   onUpdateLetterhead,
-  driveAccessToken,
-  onOpenDriveTab,
   userRole = 'super_admin',
   lockedClassId,
 }: MonthlyRecapMatrixProps) {
@@ -94,8 +87,6 @@ export function MonthlyRecapMatrix({
 
   const [isLetterheadModalOpen, setIsLetterheadModalOpen] = useState(false);
   const [selectedStudentForYear, setSelectedStudentForYear] = useState<Student | null>(null);
-  const [isSavingDrive, setIsSavingDrive] = useState(false);
-  const [driveSaveStatus, setDriveSaveStatus] = useState<string | null>(null);
 
   const [exportOptions, setExportOptions] = useState<ExportCustomOptions>({
     includeNis: true,
@@ -458,43 +449,6 @@ export function MonthlyRecapMatrix({
     );
   };
 
-  const handleSavePdfToDrive = async () => {
-    if (!driveAccessToken) {
-      if (onOpenDriveTab) onOpenDriveTab();
-      return;
-    }
-    setIsSavingDrive(true);
-    setDriveSaveStatus(null);
-    try {
-      const folder = await GoogleDriveService.ensureSchoolFolder(driveAccessToken);
-      const { blob, fileName } = ExportService.createMonthlyRecapPdfBlob(
-        filteredStudents,
-        records,
-        selectedYear,
-        selectedMonth,
-        effectiveClass === 'all' ? 'Semua Kelas' : effectiveClass,
-        activeCategoryName,
-        letterhead,
-        exportOptions,
-        selectedCategory,
-        selectedVisibleIds.length > 0 ? selectedVisibleIds : undefined
-      );
-      await GoogleDriveService.uploadFile(driveAccessToken, {
-        fileName,
-        mimeType: 'application/pdf',
-        blob,
-        parentFolderId: folder.id,
-      });
-      setDriveSaveStatus(`Laporan "${fileName}" berhasil diarsipkan ke Google Drive.`);
-    } catch (err) {
-      setDriveSaveStatus(
-        err instanceof Error ? err.message : 'Gagal menyimpan laporan ke Google Drive.'
-      );
-    } finally {
-      setIsSavingDrive(false);
-    }
-  };
-
   const daysInSelectedMonth = useMemo(
     () => new Date(selectedYear, selectedMonth, 0).getDate(),
     [selectedYear, selectedMonth]
@@ -535,17 +489,6 @@ export function MonthlyRecapMatrix({
               >
                 <Settings2 className="w-4 h-4 text-emerald-700" />
                 <span>Edit Kop &amp; Kolom</span>
-              </button>
-            )}
-
-            {isSuperAdmin && (
-              <button
-                onClick={handleSavePdfToDrive}
-                disabled={isSavingDrive}
-                className="flex items-center gap-1.5 px-3.5 py-2 bg-blue-50 hover:bg-blue-100 text-blue-800 border border-blue-200 font-bold text-xs rounded-xl transition cursor-pointer disabled:opacity-50"
-              >
-                <HardDrive className="w-4 h-4 text-blue-600" />
-                <span>{isSavingDrive ? 'Menyimpan...' : 'Simpan ke Drive'}</span>
               </button>
             )}
 
@@ -639,13 +582,6 @@ export function MonthlyRecapMatrix({
           </div>
         </div>
       </div>
-
-      {driveSaveStatus && (
-        <div className="p-3.5 rounded-2xl bg-blue-50 border border-blue-200 text-blue-900 text-xs font-semibold flex items-center gap-2">
-          <CheckCircle2 className="w-4 h-4 text-blue-600 flex-shrink-0" />
-          <span>{driveSaveStatus}</span>
-        </div>
-      )}
 
       {/* ======================================================= */}
       {/* VIEW 1: MATRIKS BULANAN (1-31) + MASSAL CEKLIS EXPORT   */}

@@ -39,6 +39,7 @@ interface ExamPortalViewProps {
   onDeleteAttempt: (attemptId: string) => Promise<void>;
   onUpdateUser?: (id: string, data: Partial<User>) => Promise<void> | void;
   onSaveStudentPortalConfig?: (cfg: StudentPortalConfig) => Promise<void> | void;
+  onStudentActivityChange?: (detail: string) => void;
 }
 
 export function ExamPortalView({
@@ -66,6 +67,7 @@ export function ExamPortalView({
   onDeleteAttempt,
   onUpdateUser,
   onSaveStudentPortalConfig,
+  onStudentActivityChange,
 }: ExamPortalViewProps) {
   if (currentUser.role === 'siswa') {
     const student = students.find((s) => s.id === currentUser.studentId) || null;
@@ -79,6 +81,7 @@ export function ExamPortalView({
         questions={questions}
         attempts={attempts}
         onSaveAttempt={onSaveAttempt}
+        onActivityChange={onStudentActivityChange}
       />
     );
   }

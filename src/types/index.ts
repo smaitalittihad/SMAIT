@@ -8,6 +8,7 @@ export interface UserSessionInfo {
   screenInfo?: string;
   currentTab?: string;
   currentTabLabel?: string;
+  currentPageDetail?: string;
   lastSeenAt: string;
 }
 
@@ -266,6 +267,10 @@ export interface StudentAccountRecord {
   isCustomPassword?: boolean;
   allowedMenus?: string[]; // optional per-student menu overrides
   isOnline?: boolean;
+  isSplitScreen?: boolean;
+  currentTab?: string;
+  currentTabLabel?: string;
+  currentPageDetail?: string;
   lastLoginAt?: string;
   lastSeenAt?: string;
   activeSessionId?: string;
@@ -276,6 +281,9 @@ export interface StudentAccountRecord {
 export interface StudentPortalConfig {
   editableFields: StudentEditableField[];
   allowedStudentMenus?: string[]; // menus enabled for all siswa by admin/super_admin
+  adminNotificationsEnabled?: boolean;
+  activityRecordingEnabled?: boolean;
+  studentMonitoringEnabled?: boolean;
   globalAnnouncementTitle?: string;
   globalAnnouncementContent?: string;
   globalAnnouncementUpdatedAt?: string;

@@ -55,12 +55,8 @@ import {
 } from 'lucide-react';
 import {
   testFirestoreConnection,
-  initDriveAuth,
-  googleSignInForDrive,
   googleSignInForAdmin,
-  logoutDriveAuth,
 } from './lib/firebase';
-import type { User as FirebaseUser } from 'firebase/auth';
 
 import { Navbar } from './components/Navbar';
 import { Sidebar } from './components/Sidebar';
@@ -69,7 +65,6 @@ import { QrScannerView } from './components/Scanner/QrScannerView';
 import { AttendanceTable } from './components/Attendance/AttendanceTable';
 import { ManualAttendanceModal } from './components/Attendance/ManualAttendanceModal';
 import { MonthlyRecapMatrix } from './components/Recap/MonthlyRecapMatrix';
-import { GoogleDriveView } from './components/Drive/GoogleDriveView';
 import { StudentList } from './components/Students/StudentList';
 import { CategoryManager } from './components/Categories/CategoryManager';
 import { ParentNotificationCenter } from './components/Notifications/ParentNotificationCenter';
@@ -146,12 +141,11 @@ export default function App() {
     }
   });
 
-  // Google Drive OAuth States (in-memory access token only)
-  const [driveUser, setDriveUser] = useState<FirebaseUser | null>(null);
-  const [driveAccessToken, setDriveAccessToken] = useState<string | null>(null);
-  const [isDriveLoggingIn, setIsDriveLoggingIn] = useState<boolean>(false);
-
   const todayStr = getLocalDateStr();
+  const adminNotificationsEnabled = studentPortalConfig.adminNotificationsEnabled !== false;
+  const activityRecordingEnabled = studentPortalConfig.activityRecordingEnabled !== false;
+  const studentMonitoringEnabled = studentPortalConfig.studentMonitoringEnabled !== false;
+
   const sessionIdRef = useRef(`sess_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`);
   const deviceLabelRef = useRef(getDeviceLabel());
   const currentUserRef = useRef<User | null>(currentUser);
@@ -160,11 +154,15 @@ export default function App() {
   usersRef.current = users;
   const studentAccountsRef = useRef<Record<string, StudentAccountRecord>>(studentAccounts);
   studentAccountsRef.current = studentAccounts;
-  const isDriveLoggingInRef = useRef<boolean>(isDriveLoggingIn);
-  isDriveLoggingInRef.current = isDriveLoggingIn;
   const isPrintingRef = useRef<boolean>(false);
   const proctorSoundRef = useRef<boolean>(proctorSoundEnabled);
   proctorSoundRef.current = proctorSoundEnabled;
+  const activityRecordingEnabledRef = useRef<boolean>(activityRecordingEnabled);
+  activityRecordingEnabledRef.current = activityRecordingEnabled;
+  const studentMonitoringEnabledRef = useRef<boolean>(studentMonitoringEnabled);
+  studentMonitoringEnabledRef.current = studentMonitoringEnabled;
+  const studentPageDetailRef = useRef<string>('');
+  const lastStudentDetailSyncAtRef = useRef<number>(0);
   const lastChimedAlertIdRef = useRef<string>('');
 
   const lastVisibilityActiveRef = useRef<boolean>(true);
@@ -188,6 +186,7 @@ export default function App() {
         keepalive?: boolean;
       }
     ) => {
+      if (!activityRecordingEnabledRef.current) return;
       if (targetUser.role === 'super_admin' || targetUser.role === 'siswa') return;
       const now = Date.now();
       const dedupeKey = `${targetUser.id}:${type}`;
@@ -259,14 +258,27 @@ export default function App() {
           : detectSplitScreen();
       const activeTabId = effectiveTabRef.current || 'dashboard';
       const activeTabLabel = getTabDisplayLabel(activeTabId);
+      const activePageDetail =
+        userObj.role === 'siswa'
+          ? studentMonitoringEnabledRef.current
+            ? studentPageDetailRef.current || activeTabLabel
+            : undefined
+          : undefined;
 
       const sessionObj: UserSessionInfo = {
         sessionId: sessionIdRef.current,
         deviceLabel: deviceLabelRef.current,
         isActive: isActiveNow,
         isSplitScreen: isActiveNow ? splitCheck.isSplit : false,
-        currentTab: activeTabId,
-        currentTabLabel: activeTabLabel,
+        currentTab:
+          userObj.role === 'siswa' && !studentMonitoringEnabledRef.current
+            ? undefined
+            : activeTabId,
+        currentTabLabel:
+          userObj.role === 'siswa' && !studentMonitoringEnabledRef.current
+            ? undefined
+            : activeTabLabel,
+        currentPageDetail: activePageDetail,
         lastSeenAt: nowIso,
         screenInfo: splitCheck.screenInfo,
       };
@@ -279,6 +291,7 @@ export default function App() {
           [sessionIdRef.current]: sessionObj,
         };
         const hasAnyActiveStu = Object.values(nextStuSessions).some((s) => s?.isActive);
+        const monitorEnabled = studentMonitoringEnabledRef.current;
 
         setStudentAccounts((prev) => {
           const prevAcc = prev[studentId] || {
@@ -291,6 +304,10 @@ export default function App() {
             [studentId]: {
               ...prevAcc,
               isOnline: hasAnyActiveStu,
+              isSplitScreen: monitorEnabled ? sessionObj.isSplitScreen : prevAcc.isSplitScreen,
+              currentTab: monitorEnabled ? activeTabId : prevAcc.currentTab,
+              currentTabLabel: monitorEnabled ? activeTabLabel : prevAcc.currentTabLabel,
+              currentPageDetail: monitorEnabled ? activePageDetail : prevAcc.currentPageDetail,
               lastSeenAt: nowIso,
               activeSessionId: sessionIdRef.current,
               activeSessions: {
@@ -303,6 +320,14 @@ export default function App() {
 
         FirestoreService.updateStudentAccountPresence(studentId, {
           isOnline: hasAnyActiveStu,
+          ...(monitorEnabled
+            ? {
+                isSplitScreen: sessionObj.isSplitScreen,
+                currentTab: activeTabId,
+                currentTabLabel: activeTabLabel,
+                currentPageDetail: activePageDetail,
+              }
+            : {}),
           lastSeenAt: nowIso,
           activeSessionId: sessionIdRef.current,
           activeSessions: {
@@ -313,6 +338,14 @@ export default function App() {
         if (!isActiveNow || useKeepalive) {
           FirestoreService.updateStudentAccountPresenceKeepalive(studentId, {
             isOnline: hasAnyActiveStu,
+            ...(monitorEnabled
+              ? {
+                  isSplitScreen: sessionObj.isSplitScreen,
+                  currentTab: activeTabId,
+                  currentTabLabel: activeTabLabel,
+                  currentPageDetail: activePageDetail,
+                }
+              : {}),
             lastSeenAt: nowIso,
             activeSessionId: sessionIdRef.current,
             sessionId: sessionIdRef.current,
@@ -535,7 +568,7 @@ export default function App() {
 
     // Execute synchronously with zero setTimeout so mobile/tablet OS suspension cannot freeze or cancel detection
     const handleWindowBlur = () => {
-      if (isDriveLoggingInRef.current || isPrintingRef.current || isNativeFormPickerFocused()) return;
+      if (isPrintingRef.current || isNativeFormPickerFocused()) return;
       const userObj = currentUserRef.current;
       if (!userObj) return;
       markLeftBrowserOrTab(
@@ -743,60 +776,14 @@ export default function App() {
     };
   }, [currentUser?.id]);
 
-  // Google Drive Auth state listener
-  useEffect(() => {
-    const unsubDriveAuth = initDriveAuth(
-      (user, token) => {
-        setDriveUser(user);
-        setDriveAccessToken(token);
-      },
-      () => {
-        setDriveUser(null);
-        setDriveAccessToken(null);
-      }
-    );
-    return () => unsubDriveAuth();
-  }, []);
-
-  const handleDriveSignIn = useCallback(async () => {
-    setIsDriveLoggingIn(true);
-    try {
-      const result = await googleSignInForDrive();
-      if (result) {
-        setDriveUser(result.user);
-        setDriveAccessToken(result.accessToken);
-      }
-    } catch (err) {
-      console.error('Google Drive login failed:', err);
-    } finally {
-      setIsDriveLoggingIn(false);
-    }
-  }, []);
-
   const handleGoogleAdminLogin = useCallback(async () => {
-    setIsDriveLoggingIn(true);
-    try {
-      const result = await googleSignInForAdmin();
-      if (result && result.email) {
-        if (result.accessToken) {
-          setDriveUser(result.user);
-          setDriveAccessToken(result.accessToken);
-        }
-        return {
-          email: result.email,
-          accessToken: result.accessToken || '',
-        };
-      }
-      return null;
-    } finally {
-      setIsDriveLoggingIn(false);
+    const result = await googleSignInForAdmin();
+    if (result && result.email) {
+      return {
+        email: result.email,
+      };
     }
-  }, []);
-
-  const handleDriveSignOut = useCallback(async () => {
-    await logoutDriveAuth();
-    setDriveUser(null);
-    setDriveAccessToken(null);
+    return null;
   }, []);
 
   // Real-time Firestore sync (single shared source of truth across all Admin sessions)
@@ -2094,24 +2081,39 @@ export default function App() {
       );
     }
     lastRecordedTabRef.current = effectiveTab;
+    if (effectiveTab !== 'ujian') {
+      studentPageDetailRef.current = '';
+    }
 
     const nowIso = new Date().toISOString();
     const splitRes = detectSplitScreen();
     const isVisible =
       typeof document === 'undefined' ? true : document.visibilityState === 'visible';
+    const studentDetail =
+      currentUser.role === 'siswa' && studentMonitoringEnabledRef.current
+        ? studentPageDetailRef.current || toLabel
+        : undefined;
     const sessionObj: UserSessionInfo = {
       sessionId: sessionIdRef.current,
       deviceLabel: deviceLabelRef.current,
       isActive: isVisible,
       isSplitScreen: isVisible ? splitRes.isSplit : false,
-      currentTab: effectiveTab,
-      currentTabLabel: toLabel,
+      currentTab:
+        currentUser.role === 'siswa' && !studentMonitoringEnabledRef.current
+          ? undefined
+          : effectiveTab,
+      currentTabLabel:
+        currentUser.role === 'siswa' && !studentMonitoringEnabledRef.current
+          ? undefined
+          : toLabel,
+      currentPageDetail: studentDetail,
       lastSeenAt: nowIso,
       screenInfo: splitRes.screenInfo,
     };
 
     if (currentUser.role === 'siswa' && currentUser.studentId) {
       const studentId = currentUser.studentId;
+      const monitorEnabled = studentMonitoringEnabledRef.current;
       setStudentAccounts((prev) => {
         const prevAcc = prev[studentId] || {
           id: studentId,
@@ -2123,6 +2125,10 @@ export default function App() {
           [studentId]: {
             ...prevAcc,
             isOnline: isVisible,
+            isSplitScreen: monitorEnabled ? sessionObj.isSplitScreen : prevAcc.isSplitScreen,
+            currentTab: monitorEnabled ? effectiveTab : prevAcc.currentTab,
+            currentTabLabel: monitorEnabled ? toLabel : prevAcc.currentTabLabel,
+            currentPageDetail: monitorEnabled ? studentDetail : prevAcc.currentPageDetail,
             lastSeenAt: nowIso,
             activeSessionId: sessionIdRef.current,
             activeSessions: {
@@ -2134,6 +2140,14 @@ export default function App() {
       });
       FirestoreService.updateStudentAccountPresence(studentId, {
         isOnline: isVisible,
+        ...(monitorEnabled
+          ? {
+              isSplitScreen: sessionObj.isSplitScreen,
+              currentTab: effectiveTab,
+              currentTabLabel: toLabel,
+              currentPageDetail: studentDetail,
+            }
+          : {}),
         lastSeenAt: nowIso,
         activeSessionId: sessionIdRef.current,
         activeSessions: {
@@ -2172,6 +2186,75 @@ export default function App() {
     }).catch(console.warn);
   }, [currentUser?.id, effectiveTab, emitPresenceAlert]);
 
+  const handleStudentExamActivity = useCallback((detail: string) => {
+    const userObj = currentUserRef.current;
+    if (!userObj || userObj.role !== 'siswa' || !userObj.studentId) return;
+    if (!studentMonitoringEnabledRef.current) return;
+    if (effectiveTabRef.current !== 'ujian') return;
+    if (studentPageDetailRef.current === detail) return;
+    studentPageDetailRef.current = detail;
+
+    const now = Date.now();
+    if (now - lastStudentDetailSyncAtRef.current < 800 && detail.includes('(Soal No.')) {
+      return;
+    }
+    lastStudentDetailSyncAtRef.current = now;
+
+    const studentId = userObj.studentId;
+    const nowIso = new Date(now).toISOString();
+    const splitRes = detectSplitScreen();
+    const isVisible =
+      typeof document === 'undefined' ? true : document.visibilityState === 'visible';
+    const sessionObj: UserSessionInfo = {
+      sessionId: sessionIdRef.current,
+      deviceLabel: deviceLabelRef.current,
+      isActive: isVisible,
+      isSplitScreen: isVisible ? splitRes.isSplit : false,
+      currentTab: 'ujian',
+      currentTabLabel: getTabDisplayLabel('ujian'),
+      currentPageDetail: detail,
+      lastSeenAt: nowIso,
+      screenInfo: splitRes.screenInfo,
+    };
+
+    setStudentAccounts((prev) => {
+      const prevAcc = prev[studentId] || {
+        id: studentId,
+        studentId,
+        isCustomPassword: false,
+      };
+      return {
+        ...prev,
+        [studentId]: {
+          ...prevAcc,
+          isOnline: isVisible,
+          currentTab: 'ujian',
+          currentTabLabel: sessionObj.currentTabLabel,
+          currentPageDetail: detail,
+          lastSeenAt: nowIso,
+          activeSessionId: sessionIdRef.current,
+          activeSessions: {
+            ...(prevAcc.activeSessions || {}),
+            [sessionIdRef.current]: sessionObj,
+          },
+        },
+      };
+    });
+
+    FirestoreService.updateStudentAccountPresence(studentId, {
+      isOnline: isVisible,
+      isSplitScreen: sessionObj.isSplitScreen,
+      currentTab: 'ujian',
+      currentTabLabel: sessionObj.currentTabLabel,
+      currentPageDetail: detail,
+      lastSeenAt: nowIso,
+      activeSessionId: sessionIdRef.current,
+      activeSessions: {
+        [sessionIdRef.current]: sessionObj,
+      },
+    }).catch(console.warn);
+  }, []);
+
   const handleToggleProctorSound = useCallback(() => {
     setProctorSoundEnabled((prev) => {
       const next = !prev;
@@ -2183,6 +2266,32 @@ export default function App() {
       return next;
     });
   }, []);
+
+  const handleToggleAdminNotifications = useCallback(() => {
+    const next = !(studentPortalConfig.adminNotificationsEnabled !== false);
+    handleSaveStudentPortalConfig({
+      ...studentPortalConfig,
+      adminNotificationsEnabled: next,
+    }).catch(console.warn);
+  }, [studentPortalConfig, handleSaveStudentPortalConfig]);
+
+  const handleToggleActivityRecording = useCallback(() => {
+    const next = !(studentPortalConfig.activityRecordingEnabled !== false);
+    handleSaveStudentPortalConfig({
+      ...studentPortalConfig,
+      activityRecordingEnabled: next,
+    }).catch(console.warn);
+  }, [studentPortalConfig, handleSaveStudentPortalConfig]);
+
+  const handleToggleStudentMonitoring = useCallback(
+    (enabled: boolean) => {
+      handleSaveStudentPortalConfig({
+        ...studentPortalConfig,
+        studentMonitoringEnabled: enabled,
+      }).catch(console.warn);
+    },
+    [studentPortalConfig, handleSaveStudentPortalConfig]
+  );
 
   const availableClasses = useMemo(
     () =>
@@ -2203,29 +2312,39 @@ export default function App() {
   const monitoredPresenceAlerts = presenceAlerts.filter(
     (a) => a.userRole !== 'super_admin' && a.userRole !== 'siswa'
   );
-  const unreadAlertsCount = monitoredPresenceAlerts.filter((a) => !a.isRead).length;
-  const livePopupAlert = isSuperAdmin
-    ? monitoredPresenceAlerts.find(
-        (a) =>
-          !a.isRead &&
-          !dismissedAlertIds.has(a.id) &&
-          a.sessionId !== sessionIdRef.current
-      ) ||
-      monitoredPresenceAlerts.find(
-        (a) =>
-          !a.isRead &&
-          !dismissedAlertIds.has(a.id) &&
-          (a.type === 'membagi_layar' ||
-            a.type === 'login_ganda' ||
-            a.type === 'buat_tab_baru' ||
-            a.type === 'keluar_aplikasi' ||
-            a.type === 'keluar_browser')
-      )
-    : undefined;
+  const unreadAlertsCount = adminNotificationsEnabled
+    ? monitoredPresenceAlerts.filter((a) => !a.isRead).length
+    : 0;
+  const livePopupAlert =
+    isSuperAdmin && adminNotificationsEnabled
+      ? monitoredPresenceAlerts.find(
+          (a) =>
+            !a.isRead &&
+            !dismissedAlertIds.has(a.id) &&
+            a.sessionId !== sessionIdRef.current
+        ) ||
+        monitoredPresenceAlerts.find(
+          (a) =>
+            !a.isRead &&
+            !dismissedAlertIds.has(a.id) &&
+            (a.type === 'membagi_layar' ||
+              a.type === 'login_ganda' ||
+              a.type === 'buat_tab_baru' ||
+              a.type === 'keluar_aplikasi' ||
+              a.type === 'keluar_browser')
+        )
+      : undefined;
 
   // Gentle Web Audio alert tone when a new critical proctoring alert arrives for Super Admin
   useEffect(() => {
-    if (!isSuperAdmin || !livePopupAlert || !proctorSoundRef.current) return;
+    if (
+      !isSuperAdmin ||
+      !adminNotificationsEnabled ||
+      !livePopupAlert ||
+      !proctorSoundRef.current
+    ) {
+      return;
+    }
     if (lastChimedAlertIdRef.current === livePopupAlert.id) return;
     const isCritical =
       livePopupAlert.type === 'buat_tab_baru' ||
@@ -2272,7 +2391,7 @@ export default function App() {
         onRegisterUser={handleAddUser}
         onRegisterStudent={handleRegisterStudentAccount}
         onGoogleAdminLogin={handleGoogleAdminLogin}
-        onLoginSuccess={(loggedAdmin, driveToken) => {
+        onLoginSuccess={(loggedAdmin) => {
           const nowIso = new Date().toISOString();
           const splitCheck = detectSplitScreen();
           const freshSession: UserSessionInfo = {
@@ -2286,13 +2405,22 @@ export default function App() {
 
           if (loggedAdmin.role === 'siswa' && loggedAdmin.studentId) {
             const studentId = loggedAdmin.studentId;
+            const studentTabLabel = getTabDisplayLabel('dashboard_siswa');
+            const studentSession: UserSessionInfo = {
+              ...freshSession,
+              currentTab: studentMonitoringEnabledRef.current ? 'dashboard_siswa' : undefined,
+              currentTabLabel: studentMonitoringEnabledRef.current ? studentTabLabel : undefined,
+              currentPageDetail: studentMonitoringEnabledRef.current
+                ? studentTabLabel
+                : undefined,
+            };
             const studentUser: User = {
               ...loggedAdmin,
               isOnline: true,
               lastLoginAt: nowIso,
               lastSeenAt: nowIso,
               activeSessionId: sessionIdRef.current,
-              activeSessions: { [sessionIdRef.current]: freshSession },
+              activeSessions: { [sessionIdRef.current]: studentSession },
             };
             setCurrentUser(studentUser);
             setCurrentTab('dashboard_siswa');
@@ -2307,23 +2435,39 @@ export default function App() {
                 [studentId]: {
                   ...prevAcc,
                   isOnline: true,
+                  ...(studentMonitoringEnabledRef.current
+                    ? {
+                        isSplitScreen: splitCheck.isSplit,
+                        currentTab: 'dashboard_siswa',
+                        currentTabLabel: studentTabLabel,
+                        currentPageDetail: studentTabLabel,
+                      }
+                    : {}),
                   lastLoginAt: nowIso,
                   lastSeenAt: nowIso,
                   activeSessionId: sessionIdRef.current,
                   activeSessions: {
                     ...(prevAcc.activeSessions || {}),
-                    [sessionIdRef.current]: freshSession,
+                    [sessionIdRef.current]: studentSession,
                   },
                 },
               };
             });
             FirestoreService.updateStudentAccountPresence(studentId, {
               isOnline: true,
+              ...(studentMonitoringEnabledRef.current
+                ? {
+                    isSplitScreen: splitCheck.isSplit,
+                    currentTab: 'dashboard_siswa',
+                    currentTabLabel: studentTabLabel,
+                    currentPageDetail: studentTabLabel,
+                  }
+                : {}),
               lastLoginAt: nowIso,
               lastSeenAt: nowIso,
               activeSessionId: sessionIdRef.current,
               activeSessions: {
-                [sessionIdRef.current]: freshSession,
+                [sessionIdRef.current]: studentSession,
               },
             }).catch(console.warn);
             return;
@@ -2369,9 +2513,6 @@ export default function App() {
             setCurrentTab('walas');
           } else {
             setCurrentTab('dashboard');
-          }
-          if (driveToken) {
-            setDriveAccessToken(driveToken);
           }
           FirestoreService.updateUserPresence(onlineAdmin.id, {
             isOnline: true,
@@ -2535,7 +2676,6 @@ export default function App() {
               (a) => a.status === 'terkunci' || (a.violationsCount || 0) > 0
             ).length
           }
-          isDriveConnected={Boolean(driveAccessToken)}
         />
 
         {/* Main Content Area */}
@@ -2630,6 +2770,7 @@ export default function App() {
                 onDeleteAttempt={handleDeleteExamAttempt}
                 onUpdateUser={handleUpdateUser}
                 onSaveStudentPortalConfig={handleSaveStudentPortalConfig}
+                onStudentActivityChange={handleStudentExamActivity}
               />
             )}
 
@@ -2750,8 +2891,6 @@ export default function App() {
               categories={categories}
               letterhead={letterhead}
               onUpdateLetterhead={handleUpdateLetterhead}
-              driveAccessToken={driveAccessToken}
-              onOpenDriveTab={() => canAccessTab('drive') && setCurrentTab('drive')}
               userRole={currentUser.role}
               lockedClassId={currentUser.role === 'walas' ? currentUser.assignedClassId : undefined}
             />
@@ -2782,26 +2921,18 @@ export default function App() {
             />
           )}
 
-          {effectiveTab === 'drive' && canAccessTab('drive') && (
-            <GoogleDriveView
-              driveUser={driveUser}
-              accessToken={driveAccessToken}
-              isLoggingIn={isDriveLoggingIn}
-              onSignIn={handleDriveSignIn}
-              onSignOut={handleDriveSignOut}
-              students={students}
-              records={academicRecords}
-              categories={categories}
-              letterhead={letterhead}
-            />
-          )}
-
           {isSuperAdmin && effectiveTab === 'siswa' && (
             <StudentList
               students={students}
               availableClasses={availableClasses}
               letterhead={letterhead}
               attendanceRecords={academicRecords}
+              studentAccounts={studentAccounts}
+              examAttempts={examAttempts}
+              exams={exams}
+              studentMonitoringEnabled={studentMonitoringEnabled}
+              activityRecordingEnabled={activityRecordingEnabled}
+              onToggleStudentMonitoring={handleToggleStudentMonitoring}
               onAddStudent={handleAddStudent}
               onUpdateStudent={handleUpdateStudent}
               onDeleteStudent={handleDeleteStudent}
@@ -2892,7 +3023,11 @@ export default function App() {
               currentUser={currentUser}
               presenceAlerts={monitoredPresenceAlerts}
               proctorSoundEnabled={proctorSoundEnabled}
+              adminNotificationsEnabled={adminNotificationsEnabled}
+              activityRecordingEnabled={activityRecordingEnabled}
               onToggleProctorSound={handleToggleProctorSound}
+              onToggleAdminNotifications={handleToggleAdminNotifications}
+              onToggleActivityRecording={handleToggleActivityRecording}
               onMarkAlertsRead={handleMarkAlertsRead}
               onClearAlerts={handleClearAlerts}
               onAddUser={handleAddUser}

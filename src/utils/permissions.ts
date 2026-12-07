@@ -73,11 +73,6 @@ export const TOGGLEABLE_ADMIN_MENUS: AdminMenuOption[] = [
     description: 'Kirim pemberitahuan WhatsApp kepada wali siswa.',
   },
   {
-    id: 'drive',
-    label: 'Arsip Google Drive',
-    description: 'Simpan laporan presensi ke Google Drive.',
-  },
-  {
     id: 'kategori',
     label: 'Kategori & Jadwal Sesi',
     description: 'Lihat & kelola jadwal sesi presensi.',
