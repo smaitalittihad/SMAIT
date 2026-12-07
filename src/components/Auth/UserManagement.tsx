@@ -765,7 +765,7 @@ export function UserManagement({
 
             <div>
               <label className="block text-xs font-semibold text-slate-700 mb-1">
-                Email (Opsional untuk Login Google Admin)
+                Email (Opsional)
               </label>
               <input
                 type="email"

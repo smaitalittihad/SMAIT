@@ -1,10 +1,5 @@
 import { initializeApp } from 'firebase/app';
-import {
-  getAuth,
-  GoogleAuthProvider,
-  signInWithPopup,
-  User as FirebaseUser,
-} from 'firebase/auth';
+import { getAuth } from 'firebase/auth';
 import { getFirestore, doc, getDocFromServer } from 'firebase/firestore';
 import firebaseConfig from '../../firebase-applet-config.json';
 
@@ -17,29 +12,6 @@ const firestoreDatabaseId =
   'ai-studio-aplikasipresensi-f9fc9fe7-5669-4e48-9f16-09de6ff4e51e';
 export const db = getFirestore(app, firestoreDatabaseId);
 export const auth = getAuth(app);
-
-const adminGoogleProvider = new GoogleAuthProvider();
-adminGoogleProvider.setCustomParameters({ prompt: 'select_account' });
-
-export const googleSignInForAdmin = async (): Promise<{
-  user: FirebaseUser;
-  email: string;
-} | null> => {
-  try {
-    const result = await signInWithPopup(auth, adminGoogleProvider);
-    const email = result.user.email || result.user.providerData?.[0]?.email || '';
-    if (!email) {
-      throw new Error('Email akun Google tidak ditemukan.');
-    }
-    return {
-      user: result.user,
-      email,
-    };
-  } catch (error) {
-    console.error('Google Admin Sign-In error:', error);
-    throw error;
-  }
-};
 
 export enum OperationType {
   CREATE = 'create',

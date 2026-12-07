@@ -55,7 +55,6 @@ import {
 } from 'lucide-react';
 import {
   testFirestoreConnection,
-  googleSignInForAdmin,
 } from './lib/firebase';
 
 import { Navbar } from './components/Navbar';
@@ -775,16 +774,6 @@ export default function App() {
       window.removeEventListener('touchend', requestFs);
     };
   }, [currentUser?.id]);
-
-  const handleGoogleAdminLogin = useCallback(async () => {
-    const result = await googleSignInForAdmin();
-    if (result && result.email) {
-      return {
-        email: result.email,
-      };
-    }
-    return null;
-  }, []);
 
   // Real-time Firestore sync (single shared source of truth across all Admin sessions)
   useEffect(() => {
@@ -2390,7 +2379,6 @@ export default function App() {
         motto={letterhead.motto}
         onRegisterUser={handleAddUser}
         onRegisterStudent={handleRegisterStudentAccount}
-        onGoogleAdminLogin={handleGoogleAdminLogin}
         onLoginSuccess={(loggedAdmin) => {
           const nowIso = new Date().toISOString();
           const splitCheck = detectSplitScreen();
