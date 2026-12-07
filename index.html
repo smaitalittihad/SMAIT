@@ -15,11 +15,12 @@
   </head>
   <body class="bg-slate-50 text-slate-800 antialiased font-sans selection:bg-emerald-500 selection:text-white">
     <div id="root"></div>
-    <script type="module" src="/src/main.tsx"></script>
+    <script type="module" src="/src/main.tsx" onerror="window.__APP_LOAD_ERROR__ = true; if (window.__showFallbackError) window.__showFallbackError();"></script>
     <script>
-      setTimeout(function () {
-        var root = document.getElementById('root');
-        if (!window.__APP_MOUNTED__ && root && root.children.length === 0) {
+      (function () {
+        window.__showFallbackError = function () {
+          var root = document.getElementById('root');
+          if (window.__APP_MOUNTED__ || !root || root.children.length > 0) return;
           root.innerHTML =
             '<div style="min-height:100vh;display:flex;align-items:center;justify-content:center;padding:24px;font-family:system-ui,sans-serif;background:#f8fafc;color:#0f172a;">' +
             '<div style="max-width:520px;background:#fff;border:1px solid #e2e8f0;border-radius:16px;padding:24px;box-shadow:0 10px 25px rgba(0,0,0,0.06);">' +
@@ -28,12 +29,21 @@
             '<ol style="margin:0 0 12px;padding-left:20px;font-size:13px;line-height:1.6;color:#334155;">' +
             '<li>Buka repository GitHub Anda → <b>Settings → Pages</b></li>' +
             '<li>Pada bagian <b>Build and deployment → Source</b>, pilih <b>GitHub Actions</b></li>' +
-            '<li>Buka tab <b>Actions</b> dan tunggu workflow deploy selesai (ikon centang hijau)</li>' +
+            '<li>Buka tab <b>Actions</b> dan tunggu workflow <b>Deploy SMA IT AL ITTIHAD Presensi to GitHub Pages</b> selesai (ikon centang hijau)</li>' +
             '</ol>' +
             '<button onclick="window.location.reload()" style="padding:10px 16px;border:none;border-radius:10px;background:#047857;color:#fff;font-weight:600;font-size:13px;cursor:pointer;">Muat Ulang Halaman</button>' +
             '</div></div>';
+        };
+        if (window.__APP_LOAD_ERROR__) {
+          window.__showFallbackError();
+        } else {
+          setTimeout(function () {
+            if (!window.__APP_MOUNTED__) {
+              window.__showFallbackError();
+            }
+          }, 12000);
         }
-      }, 3000);
+      })();
     </script>
   </body>
 </html>
