@@ -14,9 +14,17 @@ class AudioService {
       }
     }
     if (this.ctx && this.ctx.state === 'suspended') {
-      this.ctx.resume();
+      void this.ctx.resume().catch(() => {});
     }
     return this.ctx;
+  }
+
+  warmup() {
+    try {
+      this.getAudioContext();
+    } catch {
+      // silent
+    }
   }
 
   playSuccess() {

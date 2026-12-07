@@ -1,5 +1,7 @@
 import { useState, useMemo, useEffect, useRef } from 'react';
 import { AttendanceCategory, AttendanceRecord, Student } from '../../types';
+import { soundFx } from '../../services/audioService';
+import { getLocalDateStr } from '../../utils/dateUtils';
 import {
   Layers,
   ChevronDown,
@@ -20,6 +22,9 @@ import {
   Monitor,
   LayoutGrid,
   Users,
+  QrCode,
+  Volume2,
+  VolumeX,
 } from 'lucide-react';
 
 interface ClassOverviewProps {
@@ -72,13 +77,82 @@ export function ClassOverview({
   const [previewAllLayout, setPreviewAllLayout] = useState<'cards' | 'one_screen'>('cards');
   const [previewSearch, setPreviewSearch] = useState<string>('');
   const [previewIsFullscreen, setPreviewIsFullscreen] = useState<boolean>(false);
+  const [monitoringSoundEnabled, setMonitoringSoundEnabled] = useState<boolean>(true);
+  const [qrToast, setQrToast] = useState<{
+    record: AttendanceRecord;
+    extraCount: number;
+    id: string;
+  } | null>(null);
   const previewContainerRef = useRef<HTMLDivElement | null>(null);
+  const seenRecordIdsRef = useRef<Set<string>>(new Set(attendanceRecords.map((r) => r.id)));
+  const hasHydratedRecordsRef = useRef<boolean>(attendanceRecords.length > 0);
+  const mountedAtRef = useRef<number>(Date.now());
+  const qrToastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   useEffect(() => {
     if (externalCategoryId) {
       setSelectedCategoryId(externalCategoryId);
     }
   }, [externalCategoryId]);
+
+  useEffect(() => {
+    if (!monitoringSoundEnabled) return;
+    const unlockAudio = () => soundFx.warmup();
+    window.addEventListener('pointerdown', unlockAudio, { passive: true });
+    window.addEventListener('keydown', unlockAudio, { passive: true });
+    return () => {
+      window.removeEventListener('pointerdown', unlockAudio);
+      window.removeEventListener('keydown', unlockAudio);
+    };
+  }, [monitoringSoundEnabled]);
+
+  useEffect(() => {
+    const currentLocalToday = getLocalDateStr();
+    const unseen = attendanceRecords.filter((r) => !seenRecordIdsRef.current.has(r.id));
+    if (unseen.length === 0) return;
+
+    unseen.forEach((r) => seenRecordIdsRef.current.add(r.id));
+
+    // Ignore initial bulk snapshot right after mount when starting empty
+    if (!hasHydratedRecordsRef.current) {
+      hasHydratedRecordsRef.current = true;
+      const elapsed = Date.now() - mountedAtRef.current;
+      if (elapsed < 1800 && unseen.length > 1) {
+        return;
+      }
+    }
+
+    const newQrToday = unseen
+      .filter((r) => r.method === 'qr_scan' && r.date === currentLocalToday)
+      .sort((a, b) => (b.time || '').localeCompare(a.time || ''));
+    if (newQrToday.length === 0) return;
+
+    const latest = newQrToday[0];
+    setQrToast({
+      record: latest,
+      extraCount: Math.max(0, newQrToday.length - 1),
+      id: `${latest.id}-${Date.now()}`,
+    });
+
+    if (qrToastTimerRef.current) clearTimeout(qrToastTimerRef.current);
+    qrToastTimerRef.current = setTimeout(() => {
+      setQrToast(null);
+    }, 6000);
+
+    if (monitoringSoundEnabled) {
+      if (latest.status === 'terlambat') {
+        soundFx.playWarning();
+      } else {
+        soundFx.playSuccess();
+      }
+    }
+  }, [attendanceRecords, monitoringSoundEnabled]);
+
+  useEffect(() => {
+    return () => {
+      if (qrToastTimerRef.current) clearTimeout(qrToastTimerRef.current);
+    };
+  }, []);
 
   useEffect(() => {
     if (!isPreviewOpen) return;
@@ -210,6 +284,7 @@ export function ClassOverview({
     focusCls: string = 'all',
     layout: 'cards' | 'one_screen' = 'cards'
   ) => {
+    if (monitoringSoundEnabled) soundFx.warmup();
     setPreviewFocusClass(focusCls);
     setPreviewAllLayout(layout);
     setPreviewSearch('');
@@ -263,17 +338,20 @@ export function ClassOverview({
           <button
             type="button"
             onClick={toggleViewMode}
-            className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold border transition cursor-pointer whitespace-nowrap ${
+            title={
+              listViewMode === 'hadir'
+                ? 'Klik untuk tukar tampilan ke Tidak Hadir'
+                : 'Klik untuk tukar tampilan ke Hadir'
+            }
+            className={`flex items-center gap-1 px-2 py-1 rounded-md text-[11px] font-bold border transition cursor-pointer whitespace-nowrap ${
               listViewMode === 'hadir'
                 ? 'bg-emerald-700 hover:bg-emerald-800 text-white border-emerald-700 shadow-xs'
                 : 'bg-amber-600 hover:bg-amber-700 text-white border-amber-600 shadow-xs'
             }`}
           >
-            <ArrowLeftRight className="w-3.5 h-3.5" />
-            <span>
-              {listViewMode === 'hadir'
-                ? 'Tampilkan: Hadir (Tukar ke Tidak Hadir)'
-                : 'Tampilkan: Tidak Hadir (Tukar ke Hadir)'}
+            <ArrowLeftRight className="w-3 h-3" />
+            <span className="text-[11px] leading-tight">
+              {listViewMode === 'hadir' ? 'Tampilkan: Hadir' : 'Tampilkan: Tidak Hadir'}
             </span>
           </button>
 
@@ -301,6 +379,32 @@ export function ClassOverview({
               <span>Input Izin / Sakit / Alpa</span>
             </button>
           )}
+
+          <button
+            type="button"
+            onClick={() => {
+              const next = !monitoringSoundEnabled;
+              setMonitoringSoundEnabled(next);
+              if (next) soundFx.playSuccess();
+            }}
+            title={
+              monitoringSoundEnabled
+                ? 'Suara notifikasi scan QR aktif (klik untuk bisukan)'
+                : 'Suara notifikasi scan QR dibisukan (klik untuk aktifkan)'
+            }
+            className={`flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-bold border transition cursor-pointer whitespace-nowrap ${
+              monitoringSoundEnabled
+                ? 'bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border-emerald-200'
+                : 'bg-slate-100 hover:bg-slate-200 text-slate-500 border-slate-200'
+            }`}
+          >
+            {monitoringSoundEnabled ? (
+              <Volume2 className="w-3.5 h-3.5 text-emerald-700" />
+            ) : (
+              <VolumeX className="w-3.5 h-3.5 text-slate-500" />
+            )}
+            <span>{monitoringSoundEnabled ? 'Suara Scan' : 'Bisu'}</span>
+          </button>
 
           <button
             type="button"
@@ -912,6 +1016,32 @@ export function ClassOverview({
                     </option>
                   ))}
                 </select>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    const next = !monitoringSoundEnabled;
+                    setMonitoringSoundEnabled(next);
+                    if (next) soundFx.playSuccess();
+                  }}
+                  title={
+                    monitoringSoundEnabled
+                      ? 'Suara notifikasi scan QR aktif'
+                      : 'Suara notifikasi scan QR dibisukan'
+                  }
+                  className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border text-xs font-bold cursor-pointer ${
+                    monitoringSoundEnabled
+                      ? 'bg-emerald-500/20 hover:bg-emerald-500/30 border-emerald-400/40 text-emerald-100'
+                      : 'bg-white/10 hover:bg-white/20 border-white/20 text-slate-300'
+                  }`}
+                >
+                  {monitoringSoundEnabled ? (
+                    <Volume2 className="w-4 h-4 text-amber-300" />
+                  ) : (
+                    <VolumeX className="w-4 h-4 text-slate-300" />
+                  )}
+                  <span>{monitoringSoundEnabled ? 'Suara Aktif' : 'Bisu'}</span>
+                </button>
 
                 <button
                   type="button"
@@ -1634,6 +1764,128 @@ export function ClassOverview({
                 </div>
               )}
             </div>
+          </div>
+
+          {/* Live Bottom QR Scan Notification inside Enlarged/Fullscreen Monitoring */}
+          {qrToast && (
+            <div
+              key={qrToast.id}
+              className={`fixed bottom-4 left-1/2 -translate-x-1/2 z-[60] w-[calc(100%-1.5rem)] max-w-lg rounded-2xl border-2 shadow-2xl px-4 py-3 flex items-center justify-between gap-3 animate-fade-in ${
+                qrToast.record.status === 'terlambat'
+                  ? 'bg-amber-950 text-white border-amber-400'
+                  : 'bg-emerald-950 text-white border-emerald-400'
+              }`}
+            >
+              <div className="flex items-center gap-3 min-w-0">
+                <div
+                  className={`p-2.5 rounded-xl shrink-0 ${
+                    qrToast.record.status === 'terlambat'
+                      ? 'bg-amber-400 text-amber-950'
+                      : 'bg-emerald-400 text-emerald-950'
+                  }`}
+                >
+                  <QrCode className="w-5 h-5" />
+                </div>
+                <div className="min-w-0">
+                  <div className="flex flex-wrap items-center gap-1.5 text-[10px] font-extrabold uppercase tracking-wider">
+                    <span className="text-amber-300">Scan QR Masuk</span>
+                    <span className="text-white/40">•</span>
+                    <span className="text-emerald-200 truncate">{qrToast.record.categoryName}</span>
+                    <span className="text-white/40">•</span>
+                    <span className="font-mono text-white/90">{qrToast.record.time} WIB</span>
+                  </div>
+                  <p className="text-sm font-black text-white truncate mt-0.5">
+                    {qrToast.record.studentName}{' '}
+                    <span className="font-bold text-amber-300">({qrToast.record.classId})</span>
+                  </p>
+                  {qrToast.extraCount > 0 && (
+                    <p className="text-[11px] text-emerald-200 font-semibold">
+                      +{qrToast.extraCount} siswa lain baru saja scan QR
+                    </p>
+                  )}
+                </div>
+              </div>
+              <div className="flex items-center gap-2 shrink-0">
+                <span
+                  className={`px-2.5 py-1 rounded-lg text-[10px] font-black uppercase ${
+                    qrToast.record.status === 'terlambat'
+                      ? 'bg-amber-400 text-amber-950'
+                      : 'bg-emerald-400 text-emerald-950'
+                  }`}
+                >
+                  {qrToast.record.status === 'terlambat' ? 'Terlambat' : 'Hadir'}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setQrToast(null)}
+                  className="p-1 rounded-lg text-white/70 hover:text-white hover:bg-white/10 cursor-pointer"
+                  aria-label="Tutup notifikasi scan QR"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Live Bottom QR Scan Notification when on Dashboard Monitoring */}
+      {!isPreviewOpen && qrToast && (
+        <div
+          key={qrToast.id}
+          className={`fixed bottom-4 left-1/2 -translate-x-1/2 z-[60] w-[calc(100%-1.5rem)] max-w-lg rounded-2xl border-2 shadow-2xl px-4 py-3 flex items-center justify-between gap-3 animate-fade-in ${
+            qrToast.record.status === 'terlambat'
+              ? 'bg-amber-950 text-white border-amber-400'
+              : 'bg-emerald-950 text-white border-emerald-400'
+          }`}
+        >
+          <div className="flex items-center gap-3 min-w-0">
+            <div
+              className={`p-2.5 rounded-xl shrink-0 ${
+                qrToast.record.status === 'terlambat'
+                  ? 'bg-amber-400 text-amber-950'
+                  : 'bg-emerald-400 text-emerald-950'
+              }`}
+            >
+              <QrCode className="w-5 h-5" />
+            </div>
+            <div className="min-w-0">
+              <div className="flex flex-wrap items-center gap-1.5 text-[10px] font-extrabold uppercase tracking-wider">
+                <span className="text-amber-300">Scan QR Masuk</span>
+                <span className="text-white/40">•</span>
+                <span className="text-emerald-200 truncate">{qrToast.record.categoryName}</span>
+                <span className="text-white/40">•</span>
+                <span className="font-mono text-white/90">{qrToast.record.time} WIB</span>
+              </div>
+              <p className="text-sm font-black text-white truncate mt-0.5">
+                {qrToast.record.studentName}{' '}
+                <span className="font-bold text-amber-300">({qrToast.record.classId})</span>
+              </p>
+              {qrToast.extraCount > 0 && (
+                <p className="text-[11px] text-emerald-200 font-semibold">
+                  +{qrToast.extraCount} siswa lain baru saja scan QR
+                </p>
+              )}
+            </div>
+          </div>
+          <div className="flex items-center gap-2 shrink-0">
+            <span
+              className={`px-2.5 py-1 rounded-lg text-[10px] font-black uppercase ${
+                qrToast.record.status === 'terlambat'
+                  ? 'bg-amber-400 text-amber-950'
+                  : 'bg-emerald-400 text-emerald-950'
+              }`}
+            >
+              {qrToast.record.status === 'terlambat' ? 'Terlambat' : 'Hadir'}
+            </span>
+            <button
+              type="button"
+              onClick={() => setQrToast(null)}
+              className="p-1 rounded-lg text-white/70 hover:text-white hover:bg-white/10 cursor-pointer"
+              aria-label="Tutup notifikasi scan QR"
+            >
+              <X className="w-4 h-4" />
+            </button>
           </div>
         </div>
       )}

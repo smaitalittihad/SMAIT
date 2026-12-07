@@ -23,6 +23,8 @@ import {
   SwitchCamera,
   Flashlight,
   RefreshCw,
+  Maximize2,
+  Minimize2,
 } from 'lucide-react';
 
 interface CameraDeviceInfo {
@@ -38,6 +40,12 @@ interface RecentScanEntry {
   status: AttendanceRecord['status'];
   timeStr: string;
   notes?: string;
+}
+
+interface FloatingScanOverlayItem {
+  uid: string;
+  entry: RecentScanEntry;
+  isFading: boolean;
 }
 
 interface QrScannerViewProps {
@@ -68,7 +76,9 @@ export function QrScannerView({
 
   // Non-blocking latest scan banner + immediate in-session scan history
   const [latestScan, setLatestScan] = useState<RecentScanEntry | null>(null);
+  const [floatingScans, setFloatingScans] = useState<FloatingScanOverlayItem[]>([]);
   const [sessionScanHistory, setSessionScanHistory] = useState<RecentScanEntry[]>([]);
+  const [isScannerFullscreen, setIsScannerFullscreen] = useState(false);
   const [scanNotice, setScanNotice] = useState<{
     type: 'already' | 'error';
     title: string;
@@ -80,6 +90,9 @@ export function QrScannerView({
   const [manualInput, setManualInput] = useState('');
 
   const html5QrCodeRef = useRef<Html5Qrcode | null>(null);
+  const scannerPanelRef = useRef<HTMLDivElement | null>(null);
+  const enteredNativeFullscreenRef = useRef(false);
+  const floatingTimersRef = useRef<ReturnType<typeof setTimeout>[]>([]);
   const lastDecodedRef = useRef<{ code: string; catId: string; at: number }>({
     code: '',
     catId: '',
@@ -145,6 +158,23 @@ export function QrScannerView({
     () => students.filter((s) => s.status === 'aktif').length,
     [students]
   );
+
+  const pushFloatingScan = useCallback((entry: RecentScanEntry) => {
+    const uid = `${entry.id}-${Math.random().toString(36).slice(2, 7)}`;
+    setFloatingScans((prev) => [{ uid, entry, isFading: false }, ...prev.slice(0, 7)]);
+
+    const fadeTimer = setTimeout(() => {
+      setFloatingScans((prev) =>
+        prev.map((item) => (item.uid === uid ? { ...item, isFading: true } : item))
+      );
+    }, 3200);
+
+    const removeTimer = setTimeout(() => {
+      setFloatingScans((prev) => prev.filter((item) => item.uid !== uid));
+    }, 4000);
+
+    floatingTimersRef.current.push(fadeTimer, removeTimer);
+  }, []);
 
   const showTransientNotice = useCallback(
     (type: 'already' | 'error', title: string, message: string, extra?: string) => {
@@ -302,6 +332,7 @@ export function QrScannerView({
 
       // Instant visual update first, then commit state/Firestore in transition to avoid camera frame stutter
       setLatestScan(entry);
+      pushFloatingScan(entry);
       setSessionScanHistory((prev) => [entry, ...prev.slice(0, 49)]);
       setScanNotice(null);
       setManualInput('');
@@ -315,6 +346,7 @@ export function QrScannerView({
       categories,
       currentUserRole,
       onAddAttendance,
+      pushFloatingScan,
       showTransientNotice,
       soundEnabled,
       studentByCodeMap,
@@ -568,9 +600,59 @@ export function QrScannerView({
     }
   };
 
+  const toggleScannerFullscreen = useCallback(async () => {
+    const nextState = !isScannerFullscreen;
+    setIsScannerFullscreen(nextState);
+    try {
+      if (nextState) {
+        if (!document.fullscreenElement && scannerPanelRef.current?.requestFullscreen) {
+          await scannerPanelRef.current.requestFullscreen();
+          enteredNativeFullscreenRef.current = true;
+        }
+      } else if (document.fullscreenElement && document.exitFullscreen) {
+        enteredNativeFullscreenRef.current = false;
+        await document.exitFullscreen();
+      }
+    } catch {
+      // Fallback gracefully to fixed CSS fullscreen overlay when iframe/browser blocks native API
+    }
+  }, [isScannerFullscreen]);
+
+  useEffect(() => {
+    const onFullscreenChange = () => {
+      if (document.fullscreenElement === scannerPanelRef.current) {
+        setIsScannerFullscreen(true);
+      } else if (!document.fullscreenElement && enteredNativeFullscreenRef.current) {
+        enteredNativeFullscreenRef.current = false;
+        setIsScannerFullscreen(false);
+      }
+    };
+    document.addEventListener('fullscreenchange', onFullscreenChange);
+    return () => document.removeEventListener('fullscreenchange', onFullscreenChange);
+  }, []);
+
+  useEffect(() => {
+    if (!isScannerFullscreen) return;
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        enteredNativeFullscreenRef.current = false;
+        setIsScannerFullscreen(false);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.body.style.overflow = prevOverflow;
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [isScannerFullscreen]);
+
   useEffect(() => {
     return () => {
       if (noticeTimerRef.current) clearTimeout(noticeTimerRef.current);
+      floatingTimersRef.current.forEach((t) => clearTimeout(t));
+      floatingTimersRef.current = [];
       if (html5QrCodeRef.current) {
         try {
           if (html5QrCodeRef.current.isScanning) {
@@ -672,6 +754,16 @@ export function QrScannerView({
                 </option>
               ))}
             </select>
+
+            <button
+              type="button"
+              onClick={toggleScannerFullscreen}
+              title="Buka tampilan scan QR layar penuh"
+              className="flex items-center gap-1.5 px-3.5 py-2 bg-slate-900 hover:bg-slate-800 text-amber-300 rounded-xl text-xs font-bold shadow-xs transition cursor-pointer"
+            >
+              <Maximize2 className="w-4 h-4" />
+              <span>Fullscreen Scan</span>
+            </button>
           </div>
         </div>
 
@@ -713,25 +805,64 @@ export function QrScannerView({
 
       {/* Main Scanner Grid */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
-        {/* Left: Camera Scanner View (7 cols) */}
-        <div className="lg:col-span-7 bg-white rounded-2xl border border-slate-200 shadow-sm p-6 flex flex-col">
-          <div className="flex flex-wrap items-center justify-between gap-2 pb-4 border-b border-slate-100 mb-4">
+        {/* Left: Camera Scanner View (7 cols) — expands seamlessly to Fullscreen */}
+        <div
+          ref={scannerPanelRef}
+          className={
+            isScannerFullscreen
+              ? 'fixed inset-0 z-50 bg-slate-950 text-white p-3 sm:p-5 flex flex-col overflow-hidden'
+              : 'lg:col-span-7 bg-white rounded-2xl border border-slate-200 shadow-sm p-6 flex flex-col'
+          }
+        >
+          <div
+            className={`flex flex-wrap items-center justify-between gap-2 pb-3 mb-3 border-b ${
+              isScannerFullscreen ? 'border-slate-800' : 'border-slate-100 pb-4 mb-4'
+            }`}
+          >
             <div className="flex items-center gap-2">
-              <Camera className="w-5 h-5 text-emerald-600" />
-              <h3 className="font-bold text-slate-800 text-base">
-                Kamera Pindai · {activeCategory?.name || 'Pilih Sesi'}
-              </h3>
+              <Camera className={`w-5 h-5 ${isScannerFullscreen ? 'text-amber-300' : 'text-emerald-600'}`} />
+              <div>
+                <h3 className={`font-bold text-base ${isScannerFullscreen ? 'text-white' : 'text-slate-800'}`}>
+                  Kamera Pindai · {activeCategory?.name || 'Pilih Sesi'}
+                </h3>
+                {isScannerFullscreen && (
+                  <p className="text-[11px] text-emerald-300 font-mono">
+                    {mergedTodayScans.length}/{activeStudentCount} Siswa tercatat pada sesi ini
+                  </p>
+                )}
+              </div>
             </div>
 
             <div className="flex flex-wrap items-center gap-2">
+              {isScannerFullscreen && (
+                <select
+                  value={activeCategory?.id || ''}
+                  onChange={(e) => {
+                    setSelectedCategoryId(e.target.value);
+                    setLatestScan(null);
+                  }}
+                  className="px-2.5 py-1.5 bg-slate-800 border border-slate-700 rounded-lg text-xs font-bold text-white"
+                >
+                  {categories.map((c) => (
+                    <option key={c.id} value={c.id}>
+                      {c.name}
+                    </option>
+                  ))}
+                </select>
+              )}
+
               <button
                 type="button"
                 onClick={handleSwitchFacingMode}
                 disabled={isStartingCamera}
-                className="flex items-center gap-1.5 px-2.5 py-1.5 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-xl text-xs font-semibold transition cursor-pointer disabled:opacity-60"
+                className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl text-xs font-semibold transition cursor-pointer disabled:opacity-60 ${
+                  isScannerFullscreen
+                    ? 'bg-slate-800 hover:bg-slate-700 text-slate-100'
+                    : 'bg-slate-100 hover:bg-slate-200 text-slate-700'
+                }`}
                 title="Ganti Kamera Belakang / Depan"
               >
-                <SwitchCamera className="w-3.5 h-3.5 text-emerald-700" />
+                <SwitchCamera className={`w-3.5 h-3.5 ${isScannerFullscreen ? 'text-emerald-400' : 'text-emerald-700'}`} />
                 <span>{facingMode === 'environment' ? 'Belakang' : 'Depan'}</span>
               </button>
 
@@ -742,6 +873,8 @@ export function QrScannerView({
                   className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl text-xs font-semibold transition cursor-pointer border ${
                     torchOn
                       ? 'bg-amber-100 text-amber-900 border-amber-300'
+                      : isScannerFullscreen
+                      ? 'bg-slate-800 hover:bg-slate-700 text-slate-100 border-slate-700'
                       : 'bg-slate-100 hover:bg-slate-200 text-slate-700 border-transparent'
                   }`}
                   title={torchOn ? 'Matikan Lampu Flash' : 'Nyalakan Lampu Flash'}
@@ -761,7 +894,11 @@ export function QrScannerView({
                       startCamera(nextId);
                     }
                   }}
-                  className="px-2.5 py-1.5 bg-slate-50 border border-slate-200 rounded-lg text-xs font-semibold text-slate-700 max-w-[160px]"
+                  className={`px-2.5 py-1.5 border rounded-lg text-xs font-semibold max-w-[160px] ${
+                    isScannerFullscreen
+                      ? 'bg-slate-800 border-slate-700 text-white'
+                      : 'bg-slate-50 border-slate-200 text-slate-700'
+                  }`}
                   title="Pilih Lensa Kamera"
                 >
                   {availableCameras.map((cam) => (
@@ -776,7 +913,11 @@ export function QrScannerView({
                 <button
                   type="button"
                   onClick={() => startCamera(selectedCameraId || undefined)}
-                  className="p-2 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-lg transition cursor-pointer"
+                  className={`p-2 rounded-lg transition cursor-pointer ${
+                    isScannerFullscreen
+                      ? 'bg-slate-800 hover:bg-slate-700 text-slate-200'
+                      : 'bg-slate-100 hover:bg-slate-200 text-slate-700'
+                  }`}
                   title="Muat Ulang Pratinjau Kamera"
                 >
                   <RefreshCw className="w-3.5 h-3.5" />
@@ -786,10 +927,14 @@ export function QrScannerView({
               <button
                 type="button"
                 onClick={() => qrImageInputRef.current?.click()}
-                className="flex items-center gap-1.5 px-3 py-1.5 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-xl text-xs font-semibold transition cursor-pointer"
+                className={`flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold transition cursor-pointer ${
+                  isScannerFullscreen
+                    ? 'bg-slate-800 hover:bg-slate-700 text-slate-100'
+                    : 'bg-slate-100 hover:bg-slate-200 text-slate-700'
+                }`}
                 title="Pindai QR dari file foto"
               >
-                <ImageIcon className="w-3.5 h-3.5 text-emerald-700" />
+                <ImageIcon className={`w-3.5 h-3.5 ${isScannerFullscreen ? 'text-emerald-400' : 'text-emerald-700'}`} />
                 <span>Scan Foto</span>
               </button>
               <input
@@ -805,7 +950,11 @@ export function QrScannerView({
                 onClick={() => setSoundEnabled(!soundEnabled)}
                 className={`p-2 rounded-lg text-xs font-medium transition cursor-pointer ${
                   soundEnabled
-                    ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                    ? isScannerFullscreen
+                      ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/40'
+                      : 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                    : isScannerFullscreen
+                    ? 'bg-slate-800 text-slate-400'
                     : 'bg-slate-100 text-slate-400'
                 }`}
                 title={soundEnabled ? 'Suara Scanner Aktif' : 'Suara Scanner Senyap'}
@@ -837,11 +986,34 @@ export function QrScannerView({
                   <span>{isStartingCamera ? 'Menghubungkan...' : 'Buka Kamera Scan'}</span>
                 </button>
               )}
+
+              <button
+                type="button"
+                onClick={toggleScannerFullscreen}
+                title={isScannerFullscreen ? 'Keluar dari Layar Penuh Scan' : 'Perbesar Scan Layar Penuh'}
+                className={`flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold transition cursor-pointer ${
+                  isScannerFullscreen
+                    ? 'bg-rose-600 hover:bg-rose-700 text-white'
+                    : 'bg-slate-900 hover:bg-slate-800 text-amber-300'
+                }`}
+              >
+                {isScannerFullscreen ? (
+                  <>
+                    <Minimize2 className="w-3.5 h-3.5" />
+                    <span>Keluar Fullscreen</span>
+                  </>
+                ) : (
+                  <>
+                    <Maximize2 className="w-3.5 h-3.5" />
+                    <span>Fullscreen</span>
+                  </>
+                )}
+              </button>
             </div>
           </div>
 
-          {/* Non-blocking Live Last Scan Result Banner */}
-          {latestScan && (
+          {/* Non-blocking Live Last Scan Result Banner (hidden in fullscreen because floating overlay handles it cleanly) */}
+          {!isScannerFullscreen && latestScan && (
             <div
               className={`mb-4 p-3.5 rounded-xl border flex flex-wrap items-center justify-between gap-3 ${
                 latestScan.status === 'hadir'
@@ -927,8 +1099,79 @@ export function QrScannerView({
           )}
 
           {/* Scanner Viewport (no backdrop-blur over video to prevent GPU frame stutter) */}
-          <div className="relative rounded-2xl overflow-hidden bg-slate-900 min-h-[280px] flex items-center justify-center border-2 border-dashed border-slate-300">
-            <div id="qr-reader-viewport" className="w-full min-h-[280px]" />
+          <div
+            className={`relative rounded-2xl overflow-hidden bg-slate-900 flex items-center justify-center ${
+              isScannerFullscreen
+                ? 'flex-1 min-h-0 border border-slate-800'
+                : 'min-h-[280px] border-2 border-dashed border-slate-300'
+            }`}
+          >
+            <div
+              id="qr-reader-viewport"
+              className={`w-full ${
+                isScannerFullscreen
+                  ? 'h-full flex items-center justify-center [&_video]:max-h-full [&_video]:w-auto [&_video]:mx-auto'
+                  : 'min-h-[280px]'
+              }`}
+            />
+
+            {/* Floating Live Scanned Student Names (4s auto-fade, newest at top pushes older items down) */}
+            {floatingScans.length > 0 && (
+              <div className="absolute top-3 inset-x-3 sm:inset-x-auto sm:left-1/2 sm:-translate-x-1/2 sm:w-full sm:max-w-md z-30 pointer-events-none flex flex-col gap-2">
+                {floatingScans.map((item, idx) => {
+                  const isLate = item.entry.status === 'terlambat';
+                  return (
+                    <div
+                      key={item.uid}
+                      className={`rounded-2xl border-2 px-4 py-3 shadow-2xl flex items-center justify-between gap-3 transition-all duration-700 ease-out ${
+                        item.isFading
+                          ? 'opacity-0 -translate-y-1 scale-[0.98]'
+                          : 'opacity-100 translate-y-0 scale-100'
+                      } ${
+                        isLate
+                          ? 'bg-amber-950/95 border-amber-400 text-white'
+                          : idx === 0
+                          ? 'bg-emerald-900/95 border-emerald-400 text-white'
+                          : 'bg-slate-900/95 border-emerald-500/70 text-white'
+                      }`}
+                    >
+                      <div className="flex items-center gap-3 min-w-0">
+                        <div
+                          className={`w-9 h-9 rounded-xl flex items-center justify-center shrink-0 ${
+                            isLate
+                              ? 'bg-amber-400 text-amber-950'
+                              : 'bg-emerald-400 text-emerald-950'
+                          }`}
+                        >
+                          {isLate ? (
+                            <AlertTriangle className="w-5 h-5" />
+                          ) : (
+                            <CheckCircle2 className="w-5 h-5" />
+                          )}
+                        </div>
+                        <div className="min-w-0">
+                          <p className="text-sm sm:text-base font-black text-white truncate leading-tight">
+                            {item.entry.student.name}
+                          </p>
+                          <p className="text-[11px] font-mono text-emerald-200 truncate mt-0.5">
+                            Kelas {item.entry.student.classId} · {item.entry.timeStr} WIB
+                          </p>
+                        </div>
+                      </div>
+                      <span
+                        className={`px-2.5 py-1 rounded-lg text-[10px] font-black uppercase shrink-0 ${
+                          isLate
+                            ? 'bg-amber-400 text-amber-950'
+                            : 'bg-emerald-400 text-emerald-950'
+                        }`}
+                      >
+                        {isLate ? 'Terlambat' : 'Hadir'}
+                      </span>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
 
             {!isScanning && !isStartingCamera && (
               <div className="absolute inset-0 z-10 bg-slate-900/95 flex items-center justify-center p-8 text-center">
@@ -967,11 +1210,15 @@ export function QrScannerView({
           </div>
 
           {/* Manual Input / Barcode Scanner Gun Bar */}
-          <div className="mt-5 pt-4 border-t border-slate-100">
+          <div className={`pt-4 border-t ${isScannerFullscreen ? 'mt-3 border-slate-800' : 'mt-5 border-slate-100'}`}>
             <form onSubmit={handleManualSubmit} className="space-y-2">
-              <label className="text-xs font-semibold text-slate-700 flex items-center justify-between">
+              <label
+                className={`text-xs font-semibold flex items-center justify-between ${
+                  isScannerFullscreen ? 'text-slate-200' : 'text-slate-700'
+                }`}
+              >
                 <span className="flex items-center gap-1.5">
-                  <Keyboard className="w-4 h-4 text-emerald-600" />
+                  <Keyboard className={`w-4 h-4 ${isScannerFullscreen ? 'text-amber-300' : 'text-emerald-600'}`} />
                   Input Cepat Barcode Gun / Ketik NIS Siswa
                 </span>
                 <span className="text-[11px] text-slate-400 font-normal">Tekan Enter untuk merekam</span>
@@ -984,7 +1231,11 @@ export function QrScannerView({
                   value={manualInput}
                   onChange={(e) => setManualInput(e.target.value)}
                   placeholder="Scan kartu dengan barcode reader atau ketik NIS..."
-                  className="w-full pl-10 pr-24 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-sm font-mono focus:bg-white focus:outline-none focus:ring-2 focus:ring-emerald-500 transition"
+                  className={`w-full pl-10 pr-24 py-2.5 border rounded-xl text-sm font-mono focus:outline-none focus:ring-2 focus:ring-emerald-500 transition ${
+                    isScannerFullscreen
+                      ? 'bg-slate-900 border-slate-700 text-white placeholder:text-slate-500'
+                      : 'bg-slate-50 border-slate-200 focus:bg-white'
+                  }`}
                 />
                 <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-3.5" />
                 <button
