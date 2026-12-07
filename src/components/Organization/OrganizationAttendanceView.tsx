@@ -464,8 +464,21 @@ export function OrganizationAttendanceView({
         throw new Error('Browser tidak mendukung akses kamera pada konteks ini.');
       }
 
+      const supportedFormats: Html5QrcodeSupportedFormats[] = [
+        Html5QrcodeSupportedFormats.QR_CODE,
+        Html5QrcodeSupportedFormats.CODE_128,
+        Html5QrcodeSupportedFormats.CODE_39,
+        Html5QrcodeSupportedFormats.CODE_93,
+        Html5QrcodeSupportedFormats.CODABAR,
+        Html5QrcodeSupportedFormats.EAN_13,
+        Html5QrcodeSupportedFormats.EAN_8,
+        Html5QrcodeSupportedFormats.ITF,
+        Html5QrcodeSupportedFormats.UPC_A,
+        Html5QrcodeSupportedFormats.UPC_E,
+      ];
+
       const html5QrCode = new Html5Qrcode(scannerElementId, {
-        formatsToSupport: [Html5QrcodeSupportedFormats.QR_CODE],
+        formatsToSupport: supportedFormats,
         useBarCodeDetectorIfSupported: true,
         verbose: false,
       });
@@ -475,9 +488,9 @@ export function OrganizationAttendanceView({
         fps: 10,
         disableFlip: false,
         qrbox: (viewfinderWidth: number, viewfinderHeight: number) => {
-          const minEdge = Math.min(viewfinderWidth || 280, viewfinderHeight || 280);
-          const boxSize = Math.max(140, Math.min(230, Math.floor(minEdge * 0.72)));
-          return { width: boxSize, height: boxSize };
+          const width = Math.max(190, Math.min(320, Math.floor((viewfinderWidth || 300) * 0.84)));
+          const height = Math.max(140, Math.min(230, Math.floor((viewfinderHeight || 260) * 0.72)));
+          return { width, height };
         },
       };
 
@@ -576,12 +589,26 @@ export function OrganizationAttendanceView({
     if (!file) return;
     setScannerError(null);
     try {
-      const tempScanner = new Html5Qrcode('org-qr-file-temp', { verbose: false });
+      const tempScanner = new Html5Qrcode('org-qr-file-temp', {
+        formatsToSupport: [
+          Html5QrcodeSupportedFormats.QR_CODE,
+          Html5QrcodeSupportedFormats.CODE_128,
+          Html5QrcodeSupportedFormats.CODE_39,
+          Html5QrcodeSupportedFormats.CODE_93,
+          Html5QrcodeSupportedFormats.CODABAR,
+          Html5QrcodeSupportedFormats.EAN_13,
+          Html5QrcodeSupportedFormats.EAN_8,
+          Html5QrcodeSupportedFormats.ITF,
+          Html5QrcodeSupportedFormats.UPC_A,
+          Html5QrcodeSupportedFormats.UPC_E,
+        ],
+        verbose: false,
+      });
       const result = await tempScanner.scanFile(file, false);
       tempScanner.clear();
       processOrgScanRef.current(result, true);
     } catch {
-      setScannerError('QR Code tidak terbaca pada foto tersebut. Pastikan gambar tajam.');
+      setScannerError('QR Code / Barcode tidak terbaca pada foto tersebut. Pastikan gambar tajam.');
     } finally {
       if (orgImageInputRef.current) orgImageInputRef.current.value = '';
     }

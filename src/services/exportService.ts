@@ -2,6 +2,7 @@ import * as XLSX from 'xlsx';
 import jsPDF from 'jspdf';
 import autoTable from 'jspdf-autotable';
 import QRCode from 'qrcode';
+import JsBarcode from 'jsbarcode';
 import {
   AttendanceRecord,
   AttendanceStatus,
@@ -17,6 +18,48 @@ import {
   computeHorizontalExamMatrix,
   isQuestionAnswerCorrect,
 } from '../components/Exam/examUtils';
+
+export type StudentCardCodeMode = 'both' | 'qr' | 'barcode';
+
+export interface StudentCardVisibleFields {
+  schoolHeader: boolean;
+  cityLabel: boolean;
+  cardSubtitle: boolean;
+  photo: boolean;
+  studentName: boolean;
+  classBadge: boolean;
+  nis: boolean;
+  nisn: boolean;
+  gender: boolean;
+  codeLabel: boolean;
+  motto: boolean;
+  footerNote: boolean;
+}
+
+export const DEFAULT_CARD_VISIBLE_FIELDS: StudentCardVisibleFields = {
+  schoolHeader: true,
+  cityLabel: true,
+  cardSubtitle: true,
+  photo: true,
+  studentName: true,
+  classBadge: true,
+  nis: true,
+  nisn: true,
+  gender: true,
+  codeLabel: true,
+  motto: true,
+  footerNote: true,
+};
+
+export interface StudentCardPrintOptions {
+  codeMode: StudentCardCodeMode;
+  schoolTitle: string;
+  cardSubtitle: string;
+  cityLabel: string;
+  mottoText: string;
+  footerNote: string;
+  visibleFields?: Partial<StudentCardVisibleFields>;
+}
 
 export const MONTH_NAMES_ID = [
   'Januari',
@@ -1339,7 +1382,7 @@ export const ExportService = {
       'Nama Orang Tua / Wali': s.parentName,
       'No. WhatsApp Wali': s.parentPhone,
       Alamat: s.address || '-',
-      'Kode QR': s.qrCodeData,
+      'Kode QR': (s.nis || s.qrCodeData || '').trim(),
       Status: s.status === 'lulus' ? 'SUDAH LULUS' : s.status.toUpperCase(),
       'Tahun Lulus': s.status === 'lulus' ? s.graduationYear || '-' : '-',
       'Keterangan Kelulusan': s.status === 'lulus' ? s.graduationNote || '-' : '-',
@@ -1624,7 +1667,8 @@ export const ExportService = {
   async exportStudentCardsPdf(
     students: Student[],
     letterhead?: LetterheadConfig,
-    fileName?: string
+    fileName?: string,
+    cardOptions?: Partial<StudentCardPrintOptions>
   ): Promise<void> {
     if (students.length === 0) return;
 
@@ -1634,8 +1678,22 @@ export const ExportService = {
       format: 'a4',
     });
 
-    const schoolName = (letterhead?.schoolName || 'SMA IT AL ITTIHAD').toUpperCase();
-    const motto = letterhead?.motto || 'Alquran Akhlak Prestasi';
+    const codeMode: StudentCardCodeMode = cardOptions?.codeMode || 'both';
+    const vis: StudentCardVisibleFields = {
+      ...DEFAULT_CARD_VISIBLE_FIELDS,
+      ...(cardOptions?.visibleFields || {}),
+    };
+    const schoolName = (
+      cardOptions?.schoolTitle?.trim() ||
+      letterhead?.schoolName ||
+      'SMA IT AL ITTIHAD'
+    ).toUpperCase();
+    const cardSubtitle = (
+      cardOptions?.cardSubtitle?.trim() ||
+      'KARTU TANDA SISWA & PRESENSI DIGITAL'
+    ).toUpperCase();
+    const cityLabel = (cardOptions?.cityLabel?.trim() || 'PEKANBARU - RIAU').toUpperCase();
+    const motto = cardOptions?.mottoText?.trim() || letterhead?.motto || 'Alquran Akhlak Prestasi';
 
     const marginX = 12;
     const marginY = 11;
@@ -1646,28 +1704,57 @@ export const ExportService = {
     const cardsPerPage = 8;
     const totalPages = Math.ceil(students.length / cardsPerPage);
 
-    const qrUrls = await Promise.all(
-      students.map((s) =>
-        QRCode.toDataURL(s.qrCodeData || `SMAIT-${s.nis}-${s.nisn}`, {
-          width: 320,
-          margin: 1,
-          errorCorrectionLevel: 'H',
-          color: { dark: '#064e3b', light: '#ffffff' },
-        })
-      )
-    );
+    const qrUrls =
+      codeMode !== 'barcode'
+        ? await Promise.all(
+            students.map((s) =>
+              QRCode.toDataURL((s.nis || s.qrCodeData || '').trim(), {
+                width: 320,
+                margin: 1,
+                errorCorrectionLevel: 'H',
+                color: { dark: '#064e3b', light: '#ffffff' },
+              })
+            )
+          )
+        : students.map(() => '');
+
+    const barcodeUrls =
+      codeMode !== 'qr'
+        ? students.map((s) => {
+            const codeVal = (s.nis || s.qrCodeData || '').trim();
+            if (!codeVal || typeof document === 'undefined') return '';
+            try {
+              const canvas = document.createElement('canvas');
+              JsBarcode(canvas, codeVal, {
+                format: 'CODE128',
+                width: codeMode === 'barcode' ? 2.4 : 2,
+                height: codeMode === 'barcode' ? 56 : 44,
+                displayValue: false,
+                margin: 4,
+                lineColor: '#064e3b',
+                background: '#ffffff',
+              });
+              return canvas.toDataURL('image/png');
+            } catch {
+              return '';
+            }
+          })
+        : students.map(() => '');
 
     const drawPageFooter = (pageNum: number) => {
       doc.setFont('helvetica', 'normal');
       doc.setFontSize(7.5);
       doc.setTextColor(100, 116, 139);
       doc.text(
-        `${schoolName} — Kartu Presensi QR Digital (Cetak ukuran 100% pada kertas A4) • Halaman ${pageNum} / ${totalPages}`,
+        `${schoolName} — Kartu Presensi QR & Barcode Digital (Cetak ukuran 100% pada kertas A4) • Halaman ${pageNum} / ${totalPages}`,
         105,
         292.5,
         { align: 'center' }
       );
     };
+
+    const hasTopHeader = vis.schoolHeader || vis.cardSubtitle;
+    const hasBottomFooter = (vis.motto && Boolean(motto)) || (vis.cityLabel && Boolean(cityLabel));
 
     students.forEach((student, idx) => {
       const pageIndex = Math.floor(idx / cardsPerPage);
@@ -1697,81 +1784,204 @@ export const ExportService = {
       doc.setLineWidth(0.5);
       doc.roundedRect(x, y, cardW, cardH, 2.5, 2.5, 'FD');
 
-      doc.setFillColor(6, 95, 70);
-      doc.roundedRect(x, y, cardW, 13, 2.5, 2.5, 'F');
-      doc.rect(x, y + 9, cardW, 4, 'F');
+      if (hasTopHeader) {
+        doc.setFillColor(6, 95, 70);
+        doc.roundedRect(x, y, cardW, 13, 2.5, 2.5, 'F');
+        doc.rect(x, y + 9, cardW, 4, 'F');
 
-      doc.setFillColor(217, 119, 6);
-      doc.rect(x, y + 13, cardW, 1.1, 'F');
+        doc.setFillColor(217, 119, 6);
+        doc.rect(x, y + 13, cardW, 1.1, 'F');
 
-      doc.setFont('helvetica', 'bold');
-      doc.setFontSize(8.8);
-      doc.setTextColor(255, 255, 255);
-      doc.text(schoolName, x + cardW / 2, y + 5.8, { align: 'center' });
+        if (vis.schoolHeader) {
+          doc.setFont('helvetica', 'bold');
+          doc.setFontSize(8.8);
+          doc.setTextColor(255, 255, 255);
+          doc.text(schoolName, x + cardW / 2, y + (vis.cardSubtitle ? 5.8 : 8.2), {
+            align: 'center',
+          });
+        }
 
-      doc.setFont('helvetica', 'normal');
-      doc.setFontSize(6.4);
-      doc.setTextColor(253, 230, 138);
-      doc.text('KARTU TANDA SISWA & PRESENSI DIGITAL', x + cardW / 2, y + 10.2, { align: 'center' });
+        if (vis.cardSubtitle) {
+          doc.setFont('helvetica', 'normal');
+          doc.setFontSize(6.4);
+          doc.setTextColor(253, 230, 138);
+          doc.text(cardSubtitle, x + cardW / 2, y + (vis.schoolHeader ? 10.2 : 8.2), {
+            align: 'center',
+          });
+        }
+      } else {
+        doc.setFillColor(6, 95, 70);
+        doc.roundedRect(x, y, cardW, 3.2, 2.5, 2.5, 'F');
+        doc.rect(x, y + 1.5, cardW, 1.7, 'F');
+        doc.setFillColor(217, 119, 6);
+        doc.rect(x, y + 3.2, cardW, 0.9, 'F');
+      }
 
-      const qrBoxX = x + 4.5;
-      const qrBoxY = y + 17.5;
-      const qrSize = 29;
-      doc.setFillColor(248, 250, 252);
-      doc.setDrawColor(203, 213, 225);
-      doc.setLineWidth(0.3);
-      doc.roundedRect(qrBoxX, qrBoxY, qrSize + 2, qrSize + 2, 1.5, 1.5, 'FD');
-      doc.addImage(qrUrls[idx], 'PNG', qrBoxX + 1, qrBoxY + 1, qrSize, qrSize);
+      const contentTopY = hasTopHeader ? y + 17.5 : y + 8;
+      const contentBottomLimit = hasBottomFooter ? y + cardH - 8.8 : y + cardH - 3.5;
 
-      doc.setFont('courier', 'bold');
-      doc.setFontSize(6.2);
-      doc.setTextColor(6, 78, 59);
-      doc.text(student.nis, qrBoxX + (qrSize + 2) / 2, qrBoxY + qrSize + 5.2, { align: 'center' });
+      if (codeMode === 'barcode') {
+        const infoX = x + 5;
+        const infoMaxW = cardW - 10;
+        let cursorY = contentTopY;
 
-      const infoX = qrBoxX + qrSize + 5.5;
-      const infoMaxW = cardW - (infoX - x) - 4;
+        const rightMetaParts: string[] = [];
+        if (vis.nis) rightMetaParts.push(`NIS: ${student.nis}`);
+        if (vis.nisn) rightMetaParts.push(`NISN: ${student.nisn || '-'}`);
+        if (vis.gender) rightMetaParts.push(student.gender === 'L' ? 'L' : 'P');
 
-      const classLabel = `KELAS ${student.classId}`;
-      doc.setFont('helvetica', 'bold');
-      doc.setFontSize(7.2);
-      const badgeW = Math.min(infoMaxW, doc.getTextWidth(classLabel) + 6);
-      doc.setFillColor(209, 250, 229);
-      doc.setDrawColor(16, 185, 129);
-      doc.setLineWidth(0.25);
-      doc.roundedRect(infoX, y + 17.5, badgeW, 5.2, 1.2, 1.2, 'FD');
-      doc.setTextColor(6, 95, 70);
-      doc.text(classLabel, infoX + badgeW / 2, y + 21.1, { align: 'center' });
+        if (vis.classBadge) {
+          const classLabel = `KELAS ${student.classId}`;
+          doc.setFont('helvetica', 'bold');
+          doc.setFontSize(7.2);
+          const badgeW = Math.min(infoMaxW, doc.getTextWidth(classLabel) + 6);
+          doc.setFillColor(209, 250, 229);
+          doc.setDrawColor(16, 185, 129);
+          doc.setLineWidth(0.25);
+          doc.roundedRect(infoX, cursorY - 1, badgeW, 5, 1.2, 1.2, 'FD');
+          doc.setTextColor(6, 95, 70);
+          doc.text(classLabel, infoX + badgeW / 2, cursorY + 2.5, { align: 'center' });
+        }
 
-      doc.setFont('helvetica', 'bold');
-      doc.setFontSize(9.2);
-      doc.setTextColor(15, 23, 42);
-      const nameLines = doc.splitTextToSize(student.name, infoMaxW) as string[];
-      const visibleNameLines = nameLines.slice(0, 2);
-      doc.text(visibleNameLines, infoX, y + 27.5);
+        if (rightMetaParts.length > 0) {
+          doc.setFont('helvetica', 'normal');
+          doc.setFontSize(6.8);
+          doc.setTextColor(71, 85, 105);
+          doc.text(
+            rightMetaParts.join('  •  '),
+            vis.classBadge ? x + cardW - 5 : infoX,
+            cursorY + 2.5,
+            { align: vis.classBadge ? 'right' : 'left' }
+          );
+        }
 
-      const metaStartY = visibleNameLines.length > 1 ? y + 36.2 : y + 33.2;
+        if (vis.classBadge || rightMetaParts.length > 0) {
+          cursorY += 9.2;
+        }
 
-      doc.setFont('helvetica', 'normal');
-      doc.setFontSize(7.3);
-      doc.setTextColor(71, 85, 105);
-      doc.text(`NIS   : ${student.nis}`, infoX, metaStartY);
-      doc.text(`NISN : ${student.nisn || '-'}`, infoX, metaStartY + 4.3);
-      doc.text(`JK     : ${student.gender === 'L' ? 'Laki-laki' : 'Perempuan'}`, infoX, metaStartY + 8.6);
+        if (vis.studentName) {
+          doc.setFont('helvetica', 'bold');
+          doc.setFontSize(10);
+          doc.setTextColor(15, 23, 42);
+          const nameLines = doc.splitTextToSize(student.name, infoMaxW) as string[];
+          doc.text(nameLines.slice(0, 1), infoX, cursorY);
+          cursorY += 5.2;
+        }
 
-      const footerY = y + cardH - 7.5;
-      doc.setDrawColor(226, 232, 240);
-      doc.setLineWidth(0.25);
-      doc.line(x + 4, footerY, x + cardW - 4, footerY);
+        if (barcodeUrls[idx]) {
+          const bcW = 70;
+          const labelExtra = vis.codeLabel ? 7 : 3;
+          const bcH = Math.min(16, Math.max(10.5, contentBottomLimit - cursorY - labelExtra - 1));
+          const bcX = x + (cardW - bcW) / 2;
+          const bcY = cursorY + 1;
+          doc.setFillColor(248, 250, 252);
+          doc.setDrawColor(203, 213, 225);
+          doc.setLineWidth(0.3);
+          doc.roundedRect(bcX - 2, bcY - 1.5, bcW + 4, bcH + labelExtra, 1.5, 1.5, 'FD');
+          doc.addImage(barcodeUrls[idx], 'PNG', bcX, bcY, bcW, bcH);
+          if (vis.codeLabel) {
+            doc.setFont('courier', 'bold');
+            doc.setFontSize(7.5);
+            doc.setTextColor(6, 78, 59);
+            doc.text(student.nis, x + cardW / 2, bcY + bcH + 3.8, { align: 'center' });
+          }
+        }
+      } else {
+        const qrBoxX = x + 4.5;
+        const qrBoxY = contentTopY;
+        const qrSize = codeMode === 'qr' ? 30.5 : 29;
+        doc.setFillColor(248, 250, 252);
+        doc.setDrawColor(203, 213, 225);
+        doc.setLineWidth(0.3);
+        doc.roundedRect(qrBoxX, qrBoxY, qrSize + 2, qrSize + 2, 1.5, 1.5, 'FD');
+        if (qrUrls[idx]) {
+          doc.addImage(qrUrls[idx], 'PNG', qrBoxX + 1, qrBoxY + 1, qrSize, qrSize);
+        }
 
-      doc.setFont('helvetica', 'italic');
-      doc.setFontSize(6.5);
-      doc.setTextColor(180, 83, 9);
-      doc.text(`Motto: "${motto}"`, x + 4.5, y + cardH - 3.2);
+        if (vis.codeLabel) {
+          doc.setFont('courier', 'bold');
+          doc.setFontSize(6.2);
+          doc.setTextColor(6, 78, 59);
+          doc.text(student.nis, qrBoxX + (qrSize + 2) / 2, qrBoxY + qrSize + 5.2, {
+            align: 'center',
+          });
+        }
 
-      doc.setFont('helvetica', 'normal');
-      doc.setFontSize(6.2);
-      doc.setTextColor(100, 116, 139);
-      doc.text('PEKANBARU - RIAU', x + cardW - 4.5, y + cardH - 3.2, { align: 'right' });
+        const infoX = qrBoxX + qrSize + 5.5;
+        const infoMaxW = cardW - (infoX - x) - 4;
+        let infoY = contentTopY;
+
+        if (vis.classBadge) {
+          const classLabel = `KELAS ${student.classId}`;
+          doc.setFont('helvetica', 'bold');
+          doc.setFontSize(7.2);
+          const badgeW = Math.min(infoMaxW, doc.getTextWidth(classLabel) + 6);
+          doc.setFillColor(209, 250, 229);
+          doc.setDrawColor(16, 185, 129);
+          doc.setLineWidth(0.25);
+          doc.roundedRect(infoX, infoY, badgeW, 5.2, 1.2, 1.2, 'FD');
+          doc.setTextColor(6, 95, 70);
+          doc.text(classLabel, infoX + badgeW / 2, infoY + 3.6, { align: 'center' });
+          infoY += 9.8;
+        } else {
+          infoY += 3.2;
+        }
+
+        if (vis.studentName) {
+          doc.setFont('helvetica', 'bold');
+          doc.setFontSize(9.2);
+          doc.setTextColor(15, 23, 42);
+          const nameLines = doc.splitTextToSize(student.name, infoMaxW) as string[];
+          const visibleNameLines = nameLines.slice(0, 2);
+          doc.text(visibleNameLines, infoX, infoY);
+          infoY += visibleNameLines.length > 1 ? 8.6 : 5.6;
+        }
+
+        const metaLines: string[] = [];
+        if (vis.nis) metaLines.push(`NIS   : ${student.nis}`);
+        if (vis.nisn) metaLines.push(`NISN : ${student.nisn || '-'}`);
+        if (vis.gender) {
+          metaLines.push(`JK     : ${student.gender === 'L' ? 'Laki-laki' : 'Perempuan'}`);
+        }
+
+        if (metaLines.length > 0) {
+          const lineGap = codeMode === 'qr' ? 4.3 : 3.6;
+          doc.setFont('helvetica', 'normal');
+          doc.setFontSize(7.1);
+          doc.setTextColor(71, 85, 105);
+          metaLines.forEach((line, lineIdx) => {
+            doc.text(line, infoX, infoY + lineIdx * lineGap);
+          });
+          infoY += metaLines.length * lineGap + 1.2;
+        }
+
+        if (codeMode === 'both' && barcodeUrls[idx]) {
+          const bcY = Math.min(contentBottomLimit - 6.8, Math.max(infoY, y + 42));
+          const bcH = Math.min(11, Math.max(6.5, contentBottomLimit - bcY));
+          doc.addImage(barcodeUrls[idx], 'PNG', infoX, bcY, infoMaxW, bcH);
+        }
+      }
+
+      if (hasBottomFooter) {
+        const footerY = y + cardH - 7.5;
+        doc.setDrawColor(226, 232, 240);
+        doc.setLineWidth(0.25);
+        doc.line(x + 4, footerY, x + cardW - 4, footerY);
+
+        if (vis.motto && motto) {
+          doc.setFont('helvetica', 'italic');
+          doc.setFontSize(6.5);
+          doc.setTextColor(180, 83, 9);
+          doc.text(`"${motto}"`, x + 4.5, y + cardH - 3.2);
+        }
+
+        if (vis.cityLabel && cityLabel) {
+          doc.setFont('helvetica', 'normal');
+          doc.setFontSize(6.2);
+          doc.setTextColor(100, 116, 139);
+          doc.text(cityLabel, x + cardW - 4.5, y + cardH - 3.2, { align: 'right' });
+        }
+      }
     });
 
     const outName =

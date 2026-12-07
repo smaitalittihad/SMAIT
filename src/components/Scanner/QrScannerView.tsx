@@ -27,6 +27,19 @@ import {
   Minimize2,
 } from 'lucide-react';
 
+const SUPPORTED_SCAN_FORMATS: Html5QrcodeSupportedFormats[] = [
+  Html5QrcodeSupportedFormats.QR_CODE,
+  Html5QrcodeSupportedFormats.CODE_128,
+  Html5QrcodeSupportedFormats.CODE_39,
+  Html5QrcodeSupportedFormats.CODE_93,
+  Html5QrcodeSupportedFormats.CODABAR,
+  Html5QrcodeSupportedFormats.EAN_13,
+  Html5QrcodeSupportedFormats.EAN_8,
+  Html5QrcodeSupportedFormats.ITF,
+  Html5QrcodeSupportedFormats.UPC_A,
+  Html5QrcodeSupportedFormats.UPC_E,
+];
+
 interface CameraDeviceInfo {
   id: string;
   label: string;
@@ -432,7 +445,7 @@ export function QrScannerView({
       }
 
       const html5QrCode = new Html5Qrcode(scannerElementId, {
-        formatsToSupport: [Html5QrcodeSupportedFormats.QR_CODE],
+        formatsToSupport: SUPPORTED_SCAN_FORMATS,
         useBarCodeDetectorIfSupported: true,
         verbose: false,
       });
@@ -443,9 +456,9 @@ export function QrScannerView({
         fps: 10,
         disableFlip: false,
         qrbox: (viewfinderWidth: number, viewfinderHeight: number) => {
-          const minEdge = Math.min(viewfinderWidth || 300, viewfinderHeight || 300);
-          const boxSize = Math.max(150, Math.min(250, Math.floor(minEdge * 0.72)));
-          return { width: boxSize, height: boxSize };
+          const width = Math.max(200, Math.min(340, Math.floor((viewfinderWidth || 320) * 0.84)));
+          const height = Math.max(150, Math.min(240, Math.floor((viewfinderHeight || 280) * 0.72)));
+          return { width, height };
         },
       };
 
@@ -589,12 +602,15 @@ export function QrScannerView({
     if (!file) return;
     setScannerError(null);
     try {
-      const tempScanner = new Html5Qrcode('qr-file-temp', { verbose: false });
+      const tempScanner = new Html5Qrcode('qr-file-temp', {
+        formatsToSupport: SUPPORTED_SCAN_FORMATS,
+        verbose: false,
+      });
       const result = await tempScanner.scanFile(file, false);
       tempScanner.clear();
       processScanRef.current(result, true);
     } catch {
-      setScannerError('QR Code tidak terbaca pada gambar tersebut. Pastikan gambar jelas.');
+      setScannerError('QR Code / Barcode tidak terbaca pada gambar tersebut. Pastikan gambar jelas.');
     } finally {
       if (qrImageInputRef.current) qrImageInputRef.current.value = '';
     }
@@ -728,10 +744,10 @@ export function QrScannerView({
               Wajib Absen Per Sesi · Scan Kontinu
             </span>
             <h2 className="text-xl font-bold text-slate-900 mt-1.5">
-              Pemindai QR Code Presensi Real-Time
+              Pemindai QR Code &amp; Barcode Presensi Real-Time
             </h2>
             <p className="text-slate-500 text-xs mt-0.5">
-              Data scan masuk khusus untuk sesi yang dipilih. Setiap sesi wajib absen masing-masing; kamera tetap aktif tanpa konfirmasi.
+              Mendukung scan QR Code maupun Barcode (NIS) melalui kamera, foto, atau barcode reader. Kamera tetap aktif tanpa konfirmasi.
             </p>
           </div>
 

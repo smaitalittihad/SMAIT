@@ -1138,10 +1138,12 @@ export default function App() {
 
   // Student Handlers
   const handleAddStudent = useCallback((data: Omit<Student, 'id' | 'qrCodeData' | 'createdDate'>) => {
+    const cleanNis = data.nis.trim();
     const newStudent: Student = {
       ...data,
-      id: sanitizeDocId(`${data.nis}-${Date.now()}`, 'std'),
-      qrCodeData: `SMAIT-${data.nis}-${data.nisn}`,
+      nis: cleanNis,
+      id: sanitizeDocId(`${cleanNis}-${Date.now()}`, 'std'),
+      qrCodeData: cleanNis,
       createdDate: new Date().toISOString().split('T')[0],
     };
 
@@ -1154,8 +1156,8 @@ export default function App() {
       prev.map((s) => {
         if (s.id === id) {
           const updated: Student = { ...s, ...data };
-          if (data.nis || data.nisn) {
-            updated.qrCodeData = `SMAIT-${updated.nis}-${updated.nisn}`;
+          if (data.nis !== undefined || data.nisn !== undefined) {
+            updated.qrCodeData = updated.nis.trim();
           }
           FirestoreService.saveStudent(updated).catch(console.warn);
           return updated;
@@ -1205,12 +1207,14 @@ export default function App() {
       // Upsert by matching existing NIS if present, otherwise deterministic sanitized ID
       const existingByNis = new Map(students.map((s) => [s.nis.trim(), s]));
       const upserted: Student[] = imported.map((data) => {
-        const existing = existingByNis.get(data.nis.trim());
-        const id = existing ? existing.id : sanitizeDocId(data.nis, 'std');
+        const cleanNis = data.nis.trim();
+        const existing = existingByNis.get(cleanNis);
+        const id = existing ? existing.id : sanitizeDocId(cleanNis, 'std');
         return {
           ...data,
+          nis: cleanNis,
           id,
-          qrCodeData: `SMAIT-${data.nis}-${data.nisn}`,
+          qrCodeData: cleanNis,
           createdDate: existing?.createdDate || today,
           uploadBatchId: batchId,
         };
@@ -1544,10 +1548,12 @@ export default function App() {
 
       if (payload.newStudentData) {
         const d = payload.newStudentData;
+        const cleanNis = d.nis.trim();
         const newStudent: Student = {
           ...d,
-          id: sanitizeDocId(d.nis, 'std'),
-          qrCodeData: `SMAIT-${d.nis}-${d.nisn}`,
+          nis: cleanNis,
+          id: sanitizeDocId(cleanNis, 'std'),
+          qrCodeData: cleanNis,
           createdDate: getLocalDateStr(),
         };
         setStudents((prev) => {

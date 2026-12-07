@@ -237,7 +237,7 @@ export const STUDENTS_XII_1: Student[] = RAW_XII_1_DATA.map((item, idx) => {
     parentName: `Wali dari ${item.name.split(' ')[0]}`,
     parentPhone: `0812${String(70000000 + idx * 11111).slice(0, 8)}`,
     address: 'Pekanbaru, Riau',
-    qrCodeData: `SMAIT-${padNis}-${nisn}`,
+    qrCodeData: padNis,
     status: 'aktif',
     createdDate: '2024-07-15',
   };
