@@ -18,6 +18,171 @@ interface BulkImportModalProps {
   onClose: () => void;
 }
 
+function normalizeRowKeys(raw: Record<string, unknown>): Record<string, unknown> {
+  const normalized: Record<string, unknown> = {};
+  for (const [key, val] of Object.entries(raw)) {
+    const cleanKey = key.trim().toLowerCase().replace(/\s+/g, ' ');
+    if (cleanKey) {
+      normalized[cleanKey] = val;
+    }
+  }
+  return normalized;
+}
+
+function pickRowField(
+  normRow: Record<string, unknown>,
+  exactKeys: string[],
+  fuzzyMatch?: (key: string) => boolean
+): string {
+  for (const key of exactKeys) {
+    const val = normRow[key];
+    if (val !== undefined && val !== null && String(val).trim() !== '') {
+      return String(val).trim();
+    }
+  }
+  if (fuzzyMatch) {
+    const matchedKey = Object.keys(normRow).find((k) => fuzzyMatch(k));
+    if (matchedKey) {
+      const val = normRow[matchedKey];
+      if (val !== undefined && val !== null && String(val).trim() !== '') {
+        return String(val).trim();
+      }
+    }
+  }
+  return '';
+}
+
+function parseImportedGender(rawValue: string): 'L' | 'P' {
+  const upper = rawValue.trim().toUpperCase();
+  if (!upper) return 'L';
+  const lettersOnly = upper.replace(/[^A-Z]/g, '');
+  if (
+    lettersOnly === 'P' ||
+    lettersOnly === 'PR' ||
+    lettersOnly === 'F' ||
+    lettersOnly === 'PAKH' ||
+    lettersOnly.includes('PEREMPUAN') ||
+    lettersOnly.includes('AKHWAT') ||
+    lettersOnly.includes('WANITA') ||
+    lettersOnly.includes('FEMALE') ||
+    lettersOnly.includes('PUTRI') ||
+    /^P(\b|[^A-Z]|$)/.test(upper)
+  ) {
+    return 'P';
+  }
+  return 'L';
+}
+
+function extractStudentRows(json: Record<string, unknown>[]): Omit<Student, 'id' | 'qrCodeData' | 'createdDate'>[] {
+  const studentsList: Omit<Student, 'id' | 'qrCodeData' | 'createdDate'>[] = [];
+
+  for (const rawRow of json) {
+    const row = normalizeRowKeys(rawRow);
+    const nis = pickRowField(
+      row,
+      ['nis', 'no induk', 'nomor induk', 'nomor induk siswa', 'nis siswa'],
+      (k) => k === 'nis' || k.startsWith('nis ')
+    );
+    const nisn =
+      pickRowField(row, ['nisn', 'nisn nasional'], (k) => k.includes('nisn')) || nis;
+    const name = pickRowField(
+      row,
+      ['nama siswa', 'nama lengkap', 'nama', 'nama santri', 'nama peserta didik'],
+      (k) => k.startsWith('nama') && !k.includes('orang tua') && !k.includes('ortu') && !k.includes('wali')
+    );
+
+    const rawGender = pickRowField(
+      row,
+      [
+        'jenis kelamin (l/p)',
+        'jenis kelamin (p/l)',
+        'jenis kelamin',
+        'jk',
+        'jk (l/p)',
+        'gender',
+        'gender (l/p)',
+        'kelamin',
+        'l/p',
+        'p/l',
+        'sex',
+      ],
+      (k) =>
+        k.includes('jenis kelamin') ||
+        k === 'jk' ||
+        k.startsWith('jk ') ||
+        k.includes('gender') ||
+        k.includes('kelamin')
+    );
+    const gender = parseImportedGender(rawGender);
+
+    const classId =
+      pickRowField(row, ['kelas', 'rombel', 'nama kelas'], (k) => k.includes('kelas') || k.includes('rombel')) ||
+      'X 1';
+    const parentName =
+      pickRowField(
+        row,
+        ['nama orang tua', 'nama orang tua / wali', 'nama ortu', 'nama wali', 'ortu', 'orang tua', 'wali'],
+        (k) => k.includes('orang tua') || k.includes('ortu') || (k.includes('nama') && k.includes('wali'))
+      ) || '-';
+    const parentPhone =
+      pickRowField(
+        row,
+        [
+          'no whatsapp ortu',
+          'no. whatsapp wali',
+          'no whatsapp wali',
+          'no wa',
+          'no. wa',
+          'wa',
+          'whatsapp',
+          'no hp',
+          'nomor hp',
+          'hp',
+          'telepon',
+          'no telepon',
+          'no telp',
+        ],
+        (k) => k.includes('whatsapp') || k.includes('wa') || k.includes('hp') || k.includes('telp') || k.includes('telepon')
+      ) || '081234567890';
+    const address = pickRowField(row, ['alamat', 'alamat domisili', 'domisili'], (k) => k.includes('alamat'));
+    const rawStatus = pickRowField(row, ['status', 'status siswa']).toLowerCase() || 'aktif';
+    const status: Student['status'] =
+      rawStatus === 'lulus' || rawStatus === 'alumni' || rawStatus === 'sudah lulus'
+        ? 'lulus'
+        : rawStatus === 'mutasi' || rawStatus === 'pindah'
+        ? 'mutasi'
+        : rawStatus === 'nonaktif' || rawStatus === 'non-aktif' || rawStatus === 'cuti'
+        ? 'nonaktif'
+        : 'aktif';
+    const graduationYear = pickRowField(row, ['tahun lulus', 'angkatan lulus']);
+    const graduationNote = pickRowField(row, ['keterangan lulus', 'keterangan kelulusan']);
+
+    if (name && nis) {
+      studentsList.push({
+        nis,
+        nisn: nisn || nis,
+        name,
+        gender,
+        classId,
+        parentName,
+        parentPhone,
+        address,
+        status,
+        ...(status === 'lulus'
+          ? {
+              graduationYear: graduationYear || String(new Date().getFullYear()),
+              graduationNote:
+                graduationNote ||
+                `Lulus Tahun ${graduationYear || new Date().getFullYear()}`,
+            }
+          : {}),
+      });
+    }
+  }
+
+  return studentsList;
+}
+
 export function BulkImportModal({ onImport, onClose }: BulkImportModalProps) {
   const [file, setFile] = useState<File | null>(null);
   const [parsedRows, setParsedRows] = useState<Omit<Student, 'id' | 'qrCodeData' | 'createdDate'>[]>([]);
@@ -49,7 +214,7 @@ export function BulkImportModal({ onImport, onClose }: BulkImportModalProps) {
       const workbook = XLSX.read(data, { type: 'array' });
       const firstSheetName = workbook.SheetNames[0];
       const worksheet = workbook.Sheets[firstSheetName];
-      const json = XLSX.utils.sheet_to_json<Record<string, unknown>>(worksheet);
+      const json = XLSX.utils.sheet_to_json<Record<string, unknown>>(worksheet, { defval: '' });
 
       if (json.length === 0) {
         setErrorMsg('File Excel tidak memuat baris data.');
@@ -57,51 +222,23 @@ export function BulkImportModal({ onImport, onClose }: BulkImportModalProps) {
         return;
       }
 
-      // Map rows safely by inspecting possible column header names
-      const studentsList: Omit<Student, 'id' | 'qrCodeData' | 'createdDate'>[] = [];
+      let studentsList = extractStudentRows(json);
 
-      for (const row of json) {
-        const nis = String(row['NIS'] || row['nis'] || row['Nis'] || '').trim();
-        const nisn = String(row['NISN'] || row['nisn'] || row['Nisn'] || nis).trim();
-        const name = String(row['Nama'] || row['Nama Siswa'] || row['nama'] || row['Nama Lengkap'] || '').trim();
-        const rawGender = String(row['Jenis Kelamin'] || row['Gender'] || row['JK'] || 'L').trim().toUpperCase();
-        const gender: 'L' | 'P' = rawGender.startsWith('P') || rawGender === 'PEREMPUAN' || rawGender === 'AKHWAT' ? 'P' : 'L';
-        const classId = String(row['Kelas'] || row['kelas'] || row['Rombel'] || 'X-1').trim();
-        const parentName = String(row['Nama Orang Tua'] || row['Nama Wali'] || row['Ortu'] || '-').trim();
-        const parentPhone = String(row['No WhatsApp Ortu'] || row['No WA'] || row['Telepon'] || row['No HP'] || '081234567890').trim();
-        const address = String(row['Alamat'] || row['Domisili'] || '').trim();
-        const rawStatus = String(row['Status'] || row['status'] || 'aktif').trim().toLowerCase();
-        const status: Student['status'] =
-          rawStatus === 'lulus' || rawStatus === 'alumni' || rawStatus === 'sudah lulus'
-            ? 'lulus'
-            : rawStatus === 'mutasi' || rawStatus === 'pindah'
-            ? 'mutasi'
-            : rawStatus === 'nonaktif' || rawStatus === 'non-aktif' || rawStatus === 'cuti'
-            ? 'nonaktif'
-            : 'aktif';
-        const graduationYear = String(row['Tahun Lulus'] || row['Angkatan Lulus'] || '').trim();
-        const graduationNote = String(row['Keterangan Lulus'] || row['Keterangan Kelulusan'] || '').trim();
-
-        if (name && nis) {
-          studentsList.push({
-            nis,
-            nisn: nisn || nis,
-            name,
-            gender,
-            classId,
-            parentName,
-            parentPhone,
-            address,
-            status,
-            ...(status === 'lulus'
-              ? {
-                  graduationYear: graduationYear || String(new Date().getFullYear()),
-                  graduationNote:
-                    graduationNote ||
-                    `Lulus Tahun ${graduationYear || new Date().getFullYear()}`,
-                }
-              : {}),
+      // Fallback: auto-detect header row in first 10 rows if top rows are title/kop lines
+      if (studentsList.length === 0) {
+        const matrix = XLSX.utils.sheet_to_json<unknown[]>(worksheet, { header: 1, defval: '' });
+        const headerRowIdx = matrix.slice(0, 10).findIndex((rowArr) => {
+          const cells = (Array.isArray(rowArr) ? rowArr : []).map((c) =>
+            String(c ?? '').trim().toLowerCase()
+          );
+          return cells.some((c) => c === 'nis' || c.startsWith('nis ')) && cells.some((c) => c.includes('nama'));
+        });
+        if (headerRowIdx > 0) {
+          const shiftedJson = XLSX.utils.sheet_to_json<Record<string, unknown>>(worksheet, {
+            range: headerRowIdx,
+            defval: '',
           });
+          studentsList = extractStudentRows(shiftedJson);
         }
       }
 
@@ -203,14 +340,22 @@ export function BulkImportModal({ onImport, onClose }: BulkImportModalProps) {
           {/* Preview Table if rows parsed */}
           {parsedRows.length > 0 && (
             <div className="space-y-2">
-              <div className="flex items-center justify-between">
+              <div className="flex flex-wrap items-center justify-between gap-2">
                 <span className="text-xs font-bold text-slate-700 flex items-center gap-1.5">
                   <CheckCircle className="w-4 h-4 text-emerald-600" />
                   Pratinjau Data Valid ({parsedRows.length} Calon Siswa Ditemukan):
                 </span>
-                <span className="text-[11px] text-emerald-700 font-semibold bg-emerald-50 px-2 py-0.5 rounded">
-                  QR Token Otomatis Terbuat
-                </span>
+                <div className="flex items-center gap-1.5 text-[11px] font-semibold">
+                  <span className="px-2 py-0.5 rounded bg-blue-50 text-blue-700">
+                    L: {parsedRows.filter((r) => r.gender === 'L').length}
+                  </span>
+                  <span className="px-2 py-0.5 rounded bg-pink-50 text-pink-700">
+                    P: {parsedRows.filter((r) => r.gender === 'P').length}
+                  </span>
+                  <span className="text-emerald-700 bg-emerald-50 px-2 py-0.5 rounded">
+                    QR Token NIS Otomatis
+                  </span>
+                </div>
               </div>
 
               <div className="border border-slate-200 rounded-xl overflow-hidden max-h-56 overflow-y-auto">
@@ -221,7 +366,8 @@ export function BulkImportModal({ onImport, onClose }: BulkImportModalProps) {
                       <th className="p-2">Nama Siswa</th>
                       <th className="p-2">Kelas</th>
                       <th className="p-2">JK</th>
-                      <th className="p-2">WhatsApp Wali</th>
+                      <th className="p-2">Nama Ortu</th>
+                      <th className="p-2">No. HP / WA</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100">
@@ -230,7 +376,18 @@ export function BulkImportModal({ onImport, onClose }: BulkImportModalProps) {
                         <td className="p-2 font-bold text-slate-800">{row.nis}</td>
                         <td className="p-2 font-sans font-medium text-slate-900">{row.name}</td>
                         <td className="p-2 font-sans">{row.classId}</td>
-                        <td className="p-2">{row.gender}</td>
+                        <td className="p-2 font-sans">
+                          <span
+                            className={`px-1.5 py-0.5 rounded text-[10px] font-bold ${
+                              row.gender === 'P'
+                                ? 'bg-pink-100 text-pink-700'
+                                : 'bg-blue-100 text-blue-700'
+                            }`}
+                          >
+                            {row.gender}
+                          </span>
+                        </td>
+                        <td className="p-2 font-sans text-slate-700">{row.parentName}</td>
                         <td className="p-2 text-slate-600">{row.parentPhone}</td>
                       </tr>
                     ))}

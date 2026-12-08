@@ -6,6 +6,8 @@ import {
   StudentAccountRecord,
   ExamAttempt,
   ExamConfig,
+  SchoolClass,
+  User,
 } from '../../types';
 import { ExportService } from '../../services/exportService';
 import { isStudentAccountOnline } from '../StudentPortal/StudentAccountManagerView';
@@ -36,11 +38,17 @@ import {
   MonitorSmartphone,
   FileCheck2,
   Clock,
+  AlertTriangle,
+  CheckCircle,
+  Loader2,
+  UserCheck,
 } from 'lucide-react';
 
 interface StudentListProps {
   students: Student[];
   availableClasses?: string[];
+  schoolClasses?: SchoolClass[];
+  users?: User[];
   letterhead: LetterheadConfig;
   attendanceRecords: AttendanceRecord[];
   studentAccounts?: Record<string, StudentAccountRecord>;
@@ -51,8 +59,14 @@ interface StudentListProps {
   onToggleStudentMonitoring?: (enabled: boolean) => Promise<void> | void;
   onAddStudent: (data: Omit<Student, 'id' | 'qrCodeData' | 'createdDate'>) => void;
   onUpdateStudent: (id: string, data: Partial<Student>) => void;
+  onBulkUpdateStudents?: (ids: string[], updates: Partial<Student>) => Promise<void> | void;
+  onChangeClassWalas?: (
+    className: string,
+    walasUserId: string,
+    customWalasName?: string
+  ) => Promise<void> | void;
   onDeleteStudent: (id: string) => void;
-  onDeleteStudentsBulk?: (ids: string[]) => void;
+  onDeleteStudentsBulk?: (ids: string[]) => Promise<void> | void;
   onGraduateStudents?: (
     studentIds: string[],
     graduationYear: string,
@@ -65,6 +79,8 @@ interface StudentListProps {
 export function StudentList({
   students,
   availableClasses = [],
+  schoolClasses = [],
+  users = [],
   letterhead,
   attendanceRecords,
   studentAccounts = {},
@@ -75,6 +91,8 @@ export function StudentList({
   onToggleStudentMonitoring,
   onAddStudent,
   onUpdateStudent,
+  onBulkUpdateStudents,
+  onChangeClassWalas,
   onDeleteStudent,
   onDeleteStudentsBulk,
   onGraduateStudents,
@@ -100,6 +118,33 @@ export function StudentList({
   const [bulkGradNote, setBulkGradNote] = useState(
     () => `Lulus Tahun ${new Date().getFullYear()}`
   );
+
+  // Bulk Edit state (Kelas, Walas, Gender, No HP, Nama Ortu)
+  const [isBulkEditModalOpen, setIsBulkEditModalOpen] = useState(false);
+  const [applyBulkClass, setApplyBulkClass] = useState(false);
+  const [bulkClassSelect, setBulkClassSelect] = useState('');
+  const [bulkCustomClass, setBulkCustomClass] = useState('');
+  const [applyBulkWalas, setApplyBulkWalas] = useState(false);
+  const [bulkWalasUserId, setBulkWalasUserId] = useState('');
+  const [bulkCustomWalasName, setBulkCustomWalasName] = useState('');
+  const [applyBulkGender, setApplyBulkGender] = useState(false);
+  const [bulkGender, setBulkGender] = useState<'L' | 'P'>('L');
+  const [applyBulkPhone, setApplyBulkPhone] = useState(false);
+  const [bulkPhone, setBulkPhone] = useState('');
+  const [applyBulkParentName, setApplyBulkParentName] = useState(false);
+  const [bulkParentName, setBulkParentName] = useState('');
+  const [bulkEditError, setBulkEditError] = useState<string | null>(null);
+  const [isSavingBulkEdit, setIsSavingBulkEdit] = useState(false);
+
+  // Delete confirmation modal state
+  const [deleteTarget, setDeleteTarget] = useState<
+    | { mode: 'bulk'; ids: string[]; names: string[] }
+    | { mode: 'single'; student: Student }
+    | null
+  >(null);
+  const [isDeleting, setIsDeleting] = useState(false);
+  const [actionNotice, setActionNotice] = useState<string | null>(null);
+
   const [monitorSearch, setMonitorSearch] = useState('');
   const [monitorClassFilter, setMonitorClassFilter] = useState('all');
   const [monitorOnlyExam, setMonitorOnlyExam] = useState(false);
@@ -110,14 +155,52 @@ export function StudentList({
     return () => clearInterval(timer);
   }, []);
 
+  const showNotice = (msg: string) => {
+    setActionNotice(msg);
+    setTimeout(() => setActionNotice(null), 4500);
+  };
+
   // Extract unique classes merged with configured classes
   const classes = useMemo(() => {
     const clsSet = new Set<string>(availableClasses.filter(Boolean));
+    schoolClasses.forEach((sc) => {
+      if (sc.name?.trim()) clsSet.add(sc.name.trim());
+    });
     students.forEach((s) => {
       if (s.classId) clsSet.add(s.classId);
     });
     return Array.from(clsSet).sort();
-  }, [students, availableClasses]);
+  }, [students, availableClasses, schoolClasses]);
+
+  const staffOptions = useMemo(
+    () =>
+      users
+        .filter(
+          (u) =>
+            u.role !== 'siswa' &&
+            u.approvalStatus !== 'pending' &&
+            u.approvalStatus !== 'rejected'
+        )
+        .sort((a, b) => a.name.localeCompare(b.name)),
+    [users]
+  );
+
+  const walasByClassName = useMemo(() => {
+    const map = new Map<string, { userId: string; name: string }>();
+    classes.forEach((clsName) => {
+      const docRec = schoolClasses.find((c) => c.name === clsName);
+      const linkedUser =
+        (docRec?.walasUserId ? users.find((u) => u.id === docRec.walasUserId) : undefined) ||
+        users.find((u) => u.role === 'walas' && u.assignedClassId === clsName) ||
+        users.find((u) => u.assignedClassId === clsName);
+      const name = linkedUser?.name || docRec?.walasName || '';
+      const userId = linkedUser?.id || docRec?.walasUserId || '';
+      if (name || userId) {
+        map.set(clsName, { userId, name });
+      }
+    });
+    return map;
+  }, [classes, schoolClasses, users]);
 
   const activeCount = useMemo(
     () => students.filter((s) => s.status === 'aktif').length,
@@ -293,16 +376,151 @@ export function StudentList({
     setSelectedIds(next);
   };
 
-  const handleBulkDelete = () => {
-    if (selectedIds.size === 0) return;
-    const ids = Array.from(selectedIds);
-    if (window.confirm(`Hapus ${ids.length} santri terpilih beserta log presensinya dari database bersama?`)) {
-      if (onDeleteStudentsBulk) {
-        onDeleteStudentsBulk(ids);
-      } else {
-        ids.forEach((id) => onDeleteStudent(id));
+  const selectedStudentsList = useMemo(
+    () => students.filter((s) => selectedIds.has(s.id)),
+    [students, selectedIds]
+  );
+
+  const openBulkEditModal = () => {
+    if (selectedStudentsList.length === 0) return;
+    const distinctClasses = Array.from(new Set(selectedStudentsList.map((s) => s.classId)));
+    const firstClass = distinctClasses[0] || classes[0] || 'X 1';
+    const currentWalas = walasByClassName.get(firstClass);
+    const distinctGenders = Array.from(new Set(selectedStudentsList.map((s) => s.gender)));
+    const distinctPhones = Array.from(new Set(selectedStudentsList.map((s) => s.parentPhone)));
+    const distinctParents = Array.from(new Set(selectedStudentsList.map((s) => s.parentName)));
+
+    setApplyBulkClass(false);
+    setBulkClassSelect(classes.includes(firstClass) ? firstClass : '__custom__');
+    setBulkCustomClass(classes.includes(firstClass) ? '' : firstClass);
+    setApplyBulkWalas(false);
+    setBulkWalasUserId(
+      currentWalas?.userId
+        ? currentWalas.userId
+        : currentWalas?.name
+        ? '__custom__'
+        : ''
+    );
+    setBulkCustomWalasName(!currentWalas?.userId && currentWalas?.name ? currentWalas.name : '');
+    setApplyBulkGender(false);
+    setBulkGender(distinctGenders.length === 1 ? distinctGenders[0] : 'L');
+    setApplyBulkPhone(false);
+    setBulkPhone(distinctPhones.length === 1 ? distinctPhones[0] : '');
+    setApplyBulkParentName(false);
+    setBulkParentName(distinctParents.length === 1 ? distinctParents[0] : '');
+    setBulkEditError(null);
+    setIsBulkEditModalOpen(true);
+  };
+
+  const handleBulkEditSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (selectedStudentsList.length === 0) return;
+
+    if (
+      !applyBulkClass &&
+      !applyBulkWalas &&
+      !applyBulkGender &&
+      !applyBulkPhone &&
+      !applyBulkParentName
+    ) {
+      setBulkEditError('Centang minimal satu data yang ingin diubah secara massal.');
+      return;
+    }
+
+    const finalClassId =
+      bulkClassSelect === '__custom__' ? bulkCustomClass.trim() : bulkClassSelect.trim();
+    if (applyBulkClass && !finalClassId) {
+      setBulkEditError('Nama kelas tujuan wajib diisi.');
+      return;
+    }
+
+    if (applyBulkPhone && !bulkPhone.trim()) {
+      setBulkEditError('Nomor HP / WhatsApp orang tua wajib diisi.');
+      return;
+    }
+
+    if (applyBulkParentName && !bulkParentName.trim()) {
+      setBulkEditError('Nama orang tua / wali wajib diisi.');
+      return;
+    }
+
+    const finalCustomWalas =
+      bulkWalasUserId === '__custom__' ? bulkCustomWalasName.trim() : '';
+    if (applyBulkWalas && bulkWalasUserId === '__custom__' && !finalCustomWalas) {
+      setBulkEditError('Nama Wali Kelas manual wajib diisi.');
+      return;
+    }
+
+    setBulkEditError(null);
+    setIsSavingBulkEdit(true);
+
+    try {
+      const ids = selectedStudentsList.map((s) => s.id);
+      const studentUpdates: Partial<Student> = {};
+      if (applyBulkClass) studentUpdates.classId = finalClassId;
+      if (applyBulkGender) studentUpdates.gender = bulkGender;
+      if (applyBulkPhone) studentUpdates.parentPhone = bulkPhone.trim();
+      if (applyBulkParentName) studentUpdates.parentName = bulkParentName.trim();
+
+      if (Object.keys(studentUpdates).length > 0) {
+        if (onBulkUpdateStudents) {
+          await onBulkUpdateStudents(ids, studentUpdates);
+        } else {
+          ids.forEach((id) => onUpdateStudent(id, studentUpdates));
+        }
       }
+
+      if (applyBulkWalas && onChangeClassWalas) {
+        const targetClasses = applyBulkClass
+          ? [finalClassId]
+          : Array.from(new Set(selectedStudentsList.map((s) => s.classId).filter(Boolean)));
+        const walasUserArg = bulkWalasUserId === '__custom__' ? '' : bulkWalasUserId;
+        for (const clsName of targetClasses) {
+          await onChangeClassWalas(clsName, walasUserArg, finalCustomWalas || undefined);
+        }
+      }
+
+      setIsBulkEditModalOpen(false);
       setSelectedIds(new Set());
+      showNotice(`Berhasil memperbarui data untuk ${ids.length} siswa terpilih.`);
+    } finally {
+      setIsSavingBulkEdit(false);
+    }
+  };
+
+  const handleBulkDelete = () => {
+    if (selectedStudentsList.length === 0) return;
+    setDeleteTarget({
+      mode: 'bulk',
+      ids: selectedStudentsList.map((s) => s.id),
+      names: selectedStudentsList.map((s) => s.name),
+    });
+  };
+
+  const executeConfirmDelete = async () => {
+    if (!deleteTarget) return;
+    setIsDeleting(true);
+    try {
+      if (deleteTarget.mode === 'bulk') {
+        if (onDeleteStudentsBulk) {
+          await onDeleteStudentsBulk(deleteTarget.ids);
+        } else {
+          deleteTarget.ids.forEach((id) => onDeleteStudent(id));
+        }
+        setSelectedIds(new Set());
+        showNotice(`${deleteTarget.ids.length} data siswa terpilih berhasil dihapus.`);
+      } else {
+        onDeleteStudent(deleteTarget.student.id);
+        setSelectedIds((prev) => {
+          const next = new Set(prev);
+          next.delete(deleteTarget.student.id);
+          return next;
+        });
+        showNotice(`Data siswa ${deleteTarget.student.name} berhasil dihapus.`);
+      }
+      setDeleteTarget(null);
+    } finally {
+      setIsDeleting(false);
     }
   };
 
@@ -338,6 +556,14 @@ export function StudentList({
             <>
               <button
                 type="button"
+                onClick={openBulkEditModal}
+                className="flex items-center gap-1.5 px-3.5 py-2 bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs rounded-xl shadow-sm transition active:scale-95 cursor-pointer"
+              >
+                <Edit3 className="w-4 h-4" />
+                <span>Edit Massal ({selectedIds.size})</span>
+              </button>
+              <button
+                type="button"
                 onClick={() => setIsBulkGradModalOpen(true)}
                 className="flex items-center gap-1.5 px-3.5 py-2 bg-indigo-600 hover:bg-indigo-700 text-white font-bold text-xs rounded-xl shadow-sm transition active:scale-95 cursor-pointer"
               >
@@ -345,6 +571,7 @@ export function StudentList({
                 <span>Tandai Lulus ({selectedIds.size})</span>
               </button>
               <button
+                type="button"
                 onClick={handleBulkDelete}
                 className="flex items-center gap-1.5 px-3.5 py-2 bg-rose-600 hover:bg-rose-700 text-white font-bold text-xs rounded-xl shadow-sm transition active:scale-95 cursor-pointer"
               >
@@ -390,6 +617,22 @@ export function StudentList({
           </button>
         </div>
       </div>
+
+      {actionNotice && (
+        <div className="px-4 py-3 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-900 text-xs font-semibold flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <CheckCircle className="w-4 h-4 text-emerald-600 shrink-0" />
+            <span>{actionNotice}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setActionNotice(null)}
+            className="text-emerald-700 hover:text-emerald-950 cursor-pointer"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+      )}
 
       {/* Filter and Search Bar */}
       <div className="bg-white p-4 rounded-2xl border border-slate-200/80 shadow-sm grid grid-cols-1 md:grid-cols-12 gap-3 items-center">
@@ -452,6 +695,54 @@ export function StudentList({
         </div>
       </div>
 
+      {/* Contextual Bulk Selection Toolbar */}
+      {selectedIds.size > 0 && (
+        <div className="bg-emerald-950 text-white px-4 py-3 rounded-2xl shadow-md flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-2 text-xs">
+            <span className="px-2.5 py-1 rounded-lg bg-emerald-700 font-extrabold">
+              {selectedIds.size} Siswa Terpilih
+            </span>
+            <span className="text-emerald-200">
+              Ubah massal Kelas, Walas, Gender, Nomor HP &amp; Nama Ortu atau hapus data terpilih.
+            </span>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={openBulkEditModal}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-amber-400 hover:bg-amber-300 text-emerald-950 text-xs font-bold transition cursor-pointer"
+            >
+              <Edit3 className="w-3.5 h-3.5" />
+              <span>Edit Massal</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setIsBulkGradModalOpen(true)}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-indigo-500 hover:bg-indigo-400 text-white text-xs font-bold transition cursor-pointer"
+            >
+              <GraduationCap className="w-3.5 h-3.5" />
+              <span>Tandai Lulus</span>
+            </button>
+            <button
+              type="button"
+              onClick={handleBulkDelete}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-xs font-bold transition cursor-pointer"
+            >
+              <Trash2 className="w-3.5 h-3.5" />
+              <span>Hapus Terpilih</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setSelectedIds(new Set())}
+              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-white/10 hover:bg-white/20 text-white text-xs font-medium transition cursor-pointer"
+            >
+              <X className="w-3.5 h-3.5" />
+              <span>Batal Pilih</span>
+            </button>
+          </div>
+        </div>
+      )}
+
       {/* Student Table */}
       <div className="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
         <div className="overflow-x-auto">
@@ -505,9 +796,19 @@ export function StudentList({
                     </div>
                   </td>
                   <td className="py-3 px-4">
-                    <span className="px-2.5 py-1 rounded-lg text-xs font-bold bg-slate-100 text-slate-800 border border-slate-200">
-                      {student.classId}
-                    </span>
+                    <div className="flex flex-col items-start gap-1">
+                      <span className="px-2.5 py-1 rounded-lg text-xs font-bold bg-slate-100 text-slate-800 border border-slate-200">
+                        {student.classId}
+                      </span>
+                      {walasByClassName.get(student.classId)?.name && (
+                        <span className="text-[10px] text-emerald-700 font-semibold flex items-center gap-1">
+                          <UserCheck className="w-3 h-3 shrink-0" />
+                          <span className="truncate max-w-[130px]">
+                            {walasByClassName.get(student.classId)?.name}
+                          </span>
+                        </span>
+                      )}
+                    </div>
                   </td>
                   <td className="py-3 px-4 text-xs font-semibold">
                     <span
@@ -591,11 +892,8 @@ export function StudentList({
                       </button>
 
                       <button
-                        onClick={() => {
-                          if (window.confirm(`Hapus data santri ${student.name} dari database?`)) {
-                            onDeleteStudent(student.id);
-                          }
-                        }}
+                        type="button"
+                        onClick={() => setDeleteTarget({ mode: 'single', student })}
                         title="Hapus Siswa"
                         className="p-1.5 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-600 border border-rose-200 transition cursor-pointer"
                       >
@@ -993,6 +1291,290 @@ export function StudentList({
                 </button>
               </div>
             </form>
+          </div>
+        </div>
+      )}
+
+      {/* Bulk Edit Modal (Kelas, Walas, Gender, No HP, Nama Ortu) */}
+      {isBulkEditModalOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-sm">
+          <div className="relative w-full max-w-lg max-h-[92vh] flex flex-col bg-white rounded-2xl shadow-2xl border border-slate-200 overflow-hidden">
+            <div className="flex items-center justify-between px-5 py-4 border-b border-slate-100 bg-emerald-50 shrink-0">
+              <div className="flex items-center gap-2">
+                <Edit3 className="w-5 h-5 text-emerald-700" />
+                <div>
+                  <h3 className="font-bold text-emerald-950 text-sm">
+                    Edit Massal {selectedStudentsList.length} Data Siswa Terpilih
+                  </h3>
+                  <p className="text-[11px] text-emerald-800">
+                    Centang kolom yang ingin diubah secara serentak.
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setIsBulkEditModalOpen(false)}
+                className="p-1.5 rounded-lg text-slate-400 hover:text-slate-600 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <form onSubmit={handleBulkEditSubmit} className="p-5 space-y-3.5 overflow-y-auto flex-1">
+              {bulkEditError && (
+                <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 text-xs font-semibold flex items-center gap-2">
+                  <AlertTriangle className="w-4 h-4 shrink-0" />
+                  <span>{bulkEditError}</span>
+                </div>
+              )}
+
+              {/* 1. Kelas */}
+              <div className={`p-3 rounded-xl border transition ${applyBulkClass ? 'bg-emerald-50/40 border-emerald-300' : 'bg-slate-50 border-slate-200'}`}>
+                <label className="flex items-center gap-2 text-xs font-bold text-slate-800 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={applyBulkClass}
+                    onChange={(e) => setApplyBulkClass(e.target.checked)}
+                    className="w-4 h-4 accent-emerald-700 rounded cursor-pointer"
+                  />
+                  <span>Ubah Kelas</span>
+                </label>
+                {applyBulkClass && (
+                  <div className="mt-2.5 space-y-2">
+                    <select
+                      value={bulkClassSelect}
+                      onChange={(e) => setBulkClassSelect(e.target.value)}
+                      className="w-full px-3 py-2 bg-white border border-slate-200 rounded-xl text-xs font-bold text-slate-800 focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                    >
+                      {classes.map((cls) => (
+                        <option key={cls} value={cls}>
+                          Kelas {cls}
+                        </option>
+                      ))}
+                      <option value="__custom__">+ Ketik Nama Kelas Baru...</option>
+                    </select>
+                    {bulkClassSelect === '__custom__' && (
+                      <input
+                        type="text"
+                        value={bulkCustomClass}
+                        onChange={(e) => setBulkCustomClass(e.target.value)}
+                        placeholder="Contoh: XII 4"
+                        className="w-full px-3 py-2 bg-white border border-slate-200 rounded-xl text-xs font-semibold focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                      />
+                    )}
+                  </div>
+                )}
+              </div>
+
+              {/* 2. Wali Kelas (Walas) */}
+              <div className={`p-3 rounded-xl border transition ${applyBulkWalas ? 'bg-emerald-50/40 border-emerald-300' : 'bg-slate-50 border-slate-200'}`}>
+                <label className="flex items-center gap-2 text-xs font-bold text-slate-800 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={applyBulkWalas}
+                    onChange={(e) => setApplyBulkWalas(e.target.checked)}
+                    className="w-4 h-4 accent-emerald-700 rounded cursor-pointer"
+                  />
+                  <span>Ubah Wali Kelas (Walas)</span>
+                </label>
+                {applyBulkWalas && (
+                  <div className="mt-2.5 space-y-2">
+                    <select
+                      value={bulkWalasUserId}
+                      onChange={(e) => setBulkWalasUserId(e.target.value)}
+                      className="w-full px-3 py-2 bg-white border border-slate-200 rounded-xl text-xs font-semibold text-slate-800 focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                    >
+                      <option value="">-- Kosongkan / Belum Ditentukan --</option>
+                      {staffOptions.map((u) => (
+                        <option key={u.id} value={u.id}>
+                          {u.name} ({u.role})
+                        </option>
+                      ))}
+                      <option value="__custom__">+ Ketik Nama Walas Manual...</option>
+                    </select>
+                    {bulkWalasUserId === '__custom__' && (
+                      <input
+                        type="text"
+                        value={bulkCustomWalasName}
+                        onChange={(e) => setBulkCustomWalasName(e.target.value)}
+                        placeholder="Contoh: Ustadz Ahmad Fauzi, Lc."
+                        className="w-full px-3 py-2 bg-white border border-slate-200 rounded-xl text-xs font-semibold focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                      />
+                    )}
+                    <p className="text-[11px] text-slate-500">
+                      Wali Kelas akan diterapkan pada kelas tujuan siswa terpilih dan otomatis sinkron dengan Kelola Kelas.
+                    </p>
+                  </div>
+                )}
+              </div>
+
+              {/* 3. Gender */}
+              <div className={`p-3 rounded-xl border transition ${applyBulkGender ? 'bg-emerald-50/40 border-emerald-300' : 'bg-slate-50 border-slate-200'}`}>
+                <label className="flex items-center gap-2 text-xs font-bold text-slate-800 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={applyBulkGender}
+                    onChange={(e) => setApplyBulkGender(e.target.checked)}
+                    className="w-4 h-4 accent-emerald-700 rounded cursor-pointer"
+                  />
+                  <span>Ubah Gender (Jenis Kelamin)</span>
+                </label>
+                {applyBulkGender && (
+                  <div className="mt-2.5 flex items-center gap-4">
+                    <label className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-700 cursor-pointer">
+                      <input
+                        type="radio"
+                        name="bulkGender"
+                        checked={bulkGender === 'L'}
+                        onChange={() => setBulkGender('L')}
+                        className="accent-emerald-700"
+                      />
+                      <span>L — Laki-laki (Ikhwan)</span>
+                    </label>
+                    <label className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-700 cursor-pointer">
+                      <input
+                        type="radio"
+                        name="bulkGender"
+                        checked={bulkGender === 'P'}
+                        onChange={() => setBulkGender('P')}
+                        className="accent-emerald-700"
+                      />
+                      <span>P — Perempuan (Akhwat)</span>
+                    </label>
+                  </div>
+                )}
+              </div>
+
+              {/* 4. Nomor HP / WhatsApp */}
+              <div className={`p-3 rounded-xl border transition ${applyBulkPhone ? 'bg-emerald-50/40 border-emerald-300' : 'bg-slate-50 border-slate-200'}`}>
+                <label className="flex items-center gap-2 text-xs font-bold text-slate-800 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={applyBulkPhone}
+                    onChange={(e) => setApplyBulkPhone(e.target.checked)}
+                    className="w-4 h-4 accent-emerald-700 rounded cursor-pointer"
+                  />
+                  <span>Ubah Nomor HP / WhatsApp Ortu</span>
+                </label>
+                {applyBulkPhone && (
+                  <input
+                    type="text"
+                    value={bulkPhone}
+                    onChange={(e) => setBulkPhone(e.target.value)}
+                    placeholder="Contoh: 081234567890"
+                    className="mt-2.5 w-full px-3 py-2 bg-white border border-slate-200 rounded-xl text-xs font-mono focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                  />
+                )}
+              </div>
+
+              {/* 5. Nama Orang Tua / Wali */}
+              <div className={`p-3 rounded-xl border transition ${applyBulkParentName ? 'bg-emerald-50/40 border-emerald-300' : 'bg-slate-50 border-slate-200'}`}>
+                <label className="flex items-center gap-2 text-xs font-bold text-slate-800 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={applyBulkParentName}
+                    onChange={(e) => setApplyBulkParentName(e.target.checked)}
+                    className="w-4 h-4 accent-emerald-700 rounded cursor-pointer"
+                  />
+                  <span>Ubah Nama Orang Tua / Wali</span>
+                </label>
+                {applyBulkParentName && (
+                  <input
+                    type="text"
+                    value={bulkParentName}
+                    onChange={(e) => setBulkParentName(e.target.value)}
+                    placeholder="Contoh: H. Bambang Sudjatmiko"
+                    className="mt-2.5 w-full px-3 py-2 bg-white border border-slate-200 rounded-xl text-xs font-medium focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                  />
+                )}
+              </div>
+
+              <div className="pt-2 border-t border-slate-100 flex items-center justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setIsBulkEditModalOpen(false)}
+                  disabled={isSavingBulkEdit}
+                  className="px-4 py-2 border border-slate-200 text-slate-700 hover:bg-slate-50 rounded-xl text-xs font-semibold cursor-pointer"
+                >
+                  Batal
+                </button>
+                <button
+                  type="submit"
+                  disabled={isSavingBulkEdit}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 bg-emerald-700 hover:bg-emerald-800 disabled:opacity-60 text-white rounded-xl text-xs font-bold cursor-pointer"
+                >
+                  {isSavingBulkEdit && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                  <span>Terapkan ke {selectedStudentsList.length} Siswa</span>
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Delete Confirmation Modal (Bulk & Single) */}
+      {deleteTarget && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-sm">
+          <div className="relative w-full max-w-md bg-white rounded-2xl shadow-2xl border border-slate-200 overflow-hidden">
+            <div className="flex items-center justify-between px-5 py-4 border-b border-slate-100 bg-rose-50">
+              <div className="flex items-center gap-2">
+                <AlertTriangle className="w-5 h-5 text-rose-600" />
+                <h3 className="font-bold text-rose-950 text-sm">
+                  {deleteTarget.mode === 'bulk'
+                    ? `Hapus ${deleteTarget.ids.length} Siswa Terpilih?`
+                    : `Hapus Data Siswa?`}
+                </h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => !isDeleting && setDeleteTarget(null)}
+                className="p-1.5 rounded-lg text-slate-400 hover:text-slate-600 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="p-5 space-y-3 text-xs text-slate-600">
+              {deleteTarget.mode === 'bulk' ? (
+                <>
+                  <p>
+                    Anda akan menghapus <b>{deleteTarget.ids.length} data siswa terpilih</b> beserta seluruh riwayat presensinya dari database bersama:
+                  </p>
+                  <div className="p-2.5 rounded-xl bg-slate-50 border border-slate-200 max-h-28 overflow-y-auto space-y-1 text-[11px] font-medium text-slate-700">
+                    {deleteTarget.names.slice(0, 6).map((name, i) => (
+                      <div key={i}>• {name}</div>
+                    ))}
+                    {deleteTarget.names.length > 6 && (
+                      <div className="text-slate-400">
+                        ... dan {deleteTarget.names.length - 6} siswa lainnya
+                      </div>
+                    )}
+                  </div>
+                </>
+              ) : (
+                <p>
+                  Data siswa <b>{deleteTarget.student.name}</b> (NIS: <b>{deleteTarget.student.nis}</b>) beserta log presensinya akan dihapus permanen dari database.
+                </p>
+              )}
+              <div className="pt-2 flex items-center justify-end gap-2">
+                <button
+                  type="button"
+                  disabled={isDeleting}
+                  onClick={() => setDeleteTarget(null)}
+                  className="px-4 py-2 border border-slate-200 text-slate-700 hover:bg-slate-50 rounded-xl text-xs font-semibold cursor-pointer"
+                >
+                  Batal
+                </button>
+                <button
+                  type="button"
+                  disabled={isDeleting}
+                  onClick={executeConfirmDelete}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 bg-rose-600 hover:bg-rose-700 disabled:opacity-60 text-white rounded-xl text-xs font-bold cursor-pointer"
+                >
+                  {isDeleting && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                  <span>Ya, Hapus Permanen</span>
+                </button>
+              </div>
+            </div>
           </div>
         </div>
       )}

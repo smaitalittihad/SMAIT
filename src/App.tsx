@@ -1167,6 +1167,30 @@ export default function App() {
     );
   }, []);
 
+  const handleBulkUpdateStudents = useCallback(
+    async (ids: string[], updates: Partial<Student>) => {
+      if (ids.length === 0) return;
+      const idSet = new Set(ids);
+      const updatedList: Student[] = [];
+      setStudents((prev) =>
+        prev.map((s) => {
+          if (!idSet.has(s.id)) return s;
+          const updated: Student = {
+            ...s,
+            ...updates,
+            ...(updates.nis !== undefined ? { qrCodeData: updates.nis.trim() } : {}),
+          };
+          updatedList.push(updated);
+          return updated;
+        })
+      );
+      if (updatedList.length > 0) {
+        await FirestoreService.batchSaveStudents(updatedList).catch(console.warn);
+      }
+    },
+    []
+  );
+
   const handleDeleteStudent = useCallback((id: string) => {
     setStudents((prev) => prev.filter((s) => s.id !== id));
     setAttendanceRecords((prev) => prev.filter((r) => r.studentId !== id));
@@ -2929,6 +2953,8 @@ export default function App() {
             <StudentList
               students={students}
               availableClasses={availableClasses}
+              schoolClasses={schoolClasses}
+              users={users}
               letterhead={letterhead}
               attendanceRecords={academicRecords}
               studentAccounts={studentAccounts}
@@ -2939,6 +2965,8 @@ export default function App() {
               onToggleStudentMonitoring={handleToggleStudentMonitoring}
               onAddStudent={handleAddStudent}
               onUpdateStudent={handleUpdateStudent}
+              onBulkUpdateStudents={handleBulkUpdateStudents}
+              onChangeClassWalas={handleChangeClassWalas}
               onDeleteStudent={handleDeleteStudent}
               onDeleteStudentsBulk={handleDeleteStudentsBulk}
               onGraduateStudents={handleGraduateStudents}
