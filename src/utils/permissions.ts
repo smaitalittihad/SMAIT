@@ -1,4 +1,10 @@
-import { StudentAccountRecord, StudentPortalConfig, User } from '../types';
+import {
+  StudentAccountRecord,
+  StudentPortalConfig,
+  TeacherAccountRecord,
+  TeacherPortalConfig,
+  User,
+} from '../types';
 
 export interface AdminMenuOption {
   id: string;
@@ -22,9 +28,19 @@ export const STUDENT_MENU_OPTIONS: AdminMenuOption[] = [
     label: 'Cek Ranking Semester',
     description: 'Lihat peringkat kelas dan peringkat angkatan Ujian Semester.',
   },
+  {
+    id: 'rekap_mapel',
+    label: 'Rekap Presensi Mapel (Pribadi)',
+    description:
+      'Syarat centang Super Admin: siswa hanya melihat rekap individu setelah menekan nama mapel.',
+  },
 ];
 
-export const DEFAULT_STUDENT_MENUS: string[] = STUDENT_MENU_OPTIONS.map((m) => m.id);
+export const DEFAULT_STUDENT_MENUS: string[] = [
+  'dashboard_siswa',
+  'ujian',
+  'ranking_semester',
+];
 
 /**
  * Menu yang dapat diceklis/diubah kapanpun oleh Super Admin untuk Admin Biasa (Guru / Staf TU / Walas).
@@ -145,20 +161,69 @@ export const DEFAULT_WALAS_MENUS: string[] = [
 
 export const SUPER_ADMIN_ONLY_MENUS = new Set<string>([
   'siswa',
+  'guru',
   'sync',
   'akses',
   'pengaturan_ujian',
 ]);
 
+export const GURU_MENU_IDS = new Set<string>([
+  'dashboard_guru',
+  'presensi_mapel',
+  'rekap_mapel',
+]);
+
+export const GURU_MENU_OPTIONS: AdminMenuOption[] = [
+  {
+    id: 'dashboard_guru',
+    label: 'Dashboard Guru (Profil & Badge)',
+    description: 'Biodata pribadi guru, No Badge QR/Barcode, ubah password & ajukan status admin.',
+  },
+  {
+    id: 'presensi_mapel',
+    label: 'Presensi Mata Pelajaran',
+    description: 'Scan QR/Barcode & input kehadiran siswa per mata pelajaran yang dipilihkan admin.',
+  },
+  {
+    id: 'rekap_mapel',
+    label: 'Rekap Presensi Mapel (PDF/XLS)',
+    description: 'Rekapan lengkap bulanan 1-31, per-siswa & semester khusus mapel pilihan admin.',
+  },
+];
+
+export const TEACHER_PORTAL_MENU_OPTIONS: AdminMenuOption[] = [
+  ...GURU_MENU_OPTIONS,
+  ...TOGGLEABLE_ADMIN_MENUS,
+];
+
+export const DEFAULT_TEACHER_GURU_MENUS: string[] = [
+  'dashboard_guru',
+  'presensi_mapel',
+  'rekap_mapel',
+];
+
+export const DEFAULT_TEACHER_PORTAL_MENUS: string[] = [
+  ...DEFAULT_TEACHER_GURU_MENUS,
+  'dashboard',
+  'scanner',
+  'presensi',
+  'rekap',
+  'pengumuman',
+  'ujian_soal',
+  'ujian_pantau',
+];
+
 export function getUserAllowedMenus(
   user: User | null | undefined,
   studentPortalConfig?: StudentPortalConfig | null,
-  studentAccount?: StudentAccountRecord | null
+  studentAccount?: StudentAccountRecord | null,
+  teacherPortalConfig?: TeacherPortalConfig | null,
+  teacherAccount?: TeacherAccountRecord | null
 ): Set<string> {
   if (!user) return new Set();
 
   if (user.role === 'siswa') {
-    const allowedSet = new Set(DEFAULT_STUDENT_MENUS);
+    const allowedSet = new Set(STUDENT_MENU_OPTIONS.map((m) => m.id));
     if (Array.isArray(studentAccount?.allowedMenus)) {
       return new Set(studentAccount.allowedMenus.filter((id) => allowedSet.has(id)));
     }
@@ -173,11 +238,51 @@ export function getUserAllowedMenus(
   if (user.role === 'super_admin') {
     return new Set([
       ...TOGGLEABLE_ADMIN_MENUS.map((m) => m.id),
+      'presensi_mapel',
+      'rekap_mapel',
       'pengaturan_ujian',
       'siswa',
+      'guru',
       'sync',
       'akses',
     ]);
+  }
+
+  // Unified Teacher + Admin account logged in via No Badge
+  if (user.teacherId) {
+    const isApprovedAdmin =
+      user.isAdmin === true &&
+      user.approvalStatus !== 'pending' &&
+      user.approvalStatus !== 'rejected';
+
+    // Always resolve teacher's dedicated Guru menus (configurable if explicitly restricted)
+    const configuredPool = Array.isArray(teacherAccount?.allowedMenus)
+      ? teacherAccount.allowedMenus
+      : Array.isArray(teacherPortalConfig?.allowedTeacherMenus)
+      ? teacherPortalConfig.allowedTeacherMenus
+      : DEFAULT_TEACHER_PORTAL_MENUS;
+
+    if (!isApprovedAdmin) {
+      if (Array.isArray(teacherAccount?.allowedMenus)) {
+        const guruMenus = teacherAccount.allowedMenus.filter((id) => GURU_MENU_IDS.has(id));
+        return new Set(guruMenus.length > 0 ? guruMenus : DEFAULT_TEACHER_GURU_MENUS);
+      }
+      return new Set(DEFAULT_TEACHER_GURU_MENUS);
+    }
+
+    const filtered = configuredPool.filter(
+      (id) => !SUPER_ADMIN_ONLY_MENUS.has(id) && id !== 'dashboard_siswa'
+    );
+    const result = new Set(filtered);
+    // Guarantee Guru menus remain accessible on the unified account unless removed explicitly in per-teacher config
+    if (!Array.isArray(teacherAccount?.allowedMenus)) {
+      DEFAULT_TEACHER_GURU_MENUS.forEach((gid) => result.add(gid));
+      if (user.assignedClassId) {
+        result.add('walas');
+        result.add('ranking_semester');
+      }
+    }
+    return result;
   }
 
   const defaultForRole =
@@ -192,3 +297,82 @@ export function getUserAllowedMenus(
 
   return new Set(defaultForRole);
 }
+
+export interface SidebarMenuMeta {
+  id: string;
+  label: string;
+  group: 'Guru' | 'Admin' | 'Super Admin' | 'Siswa';
+}
+
+export const ALL_SIDEBAR_MENU_META: SidebarMenuMeta[] = [
+  { id: 'dashboard_siswa', label: 'Dashboard Siswa', group: 'Siswa' },
+  { id: 'dashboard_guru', label: 'Dashboard Guru', group: 'Guru' },
+  { id: 'presensi_mapel', label: 'Presensi Mata Pelajaran', group: 'Guru' },
+  { id: 'rekap_mapel', label: 'Rekap Presensi Mapel', group: 'Guru' },
+  { id: 'dashboard', label: 'Dashboard & Monitoring', group: 'Admin' },
+  { id: 'walas', label: 'Menu Wali Kelas (Walas)', group: 'Admin' },
+  { id: 'scanner', label: 'Pindai QR Code', group: 'Admin' },
+  { id: 'presensi', label: 'Presensi Harian', group: 'Admin' },
+  { id: 'organisasi', label: 'Absensi Organisasi (OSIS)', group: 'Admin' },
+  { id: 'izin_sakit_alpa', label: 'Input Izin / Sakit / Alpa', group: 'Admin' },
+  { id: 'rekap', label: 'Rekap Bulanan (PDF/XLS)', group: 'Admin' },
+  { id: 'pengumuman', label: 'Pengumuman & Catatan', group: 'Admin' },
+  { id: 'database', label: 'Database & Upload Bersama', group: 'Admin' },
+  { id: 'siswa', label: 'Pengelolaan Siswa', group: 'Super Admin' },
+  { id: 'guru', label: 'Kelola Guru', group: 'Super Admin' },
+  { id: 'kelas', label: 'Kelola Kelas & Walas', group: 'Admin' },
+  { id: 'kategori', label: 'Kategori & Jadwal Sesi', group: 'Admin' },
+  { id: 'notifikasi', label: 'Notifikasi Orang Tua', group: 'Admin' },
+  { id: 'pengaturan_ujian', label: 'Pengaturan Ujian', group: 'Super Admin' },
+  { id: 'ujian', label: 'Ujian & Pengawasan', group: 'Admin' },
+  { id: 'ujian_soal', label: 'Guru & Bank Soal', group: 'Admin' },
+  { id: 'ujian_pantau', label: 'Pemantauan Ujian', group: 'Admin' },
+  { id: 'ujian_rekap', label: 'Rekap Hasil Jawaban', group: 'Admin' },
+  { id: 'ranking_semester', label: 'Cek & Input Ranking Semester', group: 'Admin' },
+  { id: 'sync', label: 'Sinkronisasi API Pusat', group: 'Super Admin' },
+  { id: 'student_admin', label: 'Pengaturan Akun Siswa', group: 'Admin' },
+  { id: 'student_announcements', label: 'Pengumuman Siswa', group: 'Admin' },
+  { id: 'akses', label: 'Kontrol & Kelola Admin', group: 'Super Admin' },
+];
+
+export const DEFAULT_SIDEBAR_MENU_ORDER: string[] = ALL_SIDEBAR_MENU_META.map((m) => m.id);
+
+export function mergeWithDefaultMenuOrder(customOrder?: string[] | null): string[] {
+  const validSet = new Set(DEFAULT_SIDEBAR_MENU_ORDER);
+  const seen = new Set<string>();
+  const result: string[] = [];
+
+  if (Array.isArray(customOrder)) {
+    for (const id of customOrder) {
+      if (validSet.has(id) && !seen.has(id)) {
+        seen.add(id);
+        result.push(id);
+      }
+    }
+  }
+
+  for (const id of DEFAULT_SIDEBAR_MENU_ORDER) {
+    if (!seen.has(id)) {
+      seen.add(id);
+      result.push(id);
+    }
+  }
+
+  return result;
+}
+
+export function sortMenuItemsByOrder<T extends { id: string }>(
+  items: T[],
+  customOrder?: string[] | null
+): T[] {
+  const mergedOrder = mergeWithDefaultMenuOrder(customOrder);
+  const rank = new Map<string, number>();
+  mergedOrder.forEach((id, idx) => rank.set(id, idx));
+
+  return [...items].sort((a, b) => {
+    const ra = rank.has(a.id) ? (rank.get(a.id) as number) : Number.MAX_SAFE_INTEGER;
+    const rb = rank.has(b.id) ? (rank.get(b.id) as number) : Number.MAX_SAFE_INTEGER;
+    return ra - rb;
+  });
+}
+

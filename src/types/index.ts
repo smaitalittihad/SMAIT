@@ -18,6 +18,7 @@ export interface User {
   name: string;
   role: UserRole;
   studentId?: string;
+  teacherId?: string;
   assignedClassId?: string;
   isAdmin?: boolean;
   approvalStatus?: 'pending' | 'approved' | 'rejected';
@@ -288,6 +289,64 @@ export interface StudentPortalConfig {
   globalAnnouncementContent?: string;
   globalAnnouncementUpdatedAt?: string;
   globalAnnouncementAuthor?: string;
+}
+
+export interface Teacher {
+  id: string;
+  badgeNumber: string; // No Badge (login username, default password & QR/Barcode)
+  nip?: string; // NIP / NIY / NUPTK
+  name: string;
+  gender: 'L' | 'P';
+  subjects: string[]; // Mata pelajaran yang diampu
+  position?: string; // Jabatan / tugas tambahan (e.g. Guru Mapel, Wali Kelas, Waka)
+  assignedClassId?: string; // Kelas Binaan jika merangkap Wali Kelas
+  phone: string;
+  email?: string;
+  address?: string;
+  qrCodeData: string; // badgeNumber.trim()
+  status: 'aktif' | 'nonaktif' | 'pindah' | 'pensiun';
+  isAdmin?: boolean;
+  adminApprovalStatus?: 'none' | 'pending' | 'approved' | 'rejected';
+  createdDate: string;
+  uploadBatchId?: string;
+}
+
+export type TeacherEditableField =
+  | 'name'
+  | 'nip'
+  | 'gender'
+  | 'subjects'
+  | 'position'
+  | 'phone'
+  | 'email'
+  | 'address';
+
+export interface TeacherAccountRecord {
+  id: string; // same as teacherId
+  teacherId: string;
+  passwordHash?: string;
+  isCustomPassword?: boolean;
+  allowedMenus?: string[]; // optional per-teacher menu overrides
+  isOnline?: boolean;
+  isSplitScreen?: boolean;
+  currentTab?: string;
+  currentTabLabel?: string;
+  lastLoginAt?: string;
+  lastSeenAt?: string;
+  activeSessionId?: string;
+  activeSessions?: Record<string, UserSessionInfo>;
+  updatedAt?: string;
+}
+
+export interface TeacherPortalConfig {
+  editableFields: TeacherEditableField[];
+  allowedTeacherMenus?: string[];
+}
+
+export interface MenuOrderConfig {
+  menuOrder: string[];
+  updatedAt?: string;
+  updatedBy?: string;
 }
 
 export interface StudentPersonalAnnouncement {

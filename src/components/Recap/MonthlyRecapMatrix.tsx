@@ -40,6 +40,9 @@ interface MonthlyRecapMatrixProps {
   onUpdateLetterhead: (letterhead: LetterheadConfig) => void;
   userRole?: string;
   lockedClassId?: string;
+  subjectMode?: boolean;
+  subjectOwnerName?: string;
+  assignedSubjectNames?: string[];
 }
 
 type RecapViewMode = 'bulanan' | 'persiswa' | 'periode';
@@ -53,6 +56,9 @@ export function MonthlyRecapMatrix({
   onUpdateLetterhead,
   userRole = 'super_admin',
   lockedClassId,
+  subjectMode = false,
+  subjectOwnerName,
+  assignedSubjectNames = [],
 }: MonthlyRecapMatrixProps) {
   const isSuperAdmin = userRole === 'super_admin';
   const now = new Date();
@@ -62,7 +68,9 @@ export function MonthlyRecapMatrix({
   const [selectedYear, setSelectedYear] = useState<number>(now.getFullYear());
   const [selectedMonth, setSelectedMonth] = useState<number>(now.getMonth() + 1);
   const [selectedClass, setSelectedClass] = useState<string>(lockedClassId || 'all');
-  const [selectedCategory, setSelectedCategory] = useState<string>('all');
+  const [selectedCategory, setSelectedCategory] = useState<string>(
+    subjectMode && categories.length === 1 ? categories[0].id : 'all'
+  );
 
   // Row selection checkboxes for bulk export
   const [selectedStudentIds, setSelectedStudentIds] = useState<Set<string>>(new Set());
@@ -99,7 +107,9 @@ export function MonthlyRecapMatrix({
     includeAlpa: true,
     includePercentage: true,
     includeNotes: true,
-    reportTitle: 'LAPORAN REKAPITULASI KEHADIRAN SISWA BULANAN (TGL 1–31)',
+    reportTitle: subjectMode
+      ? 'LAPORAN REKAPITULASI KEHADIRAN MATA PELAJARAN (TGL 1–31)'
+      : 'LAPORAN REKAPITULASI KEHADIRAN SISWA BULANAN (TGL 1–31)',
     periodLabel: '',
   });
 
@@ -114,10 +124,33 @@ export function MonthlyRecapMatrix({
       : students.filter((s) => s.classId === effectiveClass);
   }, [students, effectiveClass]);
 
+  const effectiveSelectedCategory = useMemo(() => {
+    if (!subjectMode) return selectedCategory;
+    if (selectedCategory === 'all') return 'all';
+    return categories.some((c) => c.id === selectedCategory)
+      ? selectedCategory
+      : categories.length === 1
+      ? categories[0].id
+      : 'all';
+  }, [subjectMode, selectedCategory, categories]);
+
+  const allowedCategoryIdSet = useMemo(
+    () => new Set(categories.map((c) => c.id)),
+    [categories]
+  );
+
+  const scopedRecords = useMemo(() => {
+    if (!subjectMode) return records;
+    return records.filter((r) => allowedCategoryIdSet.has(r.categoryId));
+  }, [subjectMode, records, allowedCategoryIdSet]);
+
   const activeCategoryName =
-    selectedCategory === 'all'
-      ? 'Semua Sesi'
-      : categories.find((c) => c.id === selectedCategory)?.name || 'Sesi';
+    effectiveSelectedCategory === 'all'
+      ? subjectMode
+        ? `Semua Mapel (${categories.length})`
+        : 'Semua Sesi'
+      : categories.find((c) => c.id === effectiveSelectedCategory)?.name ||
+        (subjectMode ? 'Mata Pelajaran' : 'Sesi');
 
   // Sync range student fallback cleanly
   const activeRangeStudent = useMemo(() => {
@@ -224,10 +257,10 @@ export function MonthlyRecapMatrix({
   const { studentStats, overallAverage, perfectAttendanceCount, needAttentionCount } = useMemo(() => {
     const stats = computeStudentMonthMatrix(
       filteredStudents,
-      records,
+      scopedRecords,
       selectedYear,
       selectedMonth,
-      selectedCategory
+      effectiveSelectedCategory
     );
 
     let sumPercent = 0;
@@ -252,7 +285,7 @@ export function MonthlyRecapMatrix({
       perfectAttendanceCount: perfectCount,
       needAttentionCount: attentionCount,
     };
-  }, [filteredStudents, records, selectedYear, selectedMonth, selectedCategory]);
+  }, [filteredStudents, scopedRecords, selectedYear, selectedMonth, effectiveSelectedCategory]);
 
   // Mode 2: Per-Student Range Data
   const rangeStudentRows = useMemo(() => {
@@ -260,14 +293,14 @@ export function MonthlyRecapMatrix({
     return rangePeriods.map((p) => {
       const [comp] = computeStudentMonthMatrix(
         [activeRangeStudent],
-        records,
+        scopedRecords,
         p.year,
         p.month,
-        selectedCategory
+        effectiveSelectedCategory
       );
       return { year: p.year, month: p.month, label: `${MONTH_NAMES_ID[p.month - 1]} ${p.year}`, comp };
     });
-  }, [activeRangeStudent, rangePeriods, records, selectedCategory]);
+  }, [activeRangeStudent, rangePeriods, scopedRecords, effectiveSelectedCategory]);
 
   const rangeTotals = useMemo(() => {
     return rangeStudentRows.reduce(
@@ -291,12 +324,12 @@ export function MonthlyRecapMatrix({
     if (!activePeriodMonth) return [];
     return computeStudentMonthMatrix(
       filteredStudents,
-      records,
+      scopedRecords,
       activePeriodMonth.year,
       activePeriodMonth.month,
-      selectedCategory
+      effectiveSelectedCategory
     );
-  }, [filteredStudents, records, activePeriodMonth, selectedCategory]);
+  }, [filteredStudents, scopedRecords, activePeriodMonth, effectiveSelectedCategory]);
 
   const periodSummaryTotals = useMemo(() => {
     const map = new Map<
@@ -308,10 +341,10 @@ export function MonthlyRecapMatrix({
     periodMonthsList.forEach((p) => {
       const monthList = computeStudentMonthMatrix(
         filteredStudents,
-        records,
+        scopedRecords,
         p.year,
         p.month,
-        selectedCategory
+        effectiveSelectedCategory
       );
       monthList.forEach((m) => {
         const entry = map.get(m.student.id);
@@ -331,7 +364,7 @@ export function MonthlyRecapMatrix({
       const pct = total > 0 ? Math.round((present / total) * 100) : 0;
       return { ...entry, total, present, pct };
     });
-  }, [filteredStudents, periodMonthsList, records, selectedCategory]);
+  }, [filteredStudents, periodMonthsList, scopedRecords, effectiveSelectedCategory]);
 
   // Selection helpers
   const allVisibleSelected =
@@ -363,27 +396,27 @@ export function MonthlyRecapMatrix({
   const handleExportClassExcel = () => {
     ExportService.exportMonthlyMatrixToExcel(
       filteredStudents,
-      records,
+      scopedRecords,
       selectedYear,
       selectedMonth,
       effectiveClass,
       activeCategoryName,
       letterhead,
-      selectedCategory
+      effectiveSelectedCategory
     );
   };
 
   const handleExportClassPdf = () => {
     ExportService.exportMonthlyRecapPdf(
       filteredStudents,
-      records,
+      scopedRecords,
       selectedYear,
       selectedMonth,
       effectiveClass === 'all' ? 'Semua Kelas' : effectiveClass,
       activeCategoryName,
       letterhead,
       exportOptions,
-      selectedCategory
+      effectiveSelectedCategory
     );
   };
 
@@ -391,13 +424,13 @@ export function MonthlyRecapMatrix({
     if (selectedVisibleIds.length === 0) return;
     ExportService.exportMonthlyMatrixToExcel(
       filteredStudents,
-      records,
+      scopedRecords,
       selectedYear,
       selectedMonth,
       effectiveClass,
       activeCategoryName,
       letterhead,
-      selectedCategory,
+      effectiveSelectedCategory,
       selectedVisibleIds
     );
   };
@@ -406,14 +439,14 @@ export function MonthlyRecapMatrix({
     if (selectedVisibleIds.length === 0) return;
     ExportService.exportMonthlyRecapPdf(
       filteredStudents,
-      records,
+      scopedRecords,
       selectedYear,
       selectedMonth,
       effectiveClass === 'all' ? 'Semua Kelas' : effectiveClass,
       activeCategoryName,
       letterhead,
       exportOptions,
-      selectedCategory,
+      effectiveSelectedCategory,
       selectedVisibleIds
     );
   };
@@ -421,13 +454,13 @@ export function MonthlyRecapMatrix({
   const handleExportSingleStudentMonthExcel = (student: Student) => {
     ExportService.exportMonthlyMatrixToExcel(
       [student],
-      records,
+      scopedRecords,
       selectedYear,
       selectedMonth,
       'all',
       activeCategoryName,
       letterhead,
-      selectedCategory,
+      effectiveSelectedCategory,
       [student.id],
       student.name.replace(/\s+/g, '_')
     );
@@ -436,14 +469,14 @@ export function MonthlyRecapMatrix({
   const handleExportSingleStudentMonthPdf = (student: Student) => {
     ExportService.exportMonthlyRecapPdf(
       [student],
-      records,
+      scopedRecords,
       selectedYear,
       selectedMonth,
       student.classId,
       activeCategoryName,
       letterhead,
       exportOptions,
-      selectedCategory,
+      effectiveSelectedCategory,
       [student.id],
       student.name.replace(/\s+/g, '_')
     );
@@ -463,6 +496,20 @@ export function MonthlyRecapMatrix({
     return '';
   };
 
+  if (subjectMode && categories.length === 0) {
+    return (
+      <div className="bg-white p-8 rounded-2xl border border-amber-200 shadow-sm text-center space-y-2.5 max-w-2xl mx-auto">
+        <AlertCircle className="w-10 h-10 text-amber-500 mx-auto" />
+        <h2 className="text-lg font-extrabold text-slate-900">
+          Mata Pelajaran Belum Dipilihkan Admin
+        </h2>
+        <p className="text-xs text-slate-600 leading-relaxed">
+          Menu Rekap Presensi Mata Pelajaran hanya menampilkan mata pelajaran yang telah ditetapkan untuk Anda oleh Super Admin di menu <b>Kelola Guru</b>. Silakan hubungi Admin untuk menambahkan mata pelajaran yang Anda ampu.
+        </p>
+      </div>
+    );
+  }
+
   return (
     <div className="space-y-6">
       {/* Header & Mode Switcher */}
@@ -470,13 +517,19 @@ export function MonthlyRecapMatrix({
         <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
           <div>
             <span className="text-xs uppercase font-extrabold tracking-wider text-emerald-700 bg-emerald-50 px-2.5 py-1 rounded-md">
-              Laporan Otomatis {letterhead.schoolName}
+              {subjectMode
+                ? `Rekap Presensi Mata Pelajaran${subjectOwnerName ? ` · ${subjectOwnerName}` : ''}`
+                : `Laporan Otomatis ${letterhead.schoolName}`}
             </span>
             <h2 className="text-xl font-bold text-slate-900 mt-1">
-              Matriks &amp; Rekapitulasi Kehadiran (Tanggal 1–31)
+              {subjectMode
+                ? 'Rekapitulasi Kehadiran Mata Pelajaran (Tanggal 1–31)'
+                : 'Matriks & Rekapitulasi Kehadiran (Tanggal 1–31)'}
             </h2>
             <p className="text-xs text-slate-500 mt-0.5">
-              Tanggal tanpa input presensi ditampilkan kosong. Ekspor menyesuaikan kelas, sesi, dan siswa yang diceklis.
+              {subjectMode
+                ? `Khusus mata pelajaran yang dipilihkan oleh Admin (${assignedSubjectNames.join(', ') || activeCategoryName}). Ekspor Excel & PDF mengikuti pilihan mapel, kelas, dan siswa.`
+                : 'Tanggal tanpa input presensi ditampilkan kosong. Ekspor menyesuaikan kelas, sesi, dan siswa yang diceklis.'}
             </p>
           </div>
 
@@ -568,14 +621,18 @@ export function MonthlyRecapMatrix({
             )}
 
             <select
-              value={selectedCategory}
+              value={effectiveSelectedCategory}
               onChange={(e) => setSelectedCategory(e.target.value)}
-              className="px-3 py-1.5 bg-slate-50 border border-slate-200 rounded-xl text-xs font-semibold text-slate-800"
+              className="px-3 py-1.5 bg-emerald-50 border border-emerald-200 rounded-xl text-xs font-bold text-emerald-950"
             >
-              <option value="all">Semua Sesi &amp; Sholat</option>
+              {categories.length !== 1 && (
+                <option value="all">
+                  {subjectMode ? `Semua Mapel Diampu (${categories.length})` : 'Semua Sesi & Sholat'}
+                </option>
+              )}
               {categories.map((c) => (
                 <option key={c.id} value={c.id}>
-                  {c.name}
+                  {subjectMode ? `Mapel: ${c.name}` : c.name}
                 </option>
               ))}
             </select>
@@ -1014,10 +1071,10 @@ export function MonthlyRecapMatrix({
                   onClick={() =>
                     ExportService.exportBatchStudentsMonthRangeToExcel(
                       resolvedPerSiswaTarget.students,
-                      records,
+                      scopedRecords,
                       rangePeriods,
                       resolvedPerSiswaTarget.label,
-                      selectedCategory,
+                      effectiveSelectedCategory,
                       activeCategoryName,
                       letterhead
                     )
@@ -1035,10 +1092,10 @@ export function MonthlyRecapMatrix({
                   onClick={() =>
                     ExportService.exportBatchStudentsMonthRangePdf(
                       resolvedPerSiswaTarget.students,
-                      records,
+                      scopedRecords,
                       rangePeriods,
                       resolvedPerSiswaTarget.label,
-                      selectedCategory,
+                      effectiveSelectedCategory,
                       activeCategoryName,
                       letterhead
                     )
@@ -1408,11 +1465,11 @@ export function MonthlyRecapMatrix({
                 onClick={() =>
                   ExportService.exportPeriodMatrixToExcel(
                     filteredStudents,
-                    records,
+                    scopedRecords,
                     periodMonthsList,
                     periodTitleLabel,
                     effectiveClass,
-                    selectedCategory,
+                    effectiveSelectedCategory,
                     selectedVisibleIds.length > 0 ? selectedVisibleIds : undefined
                   )
                 }
@@ -1429,13 +1486,13 @@ export function MonthlyRecapMatrix({
                 onClick={() =>
                   ExportService.exportPeriodMatrixPdf(
                     filteredStudents,
-                    records,
+                    scopedRecords,
                     periodMonthsList,
                     periodTitleLabel,
                     effectiveClass === 'all' ? 'Semua Kelas' : effectiveClass,
                     activeCategoryName,
                     letterhead,
-                    selectedCategory,
+                    effectiveSelectedCategory,
                     selectedVisibleIds.length > 0 ? selectedVisibleIds : undefined
                   )
                 }
@@ -1624,9 +1681,9 @@ export function MonthlyRecapMatrix({
       {selectedStudentForYear && (
         <StudentAnnualRecapModal
           student={selectedStudentForYear}
-          records={records}
+          records={scopedRecords}
           letterhead={letterhead}
-          selectedCategoryId={selectedCategory}
+          selectedCategoryId={effectiveSelectedCategory}
           onClose={() => setSelectedStudentForYear(null)}
         />
       )}

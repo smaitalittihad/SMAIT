@@ -9,6 +9,7 @@ import {
   Student,
   StudentAccountRecord,
   StudentPortalConfig,
+  Teacher,
   User,
 } from '../../types';
 import { TeacherExamView } from './TeacherExamView';
@@ -18,6 +19,7 @@ interface ExamPortalViewProps {
   activeSection?: 'ujian' | 'ujian_soal' | 'ujian_pantau' | 'ujian_rekap' | 'pengaturan_ujian';
   currentUser: User;
   users: User[];
+  teachers?: Teacher[];
   examSubjects: ExamSubject[];
   schoolClasses?: SchoolClass[];
   studentAccounts: Record<string, StudentAccountRecord>;
@@ -46,6 +48,7 @@ export function ExamPortalView({
   activeSection = 'ujian',
   currentUser,
   users,
+  teachers = [],
   examSubjects,
   schoolClasses = [],
   studentAccounts,
@@ -91,6 +94,7 @@ export function ExamPortalView({
       initialSection={activeSection}
       currentUser={currentUser}
       users={users}
+      teachers={teachers}
       examSubjects={examSubjects}
       schoolClasses={schoolClasses}
       studentAccounts={studentAccounts}

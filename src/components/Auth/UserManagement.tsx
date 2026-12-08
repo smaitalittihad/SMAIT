@@ -3,15 +3,19 @@ import {
   AdminPresenceAlert,
   AttendanceRecord,
   Student,
+  Teacher,
   User,
   UserRole,
 } from '../../types';
 import { hashPassword, sanitizeDocId } from '../../services/crypto';
 import {
+  ALL_SIDEBAR_MENU_META,
+  DEFAULT_SIDEBAR_MENU_ORDER,
   TOGGLEABLE_ADMIN_MENUS,
   DEFAULT_REGULAR_ADMIN_MENUS,
   DEFAULT_WALAS_MENUS,
   getUserAllowedMenus,
+  mergeWithDefaultMenuOrder,
 } from '../../utils/permissions';
 import { getUserPresenceSummary } from '../../utils/presence';
 import {
@@ -46,6 +50,10 @@ import {
   BellOff,
   Radio,
   PauseCircle,
+  ArrowUpDown,
+  ArrowUp,
+  ArrowDown,
+  GripVertical,
 } from 'lucide-react';
 
 export function isUserCurrentlyOnline(
@@ -59,6 +67,7 @@ export function isUserCurrentlyOnline(
 interface UserManagementProps {
   users: User[];
   students: Student[];
+  teachers?: Teacher[];
   availableClasses?: string[];
   attendanceRecords: AttendanceRecord[];
   currentUser: User;
@@ -74,15 +83,19 @@ interface UserManagementProps {
   onAddUser: (u: User) => Promise<void> | void;
   onUpdateUser: (id: string, u: Partial<User>) => Promise<void> | void;
   onDeleteUser: (id: string) => Promise<void> | void;
+  onApproveTeacherAdmin?: (teacherId: string, approve: boolean) => Promise<void> | void;
   onDeleteStudentsByClass: (classId: string) => Promise<void> | void;
   onClearAllStudents: () => Promise<void> | void;
   onResetSystemData: () => Promise<void> | void;
   onClearAttendance?: () => Promise<void> | void;
+  menuOrder?: string[];
+  onSaveMenuOrder?: (nextOrder: string[]) => Promise<void> | void;
 }
 
 export function UserManagement({
   users,
   students,
+  teachers = [],
   availableClasses = [],
   attendanceRecords,
   currentUser,
@@ -98,10 +111,13 @@ export function UserManagement({
   onAddUser,
   onUpdateUser,
   onDeleteUser,
+  onApproveTeacherAdmin,
   onDeleteStudentsByClass,
   onClearAllStudents,
   onResetSystemData,
   onClearAttendance,
+  menuOrder,
+  onSaveMenuOrder,
 }: UserManagementProps) {
   const isSuperAdmin = currentUser.role === 'super_admin';
   const [isAddOpen, setIsAddOpen] = useState(false);
@@ -133,6 +149,10 @@ export function UserManagement({
   const [confirmClearLog, setConfirmClearLog] = useState(false);
   const [nowMs, setNowMs] = useState<number>(() => Date.now());
   const [feedbackMsg, setFeedbackMsg] = useState<string | null>(null);
+  const [menuOrderGroupFilter, setMenuOrderGroupFilter] = useState<
+    'all' | 'Admin' | 'Guru' | 'Super Admin' | 'Siswa'
+  >('all');
+  const [draggedOrderMenuId, setDraggedOrderMenuId] = useState<string | null>(null);
 
   useEffect(() => {
     const timer = setInterval(() => setNowMs(Date.now()), 15_000);
@@ -142,6 +162,11 @@ export function UserManagement({
   const pendingUsers = useMemo(
     () => users.filter((u) => u.approvalStatus === 'pending'),
     [users]
+  );
+
+  const pendingTeacherAdmins = useMemo(
+    () => teachers.filter((t) => t.adminApprovalStatus === 'pending'),
+    [teachers]
   );
 
   const registeredUsers = useMemo(
@@ -577,7 +602,7 @@ export function UserManagement({
       )}
 
       {/* Pending Account Approvals Queue */}
-      {pendingUsers.length > 0 && (
+      {(pendingUsers.length > 0 || pendingTeacherAdmins.length > 0) && (
         <div className="bg-amber-50/70 p-5 rounded-2xl border-2 border-amber-300 shadow-sm space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2">
@@ -586,14 +611,73 @@ export function UserManagement({
               </div>
               <div>
                 <h3 className="font-bold text-amber-950 text-sm">
-                  Permintaan Pendaftaran Akun Baru ({pendingUsers.length} Menunggu ACC)
+                  Permintaan Pendaftaran &amp; Ajuan Admin ({pendingUsers.length + pendingTeacherAdmins.length} Menunggu ACC)
                 </h3>
                 <p className="text-xs text-amber-800">
-                  Pilih menu yang boleh diakses lalu klik <b>ACC / Setujui</b> agar pengguna bisa masuk dengan emailnya.
+                  Pilih menu yang boleh diakses lalu klik <b>ACC / Setujui</b> agar pengguna/guru dapat masuk ke Menu Admin.
                 </p>
               </div>
             </div>
           </div>
+
+          {pendingTeacherAdmins.length > 0 && onApproveTeacherAdmin && (
+            <div className="space-y-2">
+              <p className="text-[11px] font-extrabold uppercase tracking-wider text-indigo-900">
+                Ajuan Guru (Akun No Badge) Menjadi Admin ({pendingTeacherAdmins.length})
+              </p>
+              {pendingTeacherAdmins.map((pt) => (
+                <div
+                  key={pt.id}
+                  className="bg-white p-3.5 rounded-xl border border-amber-200 flex flex-wrap items-center justify-between gap-3"
+                >
+                  <div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <h4 className="font-bold text-slate-900 text-sm">{pt.name}</h4>
+                      <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-indigo-100 text-indigo-800 font-mono">
+                        Badge: {pt.badgeNumber}
+                      </span>
+                      {pt.assignedClassId && (
+                        <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-teal-100 text-teal-800">
+                          Walas {pt.assignedClassId}
+                        </span>
+                      )}
+                    </div>
+                    <p className="text-xs text-slate-500 mt-0.5">
+                      {(pt.subjects || []).length > 0
+                        ? `Mapel: ${pt.subjects!.join(', ')}`
+                        : 'Akun Guru Terpadu'}
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-2 shrink-0">
+                    <button
+                      type="button"
+                      disabled={isSaving}
+                      onClick={async () => {
+                        await onApproveTeacherAdmin(pt.id, true);
+                        showNotice(`${pt.name} berhasil di-ACC menjadi Admin (akun No Badge terpadu).`);
+                      }}
+                      className="flex items-center gap-1.5 px-3.5 py-2 bg-emerald-700 hover:bg-emerald-800 disabled:opacity-50 text-white text-xs font-bold rounded-xl shadow-xs transition cursor-pointer"
+                    >
+                      <UserCheck className="w-3.5 h-3.5" />
+                      <span>ACC Jadi Admin</span>
+                    </button>
+                    <button
+                      type="button"
+                      disabled={isSaving}
+                      onClick={async () => {
+                        await onApproveTeacherAdmin(pt.id, false);
+                        showNotice(`Ajuan Admin ${pt.name} ditolak.`);
+                      }}
+                      className="flex items-center gap-1.5 px-3 py-2 bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 text-xs font-bold rounded-xl transition cursor-pointer"
+                    >
+                      <XCircle className="w-3.5 h-3.5" />
+                      <span>Tolak</span>
+                    </button>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
 
           <div className="space-y-3">
             {pendingUsers.map((pu) => {
@@ -1913,6 +1997,164 @@ export function UserManagement({
           })}
         </div>
       </div>
+
+      {/* Pengaturan Urutan Menu Sidebar (Super Admin Only) */}
+      {isSuperAdmin && onSaveMenuOrder && (() => {
+        const mergedIds = mergeWithDefaultMenuOrder(menuOrder);
+        const metaMap = new Map(ALL_SIDEBAR_MENU_META.map((m) => [m.id, m]));
+        const orderedMeta = mergedIds
+          .map((id) => metaMap.get(id))
+          .filter((m): m is NonNullable<typeof m> => Boolean(m));
+        const filteredMeta =
+          menuOrderGroupFilter === 'all'
+            ? orderedMeta
+            : orderedMeta.filter((m) => m.group === menuOrderGroupFilter);
+
+        const moveStepInFiltered = (itemId: string, dir: -1 | 1) => {
+          const visIdx = filteredMeta.findIndex((m) => m.id === itemId);
+          const targetIdx = visIdx + dir;
+          if (visIdx < 0 || targetIdx < 0 || targetIdx >= filteredMeta.length) return;
+          const targetId = filteredMeta[targetIdx].id;
+
+          const idxA = mergedIds.indexOf(itemId);
+          const idxB = mergedIds.indexOf(targetId);
+          if (idxA < 0 || idxB < 0) return;
+          const next = [...mergedIds];
+          next[idxA] = targetId;
+          next[idxB] = itemId;
+          onSaveMenuOrder(next);
+          showNotice('Urutan menu sidebar berhasil diperbarui.');
+        };
+
+        const moveDropOrder = (sourceId: string, targetId: string) => {
+          if (sourceId === targetId) return;
+          const fromIdx = mergedIds.indexOf(sourceId);
+          const toIdx = mergedIds.indexOf(targetId);
+          if (fromIdx < 0 || toIdx < 0) return;
+          const next = [...mergedIds];
+          const [removed] = next.splice(fromIdx, 1);
+          const insertIdx = next.indexOf(targetId);
+          next.splice(fromIdx < toIdx ? insertIdx + 1 : insertIdx, 0, removed);
+          onSaveMenuOrder(next);
+          showNotice('Urutan menu sidebar berhasil diperbarui.');
+        };
+
+        return (
+          <div className="bg-white p-5 rounded-2xl border border-slate-200/80 shadow-sm space-y-4">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div>
+                <h3 className="font-bold text-slate-900 text-sm flex items-center gap-2">
+                  <ArrowUpDown className="w-4 h-4 text-emerald-700" />
+                  <span>Atur Urutan Menu Sidebar</span>
+                </h3>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  Seret baris menu atau klik tombol naik/turun untuk mengubah urutan tampil di sidebar untuk seluruh akun.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  onSaveMenuOrder([...DEFAULT_SIDEBAR_MENU_ORDER]);
+                  showNotice('Urutan menu dikembalikan ke susunan awal.');
+                }}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-200 rounded-xl text-xs font-bold transition cursor-pointer shrink-0"
+              >
+                <RotateCcw className="w-3.5 h-3.5" />
+                <span>Reset Default</span>
+              </button>
+            </div>
+
+            <div className="flex flex-wrap gap-1.5">
+              {(['all', 'Admin', 'Guru', 'Super Admin', 'Siswa'] as const).map((grp) => (
+                <button
+                  key={grp}
+                  type="button"
+                  onClick={() => setMenuOrderGroupFilter(grp)}
+                  className={`px-3 py-1 rounded-lg text-[11px] font-bold border transition cursor-pointer ${
+                    menuOrderGroupFilter === grp
+                      ? 'bg-emerald-700 text-white border-emerald-700'
+                      : 'bg-slate-50 text-slate-600 border-slate-200 hover:bg-slate-100'
+                  }`}
+                >
+                  {grp === 'all' ? `Semua (${orderedMeta.length})` : grp}
+                </button>
+              ))}
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-2 max-h-96 overflow-y-auto pr-1">
+              {filteredMeta.map((item, idx) => {
+                const isDragging = draggedOrderMenuId === item.id;
+                const badgeCls =
+                  item.group === 'Super Admin'
+                    ? 'bg-amber-100 text-amber-800 border-amber-200'
+                    : item.group === 'Guru'
+                    ? 'bg-emerald-100 text-emerald-800 border-emerald-200'
+                    : item.group === 'Siswa'
+                    ? 'bg-sky-100 text-sky-800 border-sky-200'
+                    : 'bg-slate-100 text-slate-700 border-slate-200';
+
+                return (
+                  <div
+                    key={item.id}
+                    draggable
+                    onDragStart={() => setDraggedOrderMenuId(item.id)}
+                    onDragOver={(e) => e.preventDefault()}
+                    onDrop={(e) => {
+                      e.preventDefault();
+                      if (draggedOrderMenuId) {
+                        moveDropOrder(draggedOrderMenuId, item.id);
+                        setDraggedOrderMenuId(null);
+                      }
+                    }}
+                    onDragEnd={() => setDraggedOrderMenuId(null)}
+                    className={`flex items-center justify-between gap-2 p-2.5 rounded-xl border text-xs transition cursor-grab active:cursor-grabbing ${
+                      isDragging
+                        ? 'opacity-50 bg-emerald-50 border-emerald-400'
+                        : 'bg-slate-50/70 border-slate-200 hover:border-emerald-300'
+                    }`}
+                  >
+                    <div className="flex items-center gap-2 min-w-0">
+                      <GripVertical className="w-4 h-4 text-slate-400 shrink-0" />
+                      <span className="w-5 h-5 rounded-md bg-white border border-slate-200 text-[10px] font-bold text-slate-500 flex items-center justify-center shrink-0">
+                        {idx + 1}
+                      </span>
+                      <div className="min-w-0">
+                        <p className="font-bold text-slate-800 truncate">{item.label}</p>
+                        <span
+                          className={`inline-block mt-0.5 px-1.5 py-0.2 rounded text-[9px] font-bold border ${badgeCls}`}
+                        >
+                          {item.group}
+                        </span>
+                      </div>
+                    </div>
+
+                    <div className="flex items-center gap-1 shrink-0">
+                      <button
+                        type="button"
+                        disabled={idx === 0}
+                        onClick={() => moveStepInFiltered(item.id, -1)}
+                        title="Naikkan urutan"
+                        className="p-1.5 rounded-lg bg-white hover:bg-emerald-50 border border-slate-200 disabled:opacity-30 text-slate-700 cursor-pointer"
+                      >
+                        <ArrowUp className="w-3.5 h-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        disabled={idx === filteredMeta.length - 1}
+                        onClick={() => moveStepInFiltered(item.id, 1)}
+                        title="Turunkan urutan"
+                        className="p-1.5 rounded-lg bg-white hover:bg-emerald-50 border border-slate-200 disabled:opacity-30 text-slate-700 cursor-pointer"
+                      >
+                        <ArrowDown className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        );
+      })()}
 
       {/* Kurangi / Hapus Data Database (Super Admin Only) */}
       <div className="bg-white p-5 rounded-2xl border border-rose-200/80 shadow-sm space-y-4">

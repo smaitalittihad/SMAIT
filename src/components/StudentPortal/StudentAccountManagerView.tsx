@@ -138,6 +138,10 @@ export function StudentAccountManagerView({
   };
 
   const handleToggleGlobalStudentMenu = async (menuId: string) => {
+    if (menuId === 'rekap_mapel' && !isSuperAdmin) {
+      showToast('Akses Rekap Presensi Mapel untuk siswa hanya dapat dicentang oleh Super Admin.');
+      return;
+    }
     const next = globalStudentMenus.includes(menuId)
       ? globalStudentMenus.filter((m) => m !== menuId)
       : [...globalStudentMenus, menuId];
@@ -149,18 +153,34 @@ export function StudentAccountManagerView({
   };
 
   const handleSetAllGlobalStudentMenus = async (enabled: boolean) => {
+    const allIds = STUDENT_MENU_OPTIONS.map((m) => m.id);
+    const hasMapelCurrently = globalStudentMenus.includes('rekap_mapel');
+    const nextMenus = isSuperAdmin
+      ? enabled
+        ? allIds
+        : []
+      : enabled
+      ? Array.from(new Set([...DEFAULT_STUDENT_MENUS, ...(hasMapelCurrently ? ['rekap_mapel'] : [])]))
+      : hasMapelCurrently
+      ? ['rekap_mapel']
+      : [];
+
     await onSavePortalConfig({
       ...portalConfig,
-      allowedStudentMenus: enabled ? [...DEFAULT_STUDENT_MENUS] : [],
+      allowedStudentMenus: nextMenus,
     });
     showToast(
       enabled
-        ? 'Semua menu siswa diaktifkan secara global.'
-        : 'Semua menu siswa dinonaktifkan secara global.'
+        ? 'Semua menu siswa yang diizinkan diaktifkan secara global.'
+        : 'Menu siswa dinonaktifkan secara global.'
     );
   };
 
   const handleToggleStudentSpecificMenu = async (student: Student, menuId: string) => {
+    if (menuId === 'rekap_mapel' && !isSuperAdmin) {
+      showToast('Akses Rekap Presensi Mapel untuk siswa hanya dapat dicentang oleh Super Admin.');
+      return;
+    }
     const existing = studentAccounts[student.id] || {
       id: student.id,
       studentId: student.id,
@@ -316,19 +336,21 @@ export function StudentAccountManagerView({
           </div>
         </div>
 
-        <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
           {STUDENT_MENU_OPTIONS.map((opt) => {
             const checked = globalStudentMenus.includes(opt.id);
+            const lockedByRole = opt.id === 'rekap_mapel' && !isSuperAdmin;
             return (
               <button
                 key={opt.id}
                 type="button"
+                disabled={lockedByRole}
                 onClick={() => handleToggleGlobalStudentMenu(opt.id)}
-                className={`p-3 rounded-xl border text-left transition flex items-start gap-2.5 cursor-pointer ${
+                className={`p-3 rounded-xl border text-left transition flex items-start gap-2.5 ${
                   checked
                     ? 'bg-emerald-50 border-emerald-300 text-emerald-950'
                     : 'bg-slate-50 border-slate-200 text-slate-500'
-                }`}
+                } ${lockedByRole ? 'opacity-65 cursor-not-allowed' : 'cursor-pointer'}`}
               >
                 {checked ? (
                   <CheckSquare className="w-4 h-4 text-emerald-600 mt-0.5 shrink-0" />
@@ -336,7 +358,14 @@ export function StudentAccountManagerView({
                   <Square className="w-4 h-4 text-slate-400 mt-0.5 shrink-0" />
                 )}
                 <div>
-                  <p className="text-xs font-bold">{opt.label}</p>
+                  <div className="flex flex-wrap items-center gap-1">
+                    <p className="text-xs font-bold">{opt.label}</p>
+                    {opt.id === 'rekap_mapel' && (
+                      <span className="px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 border border-amber-200 text-[9px] font-extrabold uppercase">
+                        Super Admin
+                      </span>
+                    )}
+                  </div>
                   <p className="text-[10px] text-slate-500 mt-0.5">{opt.description}</p>
                 </div>
               </button>
@@ -614,16 +643,18 @@ export function StudentAccountManagerView({
                           <div className="flex flex-wrap gap-2">
                             {STUDENT_MENU_OPTIONS.map((opt) => {
                               const checked = effectiveStudentMenus.includes(opt.id);
+                              const lockedByRole = opt.id === 'rekap_mapel' && !isSuperAdmin;
                               return (
                                 <button
                                   key={opt.id}
                                   type="button"
+                                  disabled={lockedByRole}
                                   onClick={() => handleToggleStudentSpecificMenu(student, opt.id)}
-                                  className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border text-xs font-bold cursor-pointer ${
+                                  className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border text-xs font-bold ${
                                     checked
                                       ? 'bg-white border-emerald-400 text-emerald-900'
                                       : 'bg-slate-100 border-slate-200 text-slate-500'
-                                  }`}
+                                  } ${lockedByRole ? 'opacity-65 cursor-not-allowed' : 'cursor-pointer'}`}
                                 >
                                   {checked ? (
                                     <CheckSquare className="w-3.5 h-3.5 text-emerald-600" />
@@ -631,6 +662,11 @@ export function StudentAccountManagerView({
                                     <Square className="w-3.5 h-3.5 text-slate-400" />
                                   )}
                                   <span>{opt.label}</span>
+                                  {opt.id === 'rekap_mapel' && (
+                                    <span className="px-1 py-0.2 rounded bg-amber-100 text-amber-800 text-[9px] font-extrabold uppercase">
+                                      Super Admin
+                                    </span>
+                                  )}
                                 </button>
                               );
                             })}

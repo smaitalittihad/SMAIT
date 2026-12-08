@@ -1,5 +1,12 @@
 import React, { useState, useEffect } from 'react';
-import { Student, StudentAccountRecord, User, UserRole } from '../../types';
+import {
+  Student,
+  StudentAccountRecord,
+  Teacher,
+  TeacherAccountRecord,
+  User,
+  UserRole,
+} from '../../types';
 import { SchoolLogo } from '../common/SchoolLogo';
 import { hashPassword, sanitizeDocId } from '../../services/crypto';
 import { FirestoreService } from '../../services/firestoreService';
@@ -44,6 +51,8 @@ interface LoginModalProps {
   users: User[];
   students?: Student[];
   studentAccounts?: Record<string, StudentAccountRecord>;
+  teachers?: Teacher[];
+  teacherAccounts?: Record<string, TeacherAccountRecord>;
   availableClasses?: string[];
   isDbSyncing?: boolean;
   schoolName?: string;
@@ -58,6 +67,8 @@ export function LoginModal({
   users,
   students = [],
   studentAccounts = {},
+  teachers = [],
+  teacherAccounts = {},
   availableClasses = [],
   isDbSyncing = false,
   schoolName = 'SMA IT AL ITTIHAD',
@@ -182,6 +193,54 @@ export function LoginModal({
       }
 
       if (!matched) {
+        // Check active teacher account by No Badge (or unique teacher email)
+        const matchedTeacher = teachers.find(
+          (t) =>
+            t.status === 'aktif' &&
+            (t.badgeNumber.trim().toLowerCase() === trimmedInput ||
+              (t.email && t.email.trim().toLowerCase() === trimmedInput))
+        );
+
+        if (matchedTeacher) {
+          const tAcc = teacherAccounts[matchedTeacher.id];
+          if (tAcc?.isCustomPassword && tAcc?.passwordHash) {
+            const enteredHash = await hashPassword(password);
+            if (enteredHash !== tAcc.passwordHash) {
+              setErrorMsg('No Badge atau kata sandi guru tidak sesuai.');
+              return;
+            }
+          } else if (password.trim() !== matchedTeacher.badgeNumber.trim()) {
+            setErrorMsg(
+              'No Badge atau kata sandi awal guru (gunakan No Badge) tidak sesuai.'
+            );
+            return;
+          }
+
+          const isApprovedAdmin =
+            matchedTeacher.isAdmin === true &&
+            matchedTeacher.adminApprovalStatus !== 'pending' &&
+            matchedTeacher.adminApprovalStatus !== 'rejected';
+
+          onLoginSuccess({
+            id: `tchacc-${matchedTeacher.id}`,
+            teacherId: matchedTeacher.id,
+            username: matchedTeacher.badgeNumber,
+            name: matchedTeacher.name,
+            email: matchedTeacher.email,
+            role: matchedTeacher.assignedClassId ? 'walas' : 'guru',
+            assignedClassId: matchedTeacher.assignedClassId,
+            isAdmin: isApprovedAdmin,
+            approvalStatus:
+              matchedTeacher.adminApprovalStatus && matchedTeacher.adminApprovalStatus !== 'none'
+                ? matchedTeacher.adminApprovalStatus
+                : isApprovedAdmin
+                ? 'approved'
+                : undefined,
+            lastLoginAt: new Date().toISOString(),
+          });
+          return;
+        }
+
         // Check active student account by NIS
         const matchedStudent = students.find(
           (s) => s.status === 'aktif' && s.nis.trim().toLowerCase() === trimmedInput
@@ -215,7 +274,9 @@ export function LoginModal({
           return;
         }
 
-        setErrorMsg('Akun tidak ditemukan. Silakan periksa email/username/NIS atau daftar akun baru.');
+        setErrorMsg(
+          'Akun tidak ditemukan. Silakan periksa email/username, No Badge Guru, atau NIS Siswa.'
+        );
         return;
       }
 
@@ -635,7 +696,7 @@ export function LoginModal({
               <form onSubmit={handleSubmit} className="space-y-4">
                 <div>
                   <label className="block text-xs font-bold text-slate-700 mb-1.5">
-                    Email / Username Admin atau NIS Siswa
+                    Email / Username Admin, No Badge Guru, atau NIS Siswa
                   </label>
                   <div className="relative">
                     <UserIcon className="w-4 h-4 text-slate-400 absolute left-3.5 top-3" />
@@ -644,7 +705,7 @@ export function LoginModal({
                       autoComplete="username"
                       value={usernameOrEmail}
                       onChange={(e) => setUsernameOrEmail(e.target.value)}
-                      placeholder="Masukkan email, username, atau NIS siswa..."
+                      placeholder="Masukkan email, username, No Badge guru, atau NIS siswa..."
                       className="w-full pl-10 pr-3 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-sm text-slate-900 focus:bg-white focus:outline-none focus:ring-2 focus:ring-emerald-500"
                     />
                   </div>
@@ -676,7 +737,7 @@ export function LoginModal({
                 </div>
 
                 <p className="text-[11px] text-slate-500 bg-slate-50 px-3 py-2 rounded-xl border border-slate-200/80">
-                  Siswa aktif dapat langsung masuk menggunakan <b>NIS</b> sebagai username dan kata sandi awal.
+                  Guru dapat masuk memakai <b>No Badge</b> (sandi bawaan = No Badge), dan siswa memakai <b>NIS</b> (sandi awal = NIS).
                 </p>
 
                 <button

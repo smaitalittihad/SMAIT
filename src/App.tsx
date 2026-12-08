@@ -30,13 +30,28 @@ import {
   ExamAttempt,
   ExamSubject,
   SemesterRankRecord,
+  Teacher,
+  TeacherEditableField,
+  TeacherAccountRecord,
+  TeacherPortalConfig,
+  MenuOrderConfig,
 } from './types';
 import { StorageService } from './services/storage';
 import { ApiSyncService } from './services/apiSyncService';
 import { FirestoreService } from './services/firestoreService';
 import { sanitizeDocId } from './services/crypto';
 import { getLocalDateStr } from './utils/dateUtils';
-import { getUserAllowedMenus, DEFAULT_WALAS_MENUS } from './utils/permissions';
+import {
+  getUserAllowedMenus,
+  DEFAULT_WALAS_MENUS,
+  DEFAULT_SIDEBAR_MENU_ORDER,
+  mergeWithDefaultMenuOrder,
+} from './utils/permissions';
+import {
+  isSubjectAttendanceCategoryId,
+  buildSubjectAttendanceCategories,
+  resolveTeacherAssignedSubjects,
+} from './utils/subjectAttendance';
 import {
   getUserPresenceSummary,
   detectSplitScreen,
@@ -81,6 +96,10 @@ import { StudentAnnouncementManagerView } from './components/StudentPortal/Stude
 import { ClassManagerView } from './components/Classes/ClassManagerView';
 import { ExamPortalView } from './components/Exam/ExamPortalView';
 import { SemesterRankingView } from './components/Ranking/SemesterRankingView';
+import { TeacherManagerView } from './components/Teachers/TeacherManagerView';
+import { TeacherDashboardView } from './components/Teachers/TeacherDashboardView';
+import { TeacherSubjectAttendanceView } from './components/Teachers/TeacherSubjectAttendanceView';
+import { StudentSubjectRecapView } from './components/StudentPortal/StudentSubjectRecapView';
 
 const DEFAULT_ORGANIZATIONS: StudentOrganization[] = [
   {
@@ -119,6 +138,25 @@ export default function App() {
   const [exams, setExams] = useState<ExamConfig[]>([]);
   const [examAttempts, setExamAttempts] = useState<ExamAttempt[]>([]);
   const [semesterRanks, setSemesterRanks] = useState<SemesterRankRecord[]>([]);
+  const [teachers, setTeachers] = useState<Teacher[]>(() => StorageService.getTeachers());
+  const [teacherAccounts, setTeacherAccounts] = useState<Record<string, TeacherAccountRecord>>({});
+  const [teacherPortalConfig, setTeacherPortalConfig] = useState<TeacherPortalConfig>({
+    editableFields: [],
+  });
+  const [menuOrderConfig, setMenuOrderConfig] = useState<MenuOrderConfig>(() => {
+    try {
+      const saved = window.localStorage?.getItem('alittihad_menu_order_v1');
+      if (saved) {
+        const parsed = JSON.parse(saved) as Partial<MenuOrderConfig>;
+        if (Array.isArray(parsed.menuOrder) && parsed.menuOrder.length > 0) {
+          return { menuOrder: mergeWithDefaultMenuOrder(parsed.menuOrder) };
+        }
+      }
+    } catch {
+      // ignore localStorage read error
+    }
+    return { menuOrder: DEFAULT_SIDEBAR_MENU_ORDER };
+  });
 
   // Sync & UI States
   const [isDbSyncing, setIsDbSyncing] = useState<boolean>(true);
@@ -153,6 +191,10 @@ export default function App() {
   usersRef.current = users;
   const studentAccountsRef = useRef<Record<string, StudentAccountRecord>>(studentAccounts);
   studentAccountsRef.current = studentAccounts;
+  const studentPortalConfigRef = useRef<StudentPortalConfig>(studentPortalConfig);
+  studentPortalConfigRef.current = studentPortalConfig;
+  const teacherAccountsRef = useRef<Record<string, TeacherAccountRecord>>(teacherAccounts);
+  teacherAccountsRef.current = teacherAccounts;
   const isPrintingRef = useRef<boolean>(false);
   const proctorSoundRef = useRef<boolean>(proctorSoundEnabled);
   proctorSoundRef.current = proctorSoundEnabled;
@@ -345,6 +387,66 @@ export default function App() {
                   currentPageDetail: activePageDetail,
                 }
               : {}),
+            lastSeenAt: nowIso,
+            activeSessionId: sessionIdRef.current,
+            sessionId: sessionIdRef.current,
+            sessionInfo: sessionObj,
+          });
+        }
+        return splitCheck;
+      }
+
+      if (userObj.teacherId) {
+        const teacherId = userObj.teacherId;
+        const existingTAcc = teacherAccountsRef.current[teacherId];
+        const nextTchSessions: Record<string, UserSessionInfo> = {
+          ...(existingTAcc?.activeSessions || {}),
+          [sessionIdRef.current]: sessionObj,
+        };
+        const hasAnyActiveTch = Object.values(nextTchSessions).some((s) => s?.isActive);
+
+        setTeacherAccounts((prev) => {
+          const prevAcc = prev[teacherId] || {
+            id: teacherId,
+            teacherId,
+            isCustomPassword: false,
+          };
+          return {
+            ...prev,
+            [teacherId]: {
+              ...prevAcc,
+              isOnline: hasAnyActiveTch,
+              isSplitScreen: sessionObj.isSplitScreen,
+              currentTab: activeTabId,
+              currentTabLabel: activeTabLabel,
+              lastSeenAt: nowIso,
+              activeSessionId: sessionIdRef.current,
+              activeSessions: {
+                ...(prevAcc.activeSessions || {}),
+                [sessionIdRef.current]: sessionObj,
+              },
+            },
+          };
+        });
+
+        FirestoreService.updateTeacherAccountPresence(teacherId, {
+          isOnline: hasAnyActiveTch,
+          isSplitScreen: sessionObj.isSplitScreen,
+          currentTab: activeTabId,
+          currentTabLabel: activeTabLabel,
+          lastSeenAt: nowIso,
+          activeSessionId: sessionIdRef.current,
+          activeSessions: {
+            [sessionIdRef.current]: sessionObj,
+          },
+        }).catch(console.warn);
+
+        if (!isActiveNow || useKeepalive) {
+          FirestoreService.updateTeacherAccountPresenceKeepalive(teacherId, {
+            isOnline: hasAnyActiveTch,
+            isSplitScreen: sessionObj.isSplitScreen,
+            currentTab: activeTabId,
+            currentTabLabel: activeTabLabel,
             lastSeenAt: nowIso,
             activeSessionId: sessionIdRef.current,
             sessionId: sessionIdRef.current,
@@ -724,7 +826,7 @@ export default function App() {
 
   // Detect dual/multi-place login (2+ active sessions on the same admin account)
   useEffect(() => {
-    if (!currentUser?.id || currentUser.role === 'siswa') return;
+    if (!currentUser?.id || currentUser.role === 'siswa' || currentUser.teacherId) return;
     const me = users.find((u) => u.id === currentUser.id) || currentUser;
     const summary = getUserPresenceSummary(me, currentUser.id);
     if (summary.isMultiLogin && !lastMultiLoginRef.current) {
@@ -791,7 +893,7 @@ export default function App() {
         // Keep currentUser metadata in sync if updated by another admin
         setCurrentUser((prev) => {
           if (!prev) return null;
-          if (prev.role === 'siswa') return prev;
+          if (prev.role === 'siswa' || prev.teacherId) return prev;
           const updated = remoteUsers.find((u) => u.id === prev.id);
           if (!updated) return null;
           if (
@@ -899,6 +1001,74 @@ export default function App() {
       setSemesterRanks(remoteRanks);
     });
 
+    const unsubTeachers = FirestoreService.subscribeTeachers((remoteTeachers) => {
+      setTeachers(remoteTeachers);
+      setCurrentUser((prev) => {
+        if (!prev || !prev.teacherId) return prev;
+        const matched = remoteTeachers.find((t) => t.id === prev.teacherId);
+        if (!matched || matched.status !== 'aktif') return null;
+        const isApprovedAdmin =
+          matched.isAdmin === true &&
+          matched.adminApprovalStatus !== 'pending' &&
+          matched.adminApprovalStatus !== 'rejected';
+        const nextApproval: User['approvalStatus'] =
+          matched.adminApprovalStatus && matched.adminApprovalStatus !== 'none'
+            ? matched.adminApprovalStatus
+            : isApprovedAdmin
+            ? 'approved'
+            : undefined;
+        const nextRole = matched.assignedClassId ? 'walas' : 'guru';
+        if (
+          matched.name !== prev.name ||
+          matched.badgeNumber !== prev.username ||
+          matched.assignedClassId !== prev.assignedClassId ||
+          matched.email !== prev.email ||
+          isApprovedAdmin !== Boolean(prev.isAdmin) ||
+          nextApproval !== prev.approvalStatus ||
+          nextRole !== prev.role
+        ) {
+          return {
+            ...prev,
+            name: matched.name,
+            username: matched.badgeNumber,
+            email: matched.email,
+            role: nextRole,
+            assignedClassId: matched.assignedClassId,
+            isAdmin: isApprovedAdmin,
+            approvalStatus: nextApproval,
+          };
+        }
+        return prev;
+      });
+    });
+
+    const unsubTeacherAccounts = FirestoreService.subscribeTeacherAccounts((remoteAccs) => {
+      setTeacherAccounts(remoteAccs);
+    });
+
+    const unsubTeacherPortalConfig = FirestoreService.subscribeTeacherPortalConfig((remoteCfg) => {
+      setTeacherPortalConfig(remoteCfg);
+    });
+
+    const unsubMenuOrderConfig = FirestoreService.subscribeMenuOrderConfig((remoteOrder) => {
+      const nextList =
+        Array.isArray(remoteOrder.menuOrder) && remoteOrder.menuOrder.length > 0
+          ? mergeWithDefaultMenuOrder(remoteOrder.menuOrder)
+          : DEFAULT_SIDEBAR_MENU_ORDER;
+      setMenuOrderConfig({
+        ...remoteOrder,
+        menuOrder: nextList,
+      });
+      try {
+        window.localStorage?.setItem(
+          'alittihad_menu_order_v1',
+          JSON.stringify({ menuOrder: nextList })
+        );
+      } catch {
+        // ignore storage error
+      }
+    });
+
     return () => {
       active = false;
       unsubUsers();
@@ -919,6 +1089,10 @@ export default function App() {
       unsubExams();
       unsubExamAttempts();
       unsubSemesterRanks();
+      unsubTeachers();
+      unsubTeacherAccounts();
+      unsubTeacherPortalConfig();
+      unsubMenuOrderConfig();
     };
   }, []);
 
@@ -930,6 +1104,10 @@ export default function App() {
   useEffect(() => {
     StorageService.saveStudents(students);
   }, [students]);
+
+  useEffect(() => {
+    StorageService.saveTeachers(teachers);
+  }, [teachers]);
 
   useEffect(() => {
     StorageService.saveCategories(categories);
@@ -978,9 +1156,17 @@ export default function App() {
     return () => clearInterval(timer);
   }, [currentUser, apiConfig, students, attendanceRecords]);
 
-  // Keep organization/OSIS attendance strictly isolated inside the Organization menu
+  // Keep organization/OSIS & subject attendance strictly isolated from daily school attendance
   const academicRecords = useMemo(
-    () => attendanceRecords.filter((r) => !r.categoryId.startsWith('org-')),
+    () =>
+      attendanceRecords.filter(
+        (r) => !r.categoryId.startsWith('org-') && !isSubjectAttendanceCategoryId(r.categoryId)
+      ),
+    [attendanceRecords]
+  );
+
+  const subjectAttendanceRecords = useMemo(
+    () => attendanceRecords.filter((r) => isSubjectAttendanceCategoryId(r.categoryId)),
     [attendanceRecords]
   );
 
@@ -1334,16 +1520,41 @@ export default function App() {
 
   // Student Portal & Accounts Handlers
   const handleSaveStudentAccount = useCallback(async (account: StudentAccountRecord) => {
+    let safeAccount = account;
+    if (
+      currentUserRef.current?.role !== 'super_admin' &&
+      Array.isArray(account.allowedMenus)
+    ) {
+      const prevAllowed = studentAccountsRef.current[account.studentId]?.allowedMenus;
+      const hadMapel = Array.isArray(prevAllowed)
+        ? prevAllowed.includes('rekap_mapel')
+        : (studentPortalConfigRef.current.allowedStudentMenus || []).includes('rekap_mapel');
+      const filteredMenus = account.allowedMenus.filter((m) => m !== 'rekap_mapel');
+      if (hadMapel) filteredMenus.push('rekap_mapel');
+      safeAccount = { ...account, allowedMenus: filteredMenus };
+    }
     setStudentAccounts((prev) => ({
       ...prev,
-      [account.studentId]: account,
+      [safeAccount.studentId]: safeAccount,
     }));
-    await FirestoreService.saveStudentAccount(account).catch(console.warn);
+    await FirestoreService.saveStudentAccount(safeAccount).catch(console.warn);
   }, []);
 
   const handleSaveStudentPortalConfig = useCallback(async (config: StudentPortalConfig) => {
-    setStudentPortalConfig(config);
-    await FirestoreService.saveStudentPortalConfig(config).catch(console.warn);
+    let safeConfig = config;
+    if (
+      currentUserRef.current?.role !== 'super_admin' &&
+      Array.isArray(config.allowedStudentMenus)
+    ) {
+      const hadMapel = (studentPortalConfigRef.current.allowedStudentMenus || []).includes(
+        'rekap_mapel'
+      );
+      const filteredMenus = config.allowedStudentMenus.filter((m) => m !== 'rekap_mapel');
+      if (hadMapel) filteredMenus.push('rekap_mapel');
+      safeConfig = { ...config, allowedStudentMenus: filteredMenus };
+    }
+    setStudentPortalConfig(safeConfig);
+    await FirestoreService.saveStudentPortalConfig(safeConfig).catch(console.warn);
   }, []);
 
   const handleSavePersonalAnnouncement = useCallback(
@@ -1528,6 +1739,281 @@ export default function App() {
     },
     []
   );
+
+  const handlePromoteStudentsToClass = useCallback(
+    async (payload: {
+      studentIds: string[];
+      sourceClassName: string;
+      targetClassName: string;
+      targetLevel?: string;
+      targetAcademicYear?: string;
+    }) => {
+      const cleanTarget = payload.targetClassName.trim();
+      if (!cleanTarget || payload.studentIds.length === 0) return;
+
+      const existingTargetClass = schoolClasses.find((c) => c.name === cleanTarget);
+      if (!existingTargetClass) {
+        const nowIso = new Date().toISOString();
+        const newClassDoc: SchoolClass = {
+          id: sanitizeDocId(cleanTarget.toLowerCase().replace(/[^a-z0-9]+/g, '-'), 'cls'),
+          name: cleanTarget,
+          level: payload.targetLevel,
+          academicYear: payload.targetAcademicYear || '2025/2026',
+          createdAt: nowIso,
+          updatedAt: nowIso,
+        };
+        setSchoolClasses((prev) =>
+          [...prev, newClassDoc].sort((a, b) => a.name.localeCompare(b.name))
+        );
+        await FirestoreService.saveSchoolClass(newClassDoc).catch(console.warn);
+      }
+
+      const idSet = new Set(payload.studentIds);
+      const updatedStudents: Student[] = [];
+      setStudents((prev) =>
+        prev.map((s) => {
+          if (!idSet.has(s.id)) return s;
+          const updated: Student = { ...s, classId: cleanTarget };
+          updatedStudents.push(updated);
+          return updated;
+        })
+      );
+      if (updatedStudents.length > 0) {
+        await FirestoreService.batchSaveStudents(updatedStudents).catch(console.warn);
+      }
+    },
+    [schoolClasses]
+  );
+
+  // Teacher & Portal Handlers
+  const handleAddTeacher = useCallback(
+    async (data: Omit<Teacher, 'id' | 'qrCodeData' | 'createdDate'>) => {
+      const cleanBadge = data.badgeNumber.trim();
+      const newTeacher: Teacher = {
+        ...data,
+        badgeNumber: cleanBadge,
+        id: sanitizeDocId(`${cleanBadge}-${Date.now()}`, 'tch'),
+        qrCodeData: cleanBadge,
+        createdDate: getLocalDateStr(),
+      };
+      setTeachers((prev) => [newTeacher, ...prev]);
+      await FirestoreService.saveTeacher(newTeacher).catch(console.warn);
+    },
+    []
+  );
+
+  const handleUpdateTeacher = useCallback(async (id: string, data: Partial<Teacher>) => {
+    let savedObj: Teacher | undefined;
+    setTeachers((prev) =>
+      prev.map((t) => {
+        if (t.id !== id) return t;
+        const updated: Teacher = {
+          ...t,
+          ...data,
+          ...(data.badgeNumber !== undefined
+            ? {
+                badgeNumber: data.badgeNumber.trim(),
+                qrCodeData: data.badgeNumber.trim(),
+              }
+            : {}),
+        };
+        savedObj = updated;
+        return updated;
+      })
+    );
+    if (savedObj) {
+      await FirestoreService.saveTeacher(savedObj).catch(console.warn);
+    }
+  }, []);
+
+  const handleBulkUpdateTeachers = useCallback(
+    async (
+      ids: string[],
+      updates: Partial<Teacher>,
+      subjectMode: 'add' | 'replace' = 'add'
+    ) => {
+      if (ids.length === 0) return;
+      const idSet = new Set(ids);
+      const updatedList: Teacher[] = [];
+      setTeachers((prev) =>
+        prev.map((t) => {
+          if (!idSet.has(t.id)) return t;
+          let nextSubjects = t.subjects || [];
+          if (updates.subjects && updates.subjects.length > 0) {
+            if (subjectMode === 'replace') {
+              nextSubjects = updates.subjects;
+            } else {
+              const seen = new Set(nextSubjects.map((s) => s.toLowerCase()));
+              nextSubjects = [
+                ...nextSubjects,
+                ...updates.subjects.filter((s) => !seen.has(s.toLowerCase())),
+              ];
+            }
+          }
+          const updated: Teacher = {
+            ...t,
+            ...updates,
+            ...(updates.subjects ? { subjects: nextSubjects } : {}),
+          };
+          updatedList.push(updated);
+          return updated;
+        })
+      );
+      if (updatedList.length > 0) {
+        await FirestoreService.batchSaveTeachers(updatedList).catch(console.warn);
+      }
+    },
+    []
+  );
+
+  const handleDeleteTeacher = useCallback(async (id: string) => {
+    setTeachers((prev) => prev.filter((t) => t.id !== id));
+    await FirestoreService.deleteTeacher(id).catch(console.warn);
+  }, []);
+
+  const handleDeleteTeachersBulk = useCallback(async (ids: string[]) => {
+    const idSet = new Set(ids);
+    setTeachers((prev) => prev.filter((t) => !idSet.has(t.id)));
+    await FirestoreService.deleteTeachersByIds(ids).catch(console.warn);
+  }, []);
+
+  const handleBulkImportTeachers = useCallback(
+    async (
+      imported: Omit<Teacher, 'id' | 'qrCodeData' | 'createdDate'>[],
+      fileName = 'upload_guru.xlsx'
+    ) => {
+      if (!currentUser || imported.length === 0) return;
+      const today = getLocalDateStr();
+      const batchId = sanitizeDocId(`${Date.now()}-${Math.random().toString(36).slice(2, 6)}`, 'upl-tch');
+      const existingByBadge = new Map(teachers.map((t) => [t.badgeNumber.trim().toLowerCase(), t]));
+
+      const upserted: Teacher[] = imported.map((data) => {
+        const cleanBadge = data.badgeNumber.trim();
+        const existing = existingByBadge.get(cleanBadge.toLowerCase());
+        const id = existing ? existing.id : sanitizeDocId(cleanBadge, 'tch');
+        return {
+          ...data,
+          badgeNumber: cleanBadge,
+          id,
+          qrCodeData: cleanBadge,
+          createdDate: existing?.createdDate || today,
+        };
+      });
+
+      const upsertMap = new Map(upserted.map((t) => [t.id, t]));
+      setTeachers((prev) => [...upserted, ...prev.filter((t) => !upsertMap.has(t.id))]);
+      await FirestoreService.batchSaveTeachers(upserted).catch(console.warn);
+
+      const batchLog: SharedUploadBatch = {
+        id: batchId,
+        title: `Upload Master Guru (${upserted.length} guru)`,
+        fileName,
+        dataType: 'document',
+        recordCount: upserted.length,
+        targetIds: upserted.map((t) => t.id).slice(0, 950),
+        uploadedBy: currentUser.username,
+        uploadedByName: currentUser.name,
+        uploadedAt: new Date().toISOString(),
+        notes: `Sinkronisasi massal ${upserted.length} data guru ke database bersama.`,
+      };
+      await FirestoreService.saveUploadBatch(batchLog).catch(console.warn);
+    },
+    [currentUser, teachers]
+  );
+
+  const handleSaveTeacherAccount = useCallback(async (account: TeacherAccountRecord) => {
+    setTeacherAccounts((prev) => ({
+      ...prev,
+      [account.teacherId]: account,
+    }));
+    await FirestoreService.saveTeacherAccount(account).catch(console.warn);
+  }, []);
+
+  const handleSaveTeacherPortalConfig = useCallback(async (config: TeacherPortalConfig) => {
+    setTeacherPortalConfig(config);
+    await FirestoreService.saveTeacherPortalConfig(config).catch(console.warn);
+  }, []);
+
+  const handleTeacherChangePassword = useCallback(
+    async (teacherId: string, newPasswordHash: string) => {
+      const existing = teacherAccountsRef.current[teacherId] || {
+        id: teacherId,
+        teacherId,
+        isCustomPassword: false,
+      };
+      await handleSaveTeacherAccount({
+        ...existing,
+        id: teacherId,
+        teacherId,
+        isCustomPassword: true,
+        passwordHash: newPasswordHash,
+        updatedAt: new Date().toISOString(),
+      });
+    },
+    [handleSaveTeacherAccount]
+  );
+
+  const handleTeacherUpdateOwnProfile = useCallback(
+    async (teacherId: string, updates: Partial<Teacher>) => {
+      const allowedSet = new Set<TeacherEditableField>(teacherPortalConfig.editableFields || []);
+      const safeUpdates: Partial<Teacher> = {};
+      if (allowedSet.has('name') && updates.name !== undefined) safeUpdates.name = updates.name;
+      if (allowedSet.has('nip') && updates.nip !== undefined) safeUpdates.nip = updates.nip;
+      if (allowedSet.has('gender') && updates.gender !== undefined) safeUpdates.gender = updates.gender;
+      if (allowedSet.has('subjects') && updates.subjects !== undefined) {
+        safeUpdates.subjects = updates.subjects;
+      }
+      if (allowedSet.has('position') && updates.position !== undefined) {
+        safeUpdates.position = updates.position;
+      }
+      if (allowedSet.has('phone') && updates.phone !== undefined) safeUpdates.phone = updates.phone;
+      if (allowedSet.has('email') && updates.email !== undefined) safeUpdates.email = updates.email;
+      if (allowedSet.has('address') && updates.address !== undefined) {
+        safeUpdates.address = updates.address;
+      }
+      if (Object.keys(safeUpdates).length === 0) return;
+      await handleUpdateTeacher(teacherId, safeUpdates);
+    },
+    [teacherPortalConfig.editableFields, handleUpdateTeacher]
+  );
+
+  const handleRequestTeacherAdminAccess = useCallback(
+    async (teacherId: string) => {
+      await handleUpdateTeacher(teacherId, {
+        isAdmin: false,
+        adminApprovalStatus: 'pending',
+      });
+    },
+    [handleUpdateTeacher]
+  );
+
+  const handleApproveTeacherAdmin = useCallback(
+    async (teacherId: string, approve: boolean) => {
+      await handleUpdateTeacher(teacherId, {
+        isAdmin: approve,
+        adminApprovalStatus: approve ? 'approved' : 'rejected',
+      });
+    },
+    [handleUpdateTeacher]
+  );
+
+  const handleSaveMenuOrder = useCallback(async (nextOrder: string[]) => {
+    const actor = currentUserRef.current;
+    if (!actor || actor.role !== 'super_admin') return;
+    const merged = mergeWithDefaultMenuOrder(nextOrder);
+    const nextConfig: MenuOrderConfig = {
+      menuOrder: merged,
+      updatedAt: new Date().toISOString(),
+      updatedBy: actor.name,
+    };
+    setMenuOrderConfig(nextConfig);
+    try {
+      window.localStorage?.setItem('alittihad_menu_order_v1', JSON.stringify(nextConfig));
+    } catch {
+      // ignore storage error
+    }
+    await FirestoreService.saveMenuOrderConfig(nextConfig).catch(console.warn);
+  }, []);
 
   const handleStudentChangePassword = useCallback(
     async (studentId: string, newPasswordHash: string) => {
@@ -1994,6 +2480,43 @@ export default function App() {
             [sessionIdRef.current]: updatedStuSessions[sessionIdRef.current],
           },
         }).catch(console.warn);
+      } else if (currentUser.teacherId) {
+        const teacherId = currentUser.teacherId;
+        const existingTAcc = teacherAccountsRef.current[teacherId];
+        const updatedTchSessions: Record<string, UserSessionInfo> = {
+          ...(existingTAcc?.activeSessions || {}),
+          [sessionIdRef.current]: {
+            sessionId: sessionIdRef.current,
+            deviceLabel: deviceLabelRef.current,
+            isActive: false,
+            isSplitScreen: false,
+            lastSeenAt: nowIso,
+          },
+        };
+        const hasOtherActive = Object.values(updatedTchSessions).some((s) => s?.isActive);
+        setTeacherAccounts((prev) => {
+          const prevAcc = prev[teacherId] || {
+            id: teacherId,
+            teacherId,
+            isCustomPassword: false,
+          };
+          return {
+            ...prev,
+            [teacherId]: {
+              ...prevAcc,
+              isOnline: hasOtherActive,
+              lastSeenAt: nowIso,
+              activeSessions: updatedTchSessions,
+            },
+          };
+        });
+        FirestoreService.updateTeacherAccountPresence(teacherId, {
+          isOnline: hasOtherActive,
+          lastSeenAt: nowIso,
+          activeSessions: {
+            [sessionIdRef.current]: updatedTchSessions[sessionIdRef.current],
+          },
+        }).catch(console.warn);
       } else {
         const existingSessions = currentUser.activeSessions || {};
         const updatedSessions: Record<string, UserSessionInfo> = {
@@ -2061,13 +2584,23 @@ export default function App() {
     currentUser?.role === 'siswa' && currentUser.studentId
       ? studentAccounts[currentUser.studentId]
       : undefined;
+  const currentTeacher =
+    currentUser?.teacherId
+      ? teachers.find((t) => t.id === currentUser.teacherId) || null
+      : null;
+  const currentTeacherAccount =
+    currentUser?.teacherId
+      ? teacherAccounts[currentUser.teacherId]
+      : undefined;
   const allowedMenus = getUserAllowedMenus(
     currentUser,
     studentPortalConfig,
-    currentStudentAccount
+    currentStudentAccount,
+    teacherPortalConfig,
+    currentTeacherAccount
   );
   const canAccessTab = (tab: string): boolean => {
-    if (isSuperAdmin) return tab !== 'dashboard_siswa';
+    if (isSuperAdmin) return tab !== 'dashboard_siswa' && tab !== 'dashboard_guru';
     if (tab === 'ujian_rekap') {
       return allowedMenus.has('ujian_pantau');
     }
@@ -2076,12 +2609,32 @@ export default function App() {
   const fallbackTab =
     currentUser?.role === 'siswa'
       ? Array.from(allowedMenus)[0] || ''
+      : currentUser?.teacherId
+      ? allowedMenus.has('dashboard_guru')
+        ? 'dashboard_guru'
+        : Array.from(allowedMenus)[0] || ''
       : currentUser?.role === 'walas' && allowedMenus.has('walas')
       ? 'walas'
       : Array.from(allowedMenus)[0] || '';
   const effectiveTab =
     currentUser && !canAccessTab(currentTab) ? fallbackTab : currentTab;
   effectiveTabRef.current = effectiveTab;
+
+  const assignedTeacherSubjects = useMemo(
+    () =>
+      resolveTeacherAssignedSubjects(
+        currentTeacher,
+        teachers,
+        examSubjects,
+        isSuperAdmin
+      ),
+    [currentTeacher, teachers, examSubjects, isSuperAdmin]
+  );
+
+  const assignedSubjectCategories = useMemo(
+    () => buildSubjectAttendanceCategories(assignedTeacherSubjects),
+    [assignedTeacherSubjects]
+  );
 
   // Broadcast active portal tab & log tab transitions in real time
   useEffect(() => {
@@ -2167,6 +2720,45 @@ export default function App() {
               currentPageDetail: studentDetail,
             }
           : {}),
+        lastSeenAt: nowIso,
+        activeSessionId: sessionIdRef.current,
+        activeSessions: {
+          [sessionIdRef.current]: sessionObj,
+        },
+      }).catch(console.warn);
+      return;
+    }
+
+    if (currentUser.teacherId) {
+      const teacherId = currentUser.teacherId;
+      setTeacherAccounts((prev) => {
+        const prevAcc = prev[teacherId] || {
+          id: teacherId,
+          teacherId,
+          isCustomPassword: false,
+        };
+        return {
+          ...prev,
+          [teacherId]: {
+            ...prevAcc,
+            isOnline: isVisible,
+            isSplitScreen: sessionObj.isSplitScreen,
+            currentTab: effectiveTab,
+            currentTabLabel: toLabel,
+            lastSeenAt: nowIso,
+            activeSessionId: sessionIdRef.current,
+            activeSessions: {
+              ...(prevAcc.activeSessions || {}),
+              [sessionIdRef.current]: sessionObj,
+            },
+          },
+        };
+      });
+      FirestoreService.updateTeacherAccountPresence(teacherId, {
+        isOnline: isVisible,
+        isSplitScreen: sessionObj.isSplitScreen,
+        currentTab: effectiveTab,
+        currentTabLabel: toLabel,
         lastSeenAt: nowIso,
         activeSessionId: sessionIdRef.current,
         activeSessions: {
@@ -2327,7 +2919,9 @@ export default function App() {
         .sort(),
     [schoolClasses, students, users]
   );
-  const pendingUsersCount = users.filter((u) => u.approvalStatus === 'pending').length;
+  const pendingUsersCount =
+    users.filter((u) => u.approvalStatus === 'pending').length +
+    teachers.filter((t) => t.adminApprovalStatus === 'pending').length;
   const monitoredPresenceAlerts = presenceAlerts.filter(
     (a) => a.userRole !== 'super_admin' && a.userRole !== 'siswa'
   );
@@ -2402,6 +2996,8 @@ export default function App() {
         users={users}
         students={students}
         studentAccounts={studentAccounts}
+        teachers={teachers}
+        teacherAccounts={teacherAccounts}
         availableClasses={availableClasses}
         isDbSyncing={isDbSyncing}
         schoolName={letterhead.schoolName}
@@ -2486,6 +3082,63 @@ export default function App() {
               activeSessionId: sessionIdRef.current,
               activeSessions: {
                 [sessionIdRef.current]: studentSession,
+              },
+            }).catch(console.warn);
+            return;
+          }
+
+          if (loggedAdmin.teacherId) {
+            const teacherId = loggedAdmin.teacherId;
+            const teacherTabLabel = getTabDisplayLabel('dashboard_guru');
+            const teacherSession: UserSessionInfo = {
+              ...freshSession,
+              currentTab: 'dashboard_guru',
+              currentTabLabel: teacherTabLabel,
+            };
+            const teacherUser: User = {
+              ...loggedAdmin,
+              isOnline: true,
+              lastLoginAt: nowIso,
+              lastSeenAt: nowIso,
+              activeSessionId: sessionIdRef.current,
+              activeSessions: { [sessionIdRef.current]: teacherSession },
+            };
+            setCurrentUser(teacherUser);
+            setCurrentTab('dashboard_guru');
+            setTeacherAccounts((prev) => {
+              const prevAcc = prev[teacherId] || {
+                id: teacherId,
+                teacherId,
+                isCustomPassword: false,
+              };
+              return {
+                ...prev,
+                [teacherId]: {
+                  ...prevAcc,
+                  isOnline: true,
+                  isSplitScreen: splitCheck.isSplit,
+                  currentTab: 'dashboard_guru',
+                  currentTabLabel: teacherTabLabel,
+                  lastLoginAt: nowIso,
+                  lastSeenAt: nowIso,
+                  activeSessionId: sessionIdRef.current,
+                  activeSessions: {
+                    ...(prevAcc.activeSessions || {}),
+                    [sessionIdRef.current]: teacherSession,
+                  },
+                },
+              };
+            });
+            FirestoreService.updateTeacherAccountPresence(teacherId, {
+              isOnline: true,
+              isSplitScreen: splitCheck.isSplit,
+              currentTab: 'dashboard_guru',
+              currentTabLabel: teacherTabLabel,
+              lastLoginAt: nowIso,
+              lastSeenAt: nowIso,
+              activeSessionId: sessionIdRef.current,
+              activeSessions: {
+                [sessionIdRef.current]: teacherSession,
               },
             }).catch(console.warn);
             return;
@@ -2680,6 +3333,8 @@ export default function App() {
           currentUser={currentUser}
           studentPortalConfig={studentPortalConfig}
           studentAccount={currentStudentAccount}
+          teacherPortalConfig={teacherPortalConfig}
+          teacherAccount={currentTeacherAccount}
           isMobileOpen={isMobileSidebarOpen}
           onCloseMobile={() => setIsMobileSidebarOpen(false)}
           isDesktopOpen={isDesktopSidebarOpen}
@@ -2694,6 +3349,8 @@ export default function App() {
               (a) => a.status === 'terkunci' || (a.violationsCount || 0) > 0
             ).length
           }
+          menuOrder={menuOrderConfig.menuOrder}
+          onSaveMenuOrder={isSuperAdmin ? handleSaveMenuOrder : undefined}
         />
 
         {/* Main Content Area */}
@@ -2739,6 +3396,9 @@ export default function App() {
                   ? () => setCurrentTab('ranking_semester')
                   : undefined
               }
+              onOpenSubjectRecap={
+                canAccessTab('rekap_mapel') ? () => setCurrentTab('rekap_mapel') : undefined
+              }
             />
           )}
 
@@ -2752,6 +3412,69 @@ export default function App() {
               onBatchSaveRanks={handleBatchSaveSemesterRanks}
               onDeleteRank={handleDeleteSemesterRank}
             />
+          )}
+
+          {effectiveTab === 'dashboard_guru' && canAccessTab('dashboard_guru') && (
+            <TeacherDashboardView
+              currentUser={currentUser}
+              teacher={currentTeacher}
+              teacherAccount={currentTeacherAccount}
+              portalConfig={teacherPortalConfig}
+              subjectRecords={subjectAttendanceRecords}
+              onChangePassword={handleTeacherChangePassword}
+              onUpdateOwnProfile={handleTeacherUpdateOwnProfile}
+              onRequestAdminAccess={handleRequestTeacherAdminAccess}
+              onOpenPresensiMapel={
+                canAccessTab('presensi_mapel')
+                  ? () => setCurrentTab('presensi_mapel')
+                  : undefined
+              }
+              onOpenRekapMapel={
+                canAccessTab('rekap_mapel') ? () => setCurrentTab('rekap_mapel') : undefined
+              }
+              onOpenAdminDashboard={
+                canAccessTab('dashboard') ? () => setCurrentTab('dashboard') : undefined
+              }
+            />
+          )}
+
+          {effectiveTab === 'presensi_mapel' && canAccessTab('presensi_mapel') && (
+            <TeacherSubjectAttendanceView
+              assignedSubjects={assignedTeacherSubjects}
+              students={students}
+              subjectRecords={subjectAttendanceRecords}
+              currentUserName={currentUser.name}
+              isSuperAdmin={isSuperAdmin}
+              onAddAttendance={handleAddAttendance}
+              onBatchAddAttendance={handleBatchAddAttendance}
+              onDeleteRecord={handleDeleteRecord}
+              onOpenSubjectRecap={
+                canAccessTab('rekap_mapel') ? () => setCurrentTab('rekap_mapel') : undefined
+              }
+            />
+          )}
+
+          {effectiveTab === 'rekap_mapel' && canAccessTab('rekap_mapel') && (
+            currentUser.role === 'siswa' ? (
+              <StudentSubjectRecapView
+                student={students.find((s) => s.id === currentUser.studentId) || null}
+                subjectRecords={subjectAttendanceRecords}
+                teachers={teachers}
+                examSubjects={examSubjects}
+              />
+            ) : (
+              <MonthlyRecapMatrix
+                students={students}
+                records={subjectAttendanceRecords}
+                categories={assignedSubjectCategories}
+                letterhead={letterhead}
+                onUpdateLetterhead={handleUpdateLetterhead}
+                userRole={currentUser.role}
+                subjectMode
+                subjectOwnerName={currentTeacher?.name || currentUser.name}
+                assignedSubjectNames={assignedTeacherSubjects}
+              />
+            )
           )}
 
           {(effectiveTab === 'pengaturan_ujian' ||
@@ -2771,6 +3494,7 @@ export default function App() {
                 }
                 currentUser={currentUser}
                 users={users}
+                teachers={teachers}
                 examSubjects={examSubjects}
                 studentAccounts={studentAccounts}
                 questions={examQuestions}
@@ -2975,6 +3699,26 @@ export default function App() {
             />
           )}
 
+          {isSuperAdmin && effectiveTab === 'guru' && (
+            <TeacherManagerView
+              teachers={teachers}
+              teacherAccounts={teacherAccounts}
+              portalConfig={teacherPortalConfig}
+              availableClasses={availableClasses}
+              examSubjects={examSubjects}
+              letterhead={letterhead}
+              isSuperAdmin={isSuperAdmin}
+              onAddTeacher={handleAddTeacher}
+              onUpdateTeacher={handleUpdateTeacher}
+              onBulkUpdateTeachers={handleBulkUpdateTeachers}
+              onDeleteTeacher={handleDeleteTeacher}
+              onDeleteTeachersBulk={handleDeleteTeachersBulk}
+              onBulkImportTeachers={handleBulkImportTeachers}
+              onSaveTeacherAccount={handleSaveTeacherAccount}
+              onSaveTeacherPortalConfig={handleSaveTeacherPortalConfig}
+            />
+          )}
+
           {effectiveTab === 'kelas' && canAccessTab('kelas') && (
             <ClassManagerView
               schoolClasses={schoolClasses}
@@ -2984,6 +3728,7 @@ export default function App() {
               onDeleteClass={handleDeleteSchoolClass}
               onChangeClassWalas={handleChangeClassWalas}
               onGraduateStudents={handleGraduateStudents}
+              onPromoteStudentsToClass={handlePromoteStudentsToClass}
             />
           )}
 
@@ -3050,6 +3795,7 @@ export default function App() {
             <UserManagement
               users={users}
               students={students}
+              teachers={teachers}
               availableClasses={availableClasses}
               attendanceRecords={academicRecords}
               currentUser={currentUser}
@@ -3065,10 +3811,13 @@ export default function App() {
               onAddUser={handleAddUser}
               onUpdateUser={handleUpdateUser}
               onDeleteUser={handleDeleteUser}
+              onApproveTeacherAdmin={handleApproveTeacherAdmin}
               onDeleteStudentsByClass={handleDeleteStudentsByClass}
               onClearAllStudents={handleClearAllStudents}
               onResetSystemData={handleResetSystemData}
               onClearAttendance={handleClearAllAttendance}
+              menuOrder={menuOrderConfig.menuOrder}
+              onSaveMenuOrder={isSuperAdmin ? handleSaveMenuOrder : undefined}
             />
           )}
         </main>

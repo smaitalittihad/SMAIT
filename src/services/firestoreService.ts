@@ -32,6 +32,10 @@ import {
   ExamAttempt,
   ExamSubject,
   SemesterRankRecord,
+  Teacher,
+  TeacherAccountRecord,
+  TeacherPortalConfig,
+  MenuOrderConfig,
 } from '../types';
 import {
   STUDENTS_XII_1,
@@ -61,7 +65,11 @@ const EXAM_DOC_PREFIX = 'exm-';
 const EXAM_ATTEMPT_DOC_PREFIX = 'exa-';
 const EXAM_SUB_DOC_PREFIX = 'sub-';
 const RANK_DOC_PREFIX = 'rnk-';
+const TEACHER_DOC_PREFIX = 'tch-';
+const TEACHER_ACC_DOC_PREFIX = 'tchacc-';
 const STU_PORTAL_CONFIG_DOC_ID = 'student_portal_config';
+const TEACHER_PORTAL_CONFIG_DOC_ID = 'teacher_portal_config';
+const MENU_ORDER_CONFIG_DOC_ID = 'menu_order_config';
 
 function toUserDocId(userId: string): string {
   return userId.startsWith(USER_DOC_PREFIX) ? userId : `${USER_DOC_PREFIX}${userId}`;
@@ -125,6 +133,20 @@ function toSemesterRankDocId(id: string): string {
   return safe.startsWith(RANK_DOC_PREFIX)
     ? safe.slice(0, 124)
     : `${RANK_DOC_PREFIX}${safe}`.slice(0, 124);
+}
+
+function toTeacherDocId(teacherId: string): string {
+  const safe = teacherId.replace(/[^a-zA-Z0-9_-]/g, '_');
+  return safe.startsWith(TEACHER_DOC_PREFIX)
+    ? safe.slice(0, 124)
+    : `${TEACHER_DOC_PREFIX}${safe}`.slice(0, 124);
+}
+
+function toTeacherAccountDocId(teacherId: string): string {
+  const safe = teacherId.replace(/[^a-zA-Z0-9_-]/g, '_');
+  return safe.startsWith(TEACHER_ACC_DOC_PREFIX)
+    ? safe.slice(0, 124)
+    : `${TEACHER_ACC_DOC_PREFIX}${safe}`.slice(0, 124);
 }
 
 function stripUndefined<T>(obj: T): T {
@@ -498,6 +520,123 @@ export const FirestoreService = {
           error,
           OperationType.GET,
           `${COLLECTIONS.SETTINGS}/${STU_PORTAL_CONFIG_DOC_ID}`
+        );
+      }
+    );
+  },
+
+  /**
+   * Real-time listener for master Teachers (settings/tch-*)
+   */
+  subscribeTeachers(callback: (teachers: Teacher[]) => void): () => void {
+    const colRef = collection(db, COLLECTIONS.SETTINGS);
+    return onSnapshot(
+      colRef,
+      (snapshot) => {
+        const list: Teacher[] = [];
+        snapshot.forEach((d) => {
+          if (d.id.startsWith(TEACHER_DOC_PREFIX)) {
+            const raw = d.data() as Teacher & { _kind?: string };
+            const { _kind, ...teacherObj } = raw;
+            void _kind;
+            const cleanId = teacherObj.id || d.id.slice(TEACHER_DOC_PREFIX.length);
+            list.push({
+              ...teacherObj,
+              id: cleanId,
+              subjects: Array.isArray(teacherObj.subjects) ? teacherObj.subjects : [],
+              qrCodeData: (teacherObj.badgeNumber || teacherObj.qrCodeData || '').trim(),
+            });
+          }
+        });
+        list.sort((a, b) => a.name.localeCompare(b.name));
+        callback(list);
+      },
+      (error) => {
+        handleFirestoreError(error, OperationType.LIST, COLLECTIONS.SETTINGS);
+      }
+    );
+  },
+
+  /**
+   * Real-time listener for teacher portal accounts (settings/tchacc-*)
+   */
+  subscribeTeacherAccounts(
+    callback: (accounts: Record<string, TeacherAccountRecord>) => void
+  ): () => void {
+    const colRef = collection(db, COLLECTIONS.SETTINGS);
+    return onSnapshot(
+      colRef,
+      (snapshot) => {
+        const accounts: Record<string, TeacherAccountRecord> = {};
+        snapshot.forEach((d) => {
+          if (d.id.startsWith(TEACHER_ACC_DOC_PREFIX)) {
+            const raw = d.data() as TeacherAccountRecord & { _kind?: string };
+            const { _kind, ...accObj } = raw;
+            void _kind;
+            const key = accObj.teacherId || d.id.slice(TEACHER_ACC_DOC_PREFIX.length);
+            accounts[key] = { ...accObj, id: key, teacherId: key };
+          }
+        });
+        callback(accounts);
+      },
+      (error) => {
+        handleFirestoreError(error, OperationType.LIST, COLLECTIONS.SETTINGS);
+      }
+    );
+  },
+
+  /**
+   * Real-time listener for teacher portal config (settings/teacher_portal_config)
+   */
+  subscribeTeacherPortalConfig(callback: (config: TeacherPortalConfig) => void): () => void {
+    const docRef = doc(db, COLLECTIONS.SETTINGS, TEACHER_PORTAL_CONFIG_DOC_ID);
+    return onSnapshot(
+      docRef,
+      (snapshot) => {
+        if (snapshot.exists()) {
+          const data = snapshot.data() as TeacherPortalConfig;
+          callback({
+            ...data,
+            editableFields: Array.isArray(data.editableFields) ? data.editableFields : [],
+          });
+        } else {
+          callback({ editableFields: [] });
+        }
+      },
+      (error) => {
+        handleFirestoreError(
+          error,
+          OperationType.GET,
+          `${COLLECTIONS.SETTINGS}/${TEACHER_PORTAL_CONFIG_DOC_ID}`
+        );
+      }
+    );
+  },
+
+  /**
+   * Real-time listener for Super Admin custom sidebar menu order (settings/menu_order_config)
+   */
+  subscribeMenuOrderConfig(callback: (config: MenuOrderConfig) => void): () => void {
+    const docRef = doc(db, COLLECTIONS.SETTINGS, MENU_ORDER_CONFIG_DOC_ID);
+    return onSnapshot(
+      docRef,
+      (snapshot) => {
+        if (snapshot.exists()) {
+          const data = snapshot.data() as MenuOrderConfig & { _kind?: string };
+          callback({
+            menuOrder: Array.isArray(data.menuOrder) ? data.menuOrder : [],
+            updatedAt: data.updatedAt,
+            updatedBy: data.updatedBy,
+          });
+        } else {
+          callback({ menuOrder: [] });
+        }
+      },
+      (error) => {
+        handleFirestoreError(
+          error,
+          OperationType.GET,
+          `${COLLECTIONS.SETTINGS}/${MENU_ORDER_CONFIG_DOC_ID}`
         );
       }
     );
@@ -1373,6 +1512,222 @@ export const FirestoreService = {
         error,
         OperationType.WRITE,
         `${COLLECTIONS.SETTINGS}/${STU_PORTAL_CONFIG_DOC_ID}`
+      );
+    }
+  },
+
+  /**
+   * Save or update a master teacher document (settings/tch-*)
+   */
+  async saveTeacher(teacher: Teacher): Promise<void> {
+    const docId = toTeacherDocId(teacher.id);
+    try {
+      await setDoc(
+        doc(db, COLLECTIONS.SETTINGS, docId),
+        stripUndefined({ ...teacher, _kind: 'teacher' })
+      );
+    } catch (error) {
+      handleFirestoreError(error, OperationType.WRITE, `${COLLECTIONS.SETTINGS}/${docId}`);
+    }
+  },
+
+  /**
+   * Batch save teachers (bulk import or mass edit)
+   */
+  async batchSaveTeachers(teachers: Teacher[]): Promise<void> {
+    try {
+      if (teachers.length === 0) return;
+      await commitBatchedWrites(
+        teachers.map((teacher) => ({
+          type: 'set',
+          ref: doc(db, COLLECTIONS.SETTINGS, toTeacherDocId(teacher.id)),
+          data: { ...teacher, _kind: 'teacher' },
+        }))
+      );
+    } catch (error) {
+      handleFirestoreError(error, OperationType.WRITE, COLLECTIONS.SETTINGS);
+    }
+  },
+
+  /**
+   * Delete a teacher and its portal account record
+   */
+  async deleteTeacher(teacherId: string): Promise<void> {
+    const docId = toTeacherDocId(teacherId);
+    const accDocId = toTeacherAccountDocId(teacherId);
+    try {
+      await commitBatchedWrites([
+        { type: 'delete', ref: doc(db, COLLECTIONS.SETTINGS, docId) },
+        { type: 'delete', ref: doc(db, COLLECTIONS.SETTINGS, accDocId) },
+      ]);
+    } catch (error) {
+      handleFirestoreError(error, OperationType.DELETE, `${COLLECTIONS.SETTINGS}/${docId}`);
+    }
+  },
+
+  /**
+   * Batch delete multiple teachers and their portal account records
+   */
+  async deleteTeachersByIds(teacherIds: string[]): Promise<void> {
+    try {
+      if (teacherIds.length === 0) return;
+      const ops: Array<{ type: 'delete'; ref: ReturnType<typeof doc> }> = [];
+      for (const id of teacherIds) {
+        ops.push({ type: 'delete', ref: doc(db, COLLECTIONS.SETTINGS, toTeacherDocId(id)) });
+        ops.push({ type: 'delete', ref: doc(db, COLLECTIONS.SETTINGS, toTeacherAccountDocId(id)) });
+      }
+      await commitBatchedWrites(ops);
+    } catch (error) {
+      handleFirestoreError(error, OperationType.DELETE, COLLECTIONS.SETTINGS);
+    }
+  },
+
+  /**
+   * Save or update teacher portal account (passwordHash, allowedMenus, etc.)
+   */
+  async saveTeacherAccount(account: TeacherAccountRecord): Promise<void> {
+    const docId = toTeacherAccountDocId(account.teacherId);
+    try {
+      await setDoc(
+        doc(db, COLLECTIONS.SETTINGS, docId),
+        stripUndefined({ ...account, _kind: 'teacher_account' }),
+        { merge: true }
+      );
+    } catch (error) {
+      handleFirestoreError(error, OperationType.WRITE, `${COLLECTIONS.SETTINGS}/${docId}`);
+    }
+  },
+
+  /**
+   * Update teacher online presence atomically
+   */
+  async updateTeacherAccountPresence(
+    teacherId: string,
+    presence: {
+      isOnline: boolean;
+      isSplitScreen?: boolean;
+      currentTab?: string;
+      currentTabLabel?: string;
+      lastSeenAt: string;
+      lastLoginAt?: string;
+      activeSessionId?: string;
+      activeSessions?: Record<string, UserSessionInfo>;
+    }
+  ): Promise<void> {
+    const docId = toTeacherAccountDocId(teacherId);
+    try {
+      await setDoc(
+        doc(db, COLLECTIONS.SETTINGS, docId),
+        stripUndefined({
+          id: teacherId,
+          teacherId,
+          ...presence,
+          _kind: 'teacher_account',
+        }),
+        { merge: true }
+      );
+    } catch (error) {
+      handleFirestoreError(error, OperationType.WRITE, `${COLLECTIONS.SETTINGS}/${docId}`);
+    }
+  },
+
+  /**
+   * Keepalive REST update for teacher presence on tab close / hide
+   */
+  updateTeacherAccountPresenceKeepalive(
+    teacherId: string,
+    presence: {
+      isOnline: boolean;
+      isSplitScreen?: boolean;
+      currentTab?: string;
+      currentTabLabel?: string;
+      lastSeenAt: string;
+      activeSessionId?: string;
+      sessionId?: string;
+      sessionInfo?: UserSessionInfo;
+    }
+  ): void {
+    if (typeof fetch === 'undefined') return;
+    const docId = toTeacherAccountDocId(teacherId);
+    const payload: Record<string, unknown> = {
+      id: teacherId,
+      teacherId,
+      isOnline: presence.isOnline,
+      lastSeenAt: presence.lastSeenAt,
+      _kind: 'teacher_account',
+    };
+    const masks = ['id', 'teacherId', 'isOnline', 'lastSeenAt', '_kind'];
+
+    if (presence.isSplitScreen !== undefined) {
+      payload.isSplitScreen = presence.isSplitScreen;
+      masks.push('isSplitScreen');
+    }
+    if (presence.currentTab !== undefined) {
+      payload.currentTab = presence.currentTab;
+      masks.push('currentTab');
+    }
+    if (presence.currentTabLabel !== undefined) {
+      payload.currentTabLabel = presence.currentTabLabel;
+      masks.push('currentTabLabel');
+    }
+    if (presence.activeSessionId) {
+      payload.activeSessionId = presence.activeSessionId;
+      masks.push('activeSessionId');
+    }
+    if (presence.sessionId && presence.sessionInfo) {
+      payload.activeSessions = {
+        [presence.sessionId]: presence.sessionInfo,
+      };
+      const safeSegment = /^[A-Za-z_][A-Za-z0-9_]*$/.test(presence.sessionId)
+        ? presence.sessionId
+        : `\`${presence.sessionId}\``;
+      masks.push(`activeSessions.${safeSegment}`);
+    }
+
+    try {
+      fetch(buildSettingsRestUrl(docId, masks), {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ fields: toFirestoreFields(stripUndefined(payload)) }),
+        keepalive: true,
+      }).catch(() => {});
+    } catch {
+      // Best-effort keepalive
+    }
+  },
+
+  /**
+   * Save teacher portal config (editable profile fields & allowed global teacher menus)
+   */
+  async saveTeacherPortalConfig(config: TeacherPortalConfig): Promise<void> {
+    try {
+      await setDoc(
+        doc(db, COLLECTIONS.SETTINGS, TEACHER_PORTAL_CONFIG_DOC_ID),
+        stripUndefined({ ...config, _kind: 'teacher_portal_config' })
+      );
+    } catch (error) {
+      handleFirestoreError(
+        error,
+        OperationType.WRITE,
+        `${COLLECTIONS.SETTINGS}/${TEACHER_PORTAL_CONFIG_DOC_ID}`
+      );
+    }
+  },
+
+  /**
+   * Save Super Admin custom sidebar menu order
+   */
+  async saveMenuOrderConfig(config: MenuOrderConfig): Promise<void> {
+    try {
+      await setDoc(
+        doc(db, COLLECTIONS.SETTINGS, MENU_ORDER_CONFIG_DOC_ID),
+        stripUndefined({ ...config, _kind: 'menu_order_config' })
+      );
+    } catch (error) {
+      handleFirestoreError(
+        error,
+        OperationType.WRITE,
+        `${COLLECTIONS.SETTINGS}/${MENU_ORDER_CONFIG_DOC_ID}`
       );
     }
   },

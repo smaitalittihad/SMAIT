@@ -523,6 +523,43 @@ export function SemesterRankingView({
     );
   };
 
+  const handleDownloadAngkatanTemplate = () => {
+    if (angkatanStudents.length === 0) return;
+    const rows = angkatanStudents.map((s, idx) => {
+      const rec = periodRankByStudentId.get(s.id);
+      return {
+        No: idx + 1,
+        NIS: s.nis,
+        'Nama Siswa': s.name,
+        Kelas: s.classId,
+        Angkatan: extractGradeLevel(s.classId, schoolClasses),
+        'Ranking Kelas': rec?.rankKelas ?? '',
+        'Ranking Angkatan': rec?.rankAngkatan ?? '',
+        Catatan: rec?.notes ?? '',
+      };
+    });
+    const ws = XLSX.utils.json_to_sheet(rows);
+    ws['!cols'] = [
+      { wch: 5 },
+      { wch: 15 },
+      { wch: 32 },
+      { wch: 12 },
+      { wch: 11 },
+      { wch: 16 },
+      { wch: 18 },
+      { wch: 28 },
+    ];
+    const wb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wb, ws, 'Template Angkatan');
+    XLSX.writeFile(
+      wb,
+      `Template_Ranking_Angkatan_${effectiveAngkatan}_${semester}_${academicYear.replace(
+        /\//g,
+        '-'
+      )}.xlsx`
+    );
+  };
+
   const handleExportExcel = (targetList: Student[], scopeLabel: string) => {
     const rows = targetList.map((s, idx) => {
       const rec = periodRankByStudentId.get(s.id);
@@ -566,14 +603,32 @@ export function SemesterRankingView({
       const buffer = await file.arrayBuffer();
       const wb = XLSX.read(buffer, { type: 'array' });
       const sheet = wb.Sheets[wb.SheetNames[0]];
-      const rawRows = XLSX.utils.sheet_to_json<Record<string, unknown>>(sheet, { defval: '' });
-
-      const studentByNis = new Map(classStudents.map((s) => [s.nis.trim(), s]));
-      const studentByName = new Map(
-        classStudents.map((s) => [s.name.trim().toUpperCase(), s])
+      const matrix = XLSX.utils.sheet_to_json<unknown[]>(sheet, { header: 1, defval: '' });
+      let headerIdx = matrix.findIndex((row) =>
+        Array.isArray(row) &&
+        row.some((cell) => {
+          const val = String(cell ?? '').trim().toLowerCase();
+          return val === 'nis' || val === 'no induk' || val === 'nama siswa' || val === 'nama';
+        })
       );
-      if (isSuperAdmin && subTab === 'ranking_angkatan') {
-        activeStudents.forEach((s) => {
+      if (headerIdx < 0) headerIdx = 0;
+      const rawRows = XLSX.utils.sheet_to_json<Record<string, unknown>>(sheet, {
+        defval: '',
+        range: headerIdx,
+      });
+
+      const baseStudents =
+        subTab === 'ranking_angkatan'
+          ? isSuperAdmin
+            ? activeStudents
+            : angkatanStudents
+          : classStudents;
+      const studentByNis = new Map(baseStudents.map((s) => [s.nis.trim(), s]));
+      const studentByName = new Map(
+        baseStudents.map((s) => [s.name.trim().toUpperCase(), s])
+      );
+      if (subTab === 'ranking_angkatan') {
+        angkatanStudents.forEach((s) => {
           studentByNis.set(s.nis.trim(), s);
           studentByName.set(s.name.trim().toUpperCase(), s);
         });
@@ -597,7 +652,8 @@ export function SemesterRankingView({
 
         const rkRaw = normalized['ranking kelas'] ?? normalized['rank kelas'] ?? normalized['ranking'] ?? '';
         const raRaw = normalized['ranking angkatan'] ?? normalized['rank angkatan'] ?? '';
-        const catatan = normalized['catatan'] ?? normalized['keterangan'] ?? '';
+        const rawCatatan = normalized['catatan'] ?? normalized['keterangan'] ?? '';
+        const catatan = rawCatatan === '-' ? '' : rawCatatan;
 
         const rankKelas = parseRankValue(rkRaw);
         const rankAngkatan = parseRankValue(raRaw);
@@ -627,12 +683,19 @@ export function SemesterRankingView({
       if (importedRecords.length === 0) {
         showToast(
           'err',
-          'Tidak ada data cocok. Pastikan kolom NIS atau Nama Siswa sesuai daftar siswa kelas.'
+          `Tidak ada data cocok. Pastikan kolom NIS atau Nama Siswa sesuai daftar siswa ${
+            subTab === 'ranking_angkatan' ? 'angkatan' : 'kelas'
+          }.`
         );
       } else {
         await onBatchSaveRanks(importedRecords);
         clearDraftKeysForStudents(importedRecords.map((r) => r.studentId));
-        showToast('ok', `Berhasil mengimpor ${importedRecords.length} data ranking dari Excel.`);
+        showToast(
+          'ok',
+          `Berhasil mengimpor ${importedRecords.length} data ranking ${
+            subTab === 'ranking_angkatan' ? 'angkatan' : 'kelas'
+          } dari Excel.`
+        );
       }
     } catch {
       showToast('err', 'Gagal membaca file Excel. Gunakan template yang tersedia.');
@@ -1830,6 +1893,29 @@ export function SemesterRankingView({
                   className="w-full pl-9 pr-3 py-1.5 bg-slate-50 border border-slate-200 rounded-xl text-xs"
                 />
               </div>
+
+              {canEdit && (
+                <>
+                  <button
+                    type="button"
+                    onClick={handleDownloadAngkatanTemplate}
+                    disabled={angkatanStudents.length === 0}
+                    className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-white hover:bg-indigo-50 disabled:opacity-50 border border-indigo-200 text-indigo-900 text-xs font-bold cursor-pointer"
+                  >
+                    <Download className="w-3.5 h-3.5" />
+                    <span>Template Excel</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => fileInputRef.current?.click()}
+                    className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-white hover:bg-indigo-50 border border-indigo-200 text-indigo-900 text-xs font-bold cursor-pointer"
+                  >
+                    <Upload className="w-3.5 h-3.5" />
+                    <span>Import Excel</span>
+                  </button>
+                </>
+              )}
 
               <button
                 type="button"

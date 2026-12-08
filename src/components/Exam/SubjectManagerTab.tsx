@@ -4,6 +4,7 @@ import {
   ExamSubject,
   ExamSubjectTargetScope,
   SchoolClass,
+  Teacher,
   User,
 } from '../../types';
 import { sanitizeDocId } from '../../services/crypto';
@@ -29,6 +30,7 @@ interface SubjectManagerTabProps {
   examSubjects: ExamSubject[];
   questions: ExamQuestion[];
   users: User[];
+  teachers?: Teacher[];
   availableClasses: string[];
   schoolClasses?: SchoolClass[];
   currentUser: User;
@@ -41,6 +43,7 @@ export function SubjectManagerTab({
   examSubjects,
   questions,
   users,
+  teachers = [],
   availableClasses,
   schoolClasses = [],
   currentUser,
@@ -81,15 +84,31 @@ export function SubjectManagerTab({
     return map;
   }, [availableLevels, availableClasses, schoolClasses]);
 
-  const staffUsers = useMemo(
-    () =>
-      users
-        .filter((u) => u.role !== 'siswa' && u.approvalStatus !== 'rejected')
-        .sort((a, b) => a.name.localeCompare(b.name)),
-    [users]
-  );
+  const staffUsers = useMemo(() => {
+    const base = users.filter((u) => u.role !== 'siswa' && u.approvalStatus !== 'rejected');
+    const seenIds = new Set(base.map((u) => u.id));
+    const syntheticTeachers: User[] = teachers
+      .filter((t) => t.status === 'aktif' && !seenIds.has(`tchacc-${t.id}`))
+      .map((t) => ({
+        id: `tchacc-${t.id}`,
+        teacherId: t.id,
+        username: t.badgeNumber,
+        name: t.name,
+        role: t.assignedClassId ? 'walas' : 'guru',
+        assignedClassId: t.assignedClassId,
+        isAdmin: t.isAdmin,
+        approvalStatus:
+          t.adminApprovalStatus && t.adminApprovalStatus !== 'none'
+            ? t.adminApprovalStatus
+            : undefined,
+      }));
+    return [...base, ...syntheticTeachers].sort((a, b) => a.name.localeCompare(b.name));
+  }, [users, teachers]);
 
-  const userMap = useMemo(() => new Map(users.map((u) => [u.id, u])), [users]);
+  const userMap = useMemo(
+    () => new Map(staffUsers.map((u) => [u.id, u])),
+    [staffUsers]
+  );
 
   const myAssignedSubjects = useMemo(
     () =>

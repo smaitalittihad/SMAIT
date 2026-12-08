@@ -13,6 +13,7 @@ import {
   ExamConfig,
   ExamQuestion,
   ExamAttempt,
+  Teacher,
 } from '../types';
 import {
   computeHorizontalExamMatrix,
@@ -59,6 +60,43 @@ export interface StudentCardPrintOptions {
   mottoText: string;
   footerNote: string;
   visibleFields?: Partial<StudentCardVisibleFields>;
+}
+
+export interface TeacherCardVisibleFields {
+  schoolHeader: boolean;
+  cityLabel: boolean;
+  cardSubtitle: boolean;
+  teacherName: boolean;
+  subjectsBadge: boolean;
+  badgeNumber: boolean;
+  nip: boolean;
+  position: boolean;
+  gender: boolean;
+  codeLabel: boolean;
+  motto: boolean;
+}
+
+export const DEFAULT_TEACHER_CARD_VISIBLE_FIELDS: TeacherCardVisibleFields = {
+  schoolHeader: true,
+  cityLabel: true,
+  cardSubtitle: true,
+  teacherName: true,
+  subjectsBadge: true,
+  badgeNumber: true,
+  nip: true,
+  position: true,
+  gender: true,
+  codeLabel: true,
+  motto: true,
+};
+
+export interface TeacherCardPrintOptions {
+  codeMode: StudentCardCodeMode;
+  schoolTitle: string;
+  cardSubtitle: string;
+  cityLabel: string;
+  mottoText: string;
+  visibleFields?: Partial<TeacherCardVisibleFields>;
 }
 
 export const MONTH_NAMES_ID = [
@@ -1421,6 +1459,60 @@ export const ExportService = {
   },
 
   /**
+   * Export Master Teacher List to Excel
+   */
+  exportTeachersToExcel(teachers: Teacher[]) {
+    const data = teachers.map((t, idx) => ({
+      No: idx + 1,
+      'No Badge': t.badgeNumber,
+      'NIP / NIY': t.nip || '-',
+      'Nama Guru': t.name,
+      'Jenis Kelamin': t.gender === 'L' ? 'Laki-laki' : 'Perempuan',
+      'Mata Pelajaran yang Diampu': (t.subjects || []).join(', ') || '-',
+      'Jabatan / Tugas': t.position || '-',
+      'Kelas Binaan': t.assignedClassId || '-',
+      'No. HP / WhatsApp': t.phone || '-',
+      Email: t.email || '-',
+      Alamat: t.address || '-',
+      Status: t.status.toUpperCase(),
+    }));
+
+    const worksheet = XLSX.utils.json_to_sheet(data);
+    const workbook = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(workbook, worksheet, 'Data Guru');
+    XLSX.writeFile(
+      workbook,
+      `Data_Guru_SMA_IT_AL_ITTIHAD_${new Date().toISOString().split('T')[0]}.xlsx`
+    );
+  },
+
+  /**
+   * Download Sample Excel for Bulk Import Teachers
+   */
+  downloadTeacherBulkImportTemplate() {
+    const sampleData = [
+      {
+        'No Badge': 'GR-1001',
+        'NIP / NIY': '199004122018011002',
+        'Nama Guru': 'Ustadz Muhammad Yusuf, S.Pd.',
+        'Jenis Kelamin (L/P)': 'L',
+        'Mata Pelajaran yang Diampu': 'Matematika, Informatika',
+        'Jabatan / Tugas': 'Guru Mapel & Wali Kelas',
+        'Kelas Binaan': 'X 1',
+        'No WhatsApp': '081234567890',
+        Email: 'yusuf@alittihad.sch.id',
+        Alamat: 'Pekanbaru, Riau',
+        Status: 'aktif',
+      },
+    ];
+
+    const worksheet = XLSX.utils.json_to_sheet(sampleData);
+    const workbook = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(workbook, worksheet, 'Template Guru');
+    XLSX.writeFile(workbook, 'Template_Import_Guru_SMAIT_AlIttihad.xlsx');
+  },
+
+  /**
    * Download pre-filled Excel template for per-student personal announcements / grades
    */
   downloadStudentAnnouncementTemplate(
@@ -1990,6 +2082,331 @@ export const ExportService = {
         ? `Kartu_QR_${students[0].name.replace(/\s+/g, '_')}_${students[0].nis}_A4.pdf`
         : `Kartu_QR_Massal_A4_${students.length}_Siswa.pdf`);
 
+    doc.save(outName);
+  },
+
+  /**
+   * Export Teacher Badge QR & Barcode ID Cards onto A4 Portrait PDF (2 columns x 4 rows = 8 cards/page)
+   */
+  async exportTeacherCardsPdf(
+    teachers: Teacher[],
+    letterhead?: LetterheadConfig,
+    fileName?: string,
+    cardOptions?: Partial<TeacherCardPrintOptions>
+  ): Promise<void> {
+    if (teachers.length === 0) return;
+
+    const doc = new jsPDF({
+      orientation: 'portrait',
+      unit: 'mm',
+      format: 'a4',
+    });
+
+    const codeMode: StudentCardCodeMode = cardOptions?.codeMode || 'both';
+    const vis: TeacherCardVisibleFields = {
+      ...DEFAULT_TEACHER_CARD_VISIBLE_FIELDS,
+      ...(cardOptions?.visibleFields || {}),
+    };
+    const schoolName = (
+      cardOptions?.schoolTitle?.trim() ||
+      letterhead?.schoolName ||
+      'SMA IT AL ITTIHAD'
+    ).toUpperCase();
+    const cardSubtitle = (
+      cardOptions?.cardSubtitle?.trim() ||
+      'KARTU IDENTITAS & NO BADGE GURU'
+    ).toUpperCase();
+    const cityLabel = (cardOptions?.cityLabel?.trim() || 'PEKANBARU - RIAU').toUpperCase();
+    const motto = cardOptions?.mottoText?.trim() || letterhead?.motto || 'Alquran Akhlak Prestasi';
+
+    const marginX = 12;
+    const marginY = 11;
+    const cardW = 89;
+    const cardH = 64;
+    const gapX = 8;
+    const gapY = 5;
+    const cardsPerPage = 8;
+    const totalPages = Math.ceil(teachers.length / cardsPerPage);
+
+    const qrUrls =
+      codeMode !== 'barcode'
+        ? await Promise.all(
+            teachers.map((t) =>
+              QRCode.toDataURL((t.badgeNumber || t.qrCodeData || '').trim(), {
+                width: 320,
+                margin: 1,
+                errorCorrectionLevel: 'H',
+                color: { dark: '#064e3b', light: '#ffffff' },
+              })
+            )
+          )
+        : teachers.map(() => '');
+
+    const barcodeUrls =
+      codeMode !== 'qr'
+        ? teachers.map((t) => {
+            const codeVal = (t.badgeNumber || t.qrCodeData || '').trim();
+            if (!codeVal || typeof document === 'undefined') return '';
+            try {
+              const canvas = document.createElement('canvas');
+              JsBarcode(canvas, codeVal, {
+                format: 'CODE128',
+                width: codeMode === 'barcode' ? 2.4 : 2,
+                height: codeMode === 'barcode' ? 56 : 44,
+                displayValue: false,
+                margin: 4,
+                lineColor: '#064e3b',
+                background: '#ffffff',
+              });
+              return canvas.toDataURL('image/png');
+            } catch {
+              return '';
+            }
+          })
+        : teachers.map(() => '');
+
+    const hasTopHeader = vis.schoolHeader || vis.cardSubtitle;
+    const hasBottomFooter = (vis.motto && Boolean(motto)) || (vis.cityLabel && Boolean(cityLabel));
+
+    teachers.forEach((teacher, idx) => {
+      const pageIndex = Math.floor(idx / cardsPerPage);
+      const posOnPage = idx % cardsPerPage;
+      if (idx > 0 && posOnPage === 0) {
+        doc.addPage();
+      }
+      if (posOnPage === 0) {
+        doc.setFont('helvetica', 'normal');
+        doc.setFontSize(7.5);
+        doc.setTextColor(100, 116, 139);
+        doc.text(
+          `${schoolName} — Kartu Badge Guru Digital (Cetak ukuran 100% pada kertas A4) • Halaman ${pageIndex + 1} / ${totalPages}`,
+          105,
+          292.5,
+          { align: 'center' }
+        );
+      }
+
+      const col = posOnPage % 2;
+      const row = Math.floor(posOnPage / 2);
+      const x = marginX + col * (cardW + gapX);
+      const y = marginY + row * (cardH + gapY);
+
+      doc.setDrawColor(148, 163, 184);
+      doc.setLineWidth(0.2);
+      doc.setLineDashPattern([1.5, 1.5], 0);
+      doc.rect(x - 1, y - 1, cardW + 2, cardH + 2);
+      doc.setLineDashPattern([], 0);
+
+      doc.setFillColor(255, 255, 255);
+      doc.setDrawColor(6, 95, 70);
+      doc.setLineWidth(0.5);
+      doc.roundedRect(x, y, cardW, cardH, 2.5, 2.5, 'FD');
+
+      if (hasTopHeader) {
+        doc.setFillColor(6, 95, 70);
+        doc.roundedRect(x, y, cardW, 13, 2.5, 2.5, 'F');
+        doc.rect(x, y + 9, cardW, 4, 'F');
+        doc.setFillColor(217, 119, 6);
+        doc.rect(x, y + 13, cardW, 1.1, 'F');
+
+        if (vis.schoolHeader) {
+          doc.setFont('helvetica', 'bold');
+          doc.setFontSize(8.8);
+          doc.setTextColor(255, 255, 255);
+          doc.text(schoolName, x + cardW / 2, y + (vis.cardSubtitle ? 5.8 : 8.2), {
+            align: 'center',
+          });
+        }
+        if (vis.cardSubtitle) {
+          doc.setFont('helvetica', 'normal');
+          doc.setFontSize(6.4);
+          doc.setTextColor(253, 230, 138);
+          doc.text(cardSubtitle, x + cardW / 2, y + (vis.schoolHeader ? 10.2 : 8.2), {
+            align: 'center',
+          });
+        }
+      } else {
+        doc.setFillColor(6, 95, 70);
+        doc.roundedRect(x, y, cardW, 3.2, 2.5, 2.5, 'F');
+        doc.rect(x, y + 1.5, cardW, 1.7, 'F');
+        doc.setFillColor(217, 119, 6);
+        doc.rect(x, y + 3.2, cardW, 0.9, 'F');
+      }
+
+      const contentTopY = hasTopHeader ? y + 17.5 : y + 8;
+      const contentBottomLimit = hasBottomFooter ? y + cardH - 8.8 : y + cardH - 3.5;
+      const subjectStr = (teacher.subjects || []).join(', ') || 'Guru Sekolah';
+
+      if (codeMode === 'barcode') {
+        const infoX = x + 5;
+        const infoMaxW = cardW - 10;
+        let cursorY = contentTopY;
+
+        if (vis.subjectsBadge) {
+          const badgeLabel = subjectStr.slice(0, 28);
+          doc.setFont('helvetica', 'bold');
+          doc.setFontSize(6.8);
+          const badgeW = Math.min(infoMaxW, doc.getTextWidth(badgeLabel) + 6);
+          doc.setFillColor(209, 250, 229);
+          doc.setDrawColor(16, 185, 129);
+          doc.setLineWidth(0.25);
+          doc.roundedRect(infoX, cursorY - 1, badgeW, 5, 1.2, 1.2, 'FD');
+          doc.setTextColor(6, 95, 70);
+          doc.text(badgeLabel, infoX + badgeW / 2, cursorY + 2.5, { align: 'center' });
+        }
+
+        const rightParts: string[] = [];
+        if (vis.badgeNumber) rightParts.push(`Badge: ${teacher.badgeNumber}`);
+        if (vis.gender) rightParts.push(teacher.gender);
+        if (rightParts.length > 0) {
+          doc.setFont('helvetica', 'normal');
+          doc.setFontSize(6.8);
+          doc.setTextColor(71, 85, 105);
+          doc.text(
+            rightParts.join(' • '),
+            vis.subjectsBadge ? x + cardW - 5 : infoX,
+            cursorY + 2.5,
+            { align: vis.subjectsBadge ? 'right' : 'left' }
+          );
+        }
+        if (vis.subjectsBadge || rightParts.length > 0) cursorY += 8.5;
+
+        if (vis.teacherName) {
+          doc.setFont('helvetica', 'bold');
+          doc.setFontSize(10);
+          doc.setTextColor(15, 23, 42);
+          const nameLines = doc.splitTextToSize(teacher.name, infoMaxW) as string[];
+          doc.text(nameLines.slice(0, 1), infoX, cursorY);
+          cursorY += 5.2;
+        }
+
+        if (barcodeUrls[idx]) {
+          const bcW = 70;
+          const labelExtra = vis.codeLabel ? 7 : 3;
+          const bcH = Math.min(16, Math.max(10.5, contentBottomLimit - cursorY - labelExtra - 1));
+          const bcX = x + (cardW - bcW) / 2;
+          const bcY = cursorY + 1;
+          doc.setFillColor(248, 250, 252);
+          doc.setDrawColor(203, 213, 225);
+          doc.setLineWidth(0.3);
+          doc.roundedRect(bcX - 2, bcY - 1.5, bcW + 4, bcH + labelExtra, 1.5, 1.5, 'FD');
+          doc.addImage(barcodeUrls[idx], 'PNG', bcX, bcY, bcW, bcH);
+          if (vis.codeLabel) {
+            doc.setFont('courier', 'bold');
+            doc.setFontSize(7.5);
+            doc.setTextColor(6, 78, 59);
+            doc.text(teacher.badgeNumber, x + cardW / 2, bcY + bcH + 3.8, { align: 'center' });
+          }
+        }
+      } else {
+        const qrBoxX = x + 4.5;
+        const qrBoxY = contentTopY;
+        const qrSize = codeMode === 'qr' ? 30.5 : 29;
+        doc.setFillColor(248, 250, 252);
+        doc.setDrawColor(203, 213, 225);
+        doc.setLineWidth(0.3);
+        doc.roundedRect(qrBoxX, qrBoxY, qrSize + 2, qrSize + 2, 1.5, 1.5, 'FD');
+        if (qrUrls[idx]) {
+          doc.addImage(qrUrls[idx], 'PNG', qrBoxX + 1, qrBoxY + 1, qrSize, qrSize);
+        }
+        if (vis.codeLabel) {
+          doc.setFont('courier', 'bold');
+          doc.setFontSize(6.2);
+          doc.setTextColor(6, 78, 59);
+          doc.text(teacher.badgeNumber, qrBoxX + (qrSize + 2) / 2, qrBoxY + qrSize + 5.2, {
+            align: 'center',
+          });
+        }
+
+        const infoX = qrBoxX + qrSize + 5.5;
+        const infoMaxW = cardW - (infoX - x) - 4;
+        let infoY = contentTopY;
+
+        if (vis.subjectsBadge) {
+          const badgeText = subjectStr.length > 26 ? `${subjectStr.slice(0, 24)}..` : subjectStr;
+          doc.setFont('helvetica', 'bold');
+          doc.setFontSize(6.8);
+          const badgeW = Math.min(infoMaxW, doc.getTextWidth(badgeText) + 5);
+          doc.setFillColor(209, 250, 229);
+          doc.setDrawColor(16, 185, 129);
+          doc.setLineWidth(0.25);
+          doc.roundedRect(infoX, infoY, badgeW, 5, 1.2, 1.2, 'FD');
+          doc.setTextColor(6, 95, 70);
+          doc.text(badgeText, infoX + badgeW / 2, infoY + 3.5, { align: 'center' });
+          infoY += 9.2;
+        } else {
+          infoY += 3;
+        }
+
+        if (vis.teacherName) {
+          doc.setFont('helvetica', 'bold');
+          doc.setFontSize(9);
+          doc.setTextColor(15, 23, 42);
+          const nameLines = doc.splitTextToSize(teacher.name, infoMaxW) as string[];
+          const visibleNameLines = nameLines.slice(0, 2);
+          doc.text(visibleNameLines, infoX, infoY);
+          infoY += visibleNameLines.length > 1 ? 8.2 : 5.4;
+        }
+
+        const metaLines: string[] = [];
+        if (vis.badgeNumber) metaLines.push(`No Badge : ${teacher.badgeNumber}`);
+        if (vis.nip && teacher.nip) metaLines.push(`NIP/NIY  : ${teacher.nip}`);
+        if (vis.position && (teacher.position || teacher.assignedClassId)) {
+          metaLines.push(
+            `Tugas    : ${teacher.position || 'Guru'}${
+              teacher.assignedClassId ? ` (${teacher.assignedClassId})` : ''
+            }`
+          );
+        }
+        if (vis.gender) {
+          metaLines.push(`JK       : ${teacher.gender === 'L' ? 'Laki-laki' : 'Perempuan'}`);
+        }
+
+        if (metaLines.length > 0) {
+          const lineGap = codeMode === 'qr' ? 4.1 : 3.5;
+          doc.setFont('helvetica', 'normal');
+          doc.setFontSize(6.8);
+          doc.setTextColor(71, 85, 105);
+          metaLines.slice(0, 3).forEach((line, lineIdx) => {
+            doc.text(line, infoX, infoY + lineIdx * lineGap);
+          });
+          infoY += Math.min(3, metaLines.length) * lineGap + 1;
+        }
+
+        if (codeMode === 'both' && barcodeUrls[idx]) {
+          const bcY = Math.min(contentBottomLimit - 6.8, Math.max(infoY, y + 42));
+          const bcH = Math.min(11, Math.max(6.5, contentBottomLimit - bcY));
+          doc.addImage(barcodeUrls[idx], 'PNG', infoX, bcY, infoMaxW, bcH);
+        }
+      }
+
+      if (hasBottomFooter) {
+        const footerY = y + cardH - 7.5;
+        doc.setDrawColor(226, 232, 240);
+        doc.setLineWidth(0.25);
+        doc.line(x + 4, footerY, x + cardW - 4, footerY);
+
+        if (vis.motto && motto) {
+          doc.setFont('helvetica', 'italic');
+          doc.setFontSize(6.5);
+          doc.setTextColor(180, 83, 9);
+          doc.text(`"${motto}"`, x + 4.5, y + cardH - 3.2);
+        }
+
+        if (vis.cityLabel && cityLabel) {
+          doc.setFont('helvetica', 'normal');
+          doc.setFontSize(6.2);
+          doc.setTextColor(100, 116, 139);
+          doc.text(cityLabel, x + cardW - 4.5, y + cardH - 3.2, { align: 'right' });
+        }
+      }
+    });
+
+    const outName =
+      fileName ||
+      (teachers.length === 1
+        ? `Kartu_Badge_Guru_${teachers[0].name.replace(/\s+/g, '_')}_${teachers[0].badgeNumber}_A4.pdf`
+        : `Kartu_Badge_Guru_Massal_A4_${teachers.length}_Guru.pdf`);
     doc.save(outName);
   },
 

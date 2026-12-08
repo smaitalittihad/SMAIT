@@ -11,6 +11,7 @@ import {
   Student,
   StudentAccountRecord,
   StudentPortalConfig,
+  Teacher,
   User,
 } from '../../types';
 import { sanitizeDocId } from '../../services/crypto';
@@ -64,6 +65,7 @@ interface TeacherExamViewProps {
   initialSection?: 'ujian' | 'ujian_soal' | 'ujian_pantau' | 'ujian_rekap' | 'pengaturan_ujian';
   currentUser: User;
   users: User[];
+  teachers?: Teacher[];
   examSubjects: ExamSubject[];
   schoolClasses?: SchoolClass[];
   studentAccounts: Record<string, StudentAccountRecord>;
@@ -98,6 +100,7 @@ export function TeacherExamView({
   initialSection = 'ujian',
   currentUser,
   users,
+  teachers = [],
   examSubjects,
   schoolClasses = [],
   studentAccounts,
@@ -588,6 +591,7 @@ export function TeacherExamView({
           examSubjects={examSubjects}
           questions={questions}
           users={users}
+          teachers={teachers}
           availableClasses={availableClasses}
           schoolClasses={schoolClasses}
           currentUser={currentUser}
@@ -605,6 +609,7 @@ export function TeacherExamView({
               examSubjects={examSubjects}
               questions={questions}
               users={users}
+              teachers={teachers}
               availableClasses={availableClasses}
               schoolClasses={schoolClasses}
               currentUser={currentUser}

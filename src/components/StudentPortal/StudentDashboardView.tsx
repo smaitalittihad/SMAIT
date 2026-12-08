@@ -32,6 +32,7 @@ import {
   Lock,
   Save,
   Trophy,
+  BookMarked,
 } from 'lucide-react';
 
 interface StudentDashboardViewProps {
@@ -48,6 +49,7 @@ interface StudentDashboardViewProps {
   onUpdateOwnProfile: (studentId: string, updates: Partial<Student>) => Promise<void>;
   onOpenExam?: () => void;
   onOpenRanking?: () => void;
+  onOpenSubjectRecap?: () => void;
 }
 
 const EDITABLE_FIELD_LABELS: Record<StudentEditableField, string> = {
@@ -73,6 +75,7 @@ export function StudentDashboardView({
   onUpdateOwnProfile,
   onOpenExam,
   onOpenRanking,
+  onOpenSubjectRecap,
 }: StudentDashboardViewProps) {
   const now = new Date();
   const allowedMenus = useMemo(
@@ -81,6 +84,7 @@ export function StudentDashboardView({
   );
   const canOpenExam = allowedMenus.has('ujian') && Boolean(onOpenExam);
   const canOpenRanking = allowedMenus.has('ranking_semester');
+  const canOpenSubjectRecap = allowedMenus.has('rekap_mapel') && Boolean(onOpenSubjectRecap);
   const [selectedMonth, setSelectedMonth] = useState<number>(now.getMonth() + 1);
   const [selectedYear, setSelectedYear] = useState<number>(now.getFullYear());
   const [selectedCategory, setSelectedCategory] = useState<string>('all');
@@ -274,6 +278,16 @@ export function StudentDashboardView({
         </div>
 
         <div className="flex flex-col sm:flex-row sm:items-center gap-3">
+          {canOpenSubjectRecap && onOpenSubjectRecap && (
+            <button
+              type="button"
+              onClick={onOpenSubjectRecap}
+              className="inline-flex items-center justify-center gap-1.5 px-4 py-2.5 rounded-xl bg-white/15 hover:bg-white/25 border border-white/25 text-white text-xs font-black shadow-md transition cursor-pointer shrink-0"
+            >
+              <BookMarked className="w-4 h-4 text-emerald-300" />
+              <span>Rekap Mapel</span>
+            </button>
+          )}
           {canOpenRanking && onOpenRanking && (
             <button
               type="button"

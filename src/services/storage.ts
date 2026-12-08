@@ -3,6 +3,7 @@ import {
   AttendanceRecord,
   Student,
   User,
+  Teacher,
   ApiSyncConfig,
   SyncLog,
   NotificationLog,
@@ -12,6 +13,7 @@ import {
 const STORAGE_KEYS = {
   USERS: 'alittihad_users',
   STUDENTS: 'alittihad_students_v2',
+  TEACHERS: 'alittihad_teachers_v1',
   CATEGORIES: 'alittihad_categories_v2',
   ATTENDANCE: 'alittihad_attendance_v2',
   API_CONFIG: 'alittihad_api_config',
@@ -304,6 +306,23 @@ export const StorageService = {
 
   saveStudents(students: Student[]) {
     safeSetItem(STORAGE_KEYS.STUDENTS, JSON.stringify(students));
+  },
+
+  getTeachers(): Teacher[] {
+    const saved = safeGetItem(STORAGE_KEYS.TEACHERS);
+    if (saved) {
+      try {
+        const parsed = JSON.parse(saved);
+        if (Array.isArray(parsed)) return parsed;
+      } catch {
+        // fallback
+      }
+    }
+    return [];
+  },
+
+  saveTeachers(teachers: Teacher[]) {
+    safeSetItem(STORAGE_KEYS.TEACHERS, JSON.stringify(teachers));
   },
 
   getAttendance(): AttendanceRecord[] {

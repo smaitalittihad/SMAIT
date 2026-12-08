@@ -1,6 +1,18 @@
-import React from 'react';
-import { StudentAccountRecord, StudentPortalConfig, User } from '../types';
-import { getUserAllowedMenus } from '../utils/permissions';
+import React, { useState } from 'react';
+import {
+  StudentAccountRecord,
+  StudentPortalConfig,
+  TeacherAccountRecord,
+  TeacherPortalConfig,
+  User,
+} from '../types';
+import {
+  DEFAULT_SIDEBAR_MENU_ORDER,
+  GURU_MENU_IDS,
+  getUserAllowedMenus,
+  mergeWithDefaultMenuOrder,
+  sortMenuItemsByOrder,
+} from '../utils/permissions';
 import {
   LayoutDashboard,
   QrCode,
@@ -26,6 +38,15 @@ import {
   Trophy,
   SlidersHorizontal,
   ClipboardCheck,
+  Briefcase,
+  BookMarked,
+  Table2,
+  ArrowUpDown,
+  ArrowUp,
+  ArrowDown,
+  GripVertical,
+  RotateCcw,
+  Check,
 } from 'lucide-react';
 
 interface SidebarProps {
@@ -34,6 +55,8 @@ interface SidebarProps {
   currentUser: User;
   studentPortalConfig?: StudentPortalConfig;
   studentAccount?: StudentAccountRecord;
+  teacherPortalConfig?: TeacherPortalConfig;
+  teacherAccount?: TeacherAccountRecord;
   isMobileOpen: boolean;
   onCloseMobile: () => void;
   isDesktopOpen: boolean;
@@ -44,6 +67,8 @@ interface SidebarProps {
   pinnedAnnouncementsCount?: number;
   activeExamsCount?: number;
   liveExamAlertsCount?: number;
+  menuOrder?: string[];
+  onSaveMenuOrder?: (nextOrder: string[]) => Promise<void> | void;
 }
 
 export function Sidebar({
@@ -52,6 +77,8 @@ export function Sidebar({
   currentUser,
   studentPortalConfig,
   studentAccount,
+  teacherPortalConfig,
+  teacherAccount,
   isMobileOpen,
   onCloseMobile,
   isDesktopOpen,
@@ -62,16 +89,54 @@ export function Sidebar({
   pinnedAnnouncementsCount = 0,
   activeExamsCount = 0,
   liveExamAlertsCount = 0,
+  menuOrder,
+  onSaveMenuOrder,
 }: SidebarProps) {
   const isSuperAdmin = currentUser.role === 'super_admin';
-  const allowedMenus = getUserAllowedMenus(currentUser, studentPortalConfig, studentAccount);
+  const [isReordering, setIsReordering] = useState(false);
+  const [draggedMenuId, setDraggedMenuId] = useState<string | null>(null);
+  const allowedMenus = getUserAllowedMenus(
+    currentUser,
+    studentPortalConfig,
+    studentAccount,
+    teacherPortalConfig,
+    teacherAccount
+  );
 
-  const navItems = [
+  const isUnifiedTeacher = Boolean(currentUser.teacherId);
+  const isApprovedTeacherAdmin =
+    isUnifiedTeacher &&
+    currentUser.isAdmin === true &&
+    currentUser.approvalStatus !== 'pending' &&
+    currentUser.approvalStatus !== 'rejected';
+
+  const allNavItems = [
     {
       id: 'dashboard_siswa',
       label: 'Dashboard Siswa',
       icon: <GraduationCap className="w-4 h-4 text-amber-400" />,
       badge: currentUser.assignedClassId || undefined,
+      superAdminOnly: false,
+    },
+    {
+      id: 'dashboard_guru',
+      label: 'Dashboard Guru',
+      icon: <Briefcase className="w-4 h-4 text-emerald-400" />,
+      badge: isApprovedTeacherAdmin ? 'Akun' : 'Guru',
+      superAdminOnly: false,
+    },
+    {
+      id: 'presensi_mapel',
+      label: 'Presensi Mata Pelajaran',
+      icon: <BookMarked className="w-4 h-4 text-emerald-400" />,
+      badge: 'Mapel',
+      superAdminOnly: false,
+    },
+    {
+      id: 'rekap_mapel',
+      label: 'Rekap Presensi Mapel',
+      icon: <Table2 className="w-4 h-4 text-amber-400" />,
+      badge: currentUser.role === 'siswa' ? 'Pribadi' : 'PDF/XLS',
       superAdminOnly: false,
     },
     {
@@ -143,6 +208,13 @@ export function Sidebar({
       id: 'siswa',
       label: 'Pengelolaan Siswa',
       icon: <Users className="w-4 h-4" />,
+      badge: undefined,
+      superAdminOnly: true,
+    },
+    {
+      id: 'guru',
+      label: 'Kelola Guru',
+      icon: <Briefcase className="w-4 h-4 text-amber-400" />,
       badge: undefined,
       superAdminOnly: true,
     },
@@ -254,12 +326,16 @@ export function Sidebar({
       return (
         (item.id === 'dashboard_siswa' ||
           item.id === 'ujian' ||
-          item.id === 'ranking_semester') &&
+          item.id === 'ranking_semester' ||
+          item.id === 'rekap_mapel') &&
         allowedMenus.has(item.id)
       );
     }
     if (item.id === 'dashboard_siswa') {
       return false;
+    }
+    if (item.id === 'dashboard_guru') {
+      return isUnifiedTeacher && allowedMenus.has('dashboard_guru');
     }
     if (
       isSuperAdmin &&
@@ -275,6 +351,58 @@ export function Sidebar({
     }
     return isSuperAdmin || (!item.superAdminOnly && allowedMenus.has(item.id));
   });
+
+  const orderedAllNavItems = sortMenuItemsByOrder(allNavItems, menuOrder);
+
+  const guruMenuItems = orderedAllNavItems.filter((item) => GURU_MENU_IDS.has(item.id));
+  const adminMenuItems = orderedAllNavItems.filter((item) => !GURU_MENU_IDS.has(item.id));
+
+  // For unified teacher+admin accounts, keep Guru menus & Admin menus cleanly separated on the same account
+  const activeUnifiedMode: 'guru' | 'admin' =
+    isUnifiedTeacher && isApprovedTeacherAdmin && adminMenuItems.length > 0
+      ? GURU_MENU_IDS.has(currentTab) && guruMenuItems.length > 0
+        ? 'guru'
+        : 'admin'
+      : 'guru';
+
+  const navItems =
+    isUnifiedTeacher && isApprovedTeacherAdmin && adminMenuItems.length > 0
+      ? activeUnifiedMode === 'guru'
+        ? guruMenuItems
+        : adminMenuItems
+      : orderedAllNavItems;
+
+  const moveVisibleMenuStep = (itemId: string, direction: -1 | 1) => {
+    if (!onSaveMenuOrder) return;
+    const visIdx = navItems.findIndex((i) => i.id === itemId);
+    const targetVisIdx = visIdx + direction;
+    if (visIdx < 0 || targetVisIdx < 0 || targetVisIdx >= navItems.length) return;
+    const targetId = navItems[targetVisIdx].id;
+
+    const fullOrder = mergeWithDefaultMenuOrder(menuOrder);
+    const idxA = fullOrder.indexOf(itemId);
+    const idxB = fullOrder.indexOf(targetId);
+    if (idxA < 0 || idxB < 0) return;
+
+    const nextOrder = [...fullOrder];
+    nextOrder[idxA] = targetId;
+    nextOrder[idxB] = itemId;
+    onSaveMenuOrder(nextOrder);
+  };
+
+  const moveMenuByDrop = (sourceId: string, targetId: string) => {
+    if (!onSaveMenuOrder || sourceId === targetId) return;
+    const fullOrder = mergeWithDefaultMenuOrder(menuOrder);
+    const fromIdx = fullOrder.indexOf(sourceId);
+    const toIdx = fullOrder.indexOf(targetId);
+    if (fromIdx < 0 || toIdx < 0) return;
+
+    const nextOrder = [...fullOrder];
+    const [removed] = nextOrder.splice(fromIdx, 1);
+    const insertIdx = nextOrder.indexOf(targetId);
+    nextOrder.splice(fromIdx < toIdx ? insertIdx + 1 : insertIdx, 0, removed);
+    onSaveMenuOrder(nextOrder);
+  };
 
   return (
     <>
@@ -328,14 +456,159 @@ export function Sidebar({
             </button>
           </div>
 
+          {/* Separated Menu Mode Switcher for Unified Guru + Admin Account */}
+          {isUnifiedTeacher && isApprovedTeacherAdmin && adminMenuItems.length > 0 && (
+            <div className="px-3 pt-3">
+              <div className="p-1 rounded-xl bg-slate-950 border border-slate-800 grid grid-cols-2 gap-1">
+                <button
+                  type="button"
+                  onClick={() => {
+                    const target = guruMenuItems[0]?.id || 'dashboard_guru';
+                    onTabChange(target);
+                  }}
+                  className={`py-1.5 px-2 rounded-lg text-[11px] font-bold transition flex items-center justify-center gap-1.5 cursor-pointer ${
+                    activeUnifiedMode === 'guru'
+                      ? 'bg-emerald-600 text-white shadow-xs'
+                      : 'text-slate-400 hover:text-white'
+                  }`}
+                >
+                  <Briefcase className="w-3.5 h-3.5" />
+                  <span>Menu Guru</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const preferred =
+                      adminMenuItems.find((i) => i.id === 'walas')?.id ||
+                      adminMenuItems[0]?.id;
+                    if (preferred) onTabChange(preferred);
+                  }}
+                  className={`py-1.5 px-2 rounded-lg text-[11px] font-bold transition flex items-center justify-center gap-1.5 cursor-pointer ${
+                    activeUnifiedMode === 'admin'
+                      ? 'bg-amber-500 text-slate-950 shadow-xs font-extrabold'
+                      : 'text-slate-400 hover:text-white'
+                  }`}
+                >
+                  <ShieldCheck className="w-3.5 h-3.5" />
+                  <span>Menu Admin</span>
+                </button>
+              </div>
+              <p className="text-[10px] text-slate-500 text-center mt-1.5">
+                {activeUnifiedMode === 'guru'
+                  ? 'Mode Guru: Presensi & Rekap Mapel'
+                  : 'Mode Admin: Pengelolaan Sekolah'}
+              </p>
+            </div>
+          )}
+
           {/* Nav List */}
-          <nav className="p-3 space-y-1 overflow-y-auto max-h-[calc(100vh-150px)]">
-            <div className="px-3 py-1.5 text-[10px] font-bold text-slate-400 uppercase tracking-widest">
-              Menu Utama
+          <nav className="p-3 space-y-1 overflow-y-auto max-h-[calc(100vh-200px)]">
+            <div className="px-2 py-1.5 text-[10px] font-bold text-slate-400 uppercase tracking-widest flex items-center justify-between gap-2">
+              <span className="truncate">
+                {isUnifiedTeacher
+                  ? activeUnifiedMode === 'admin'
+                    ? 'Menu Admin Sekolah'
+                    : 'Menu Portal Guru'
+                  : 'Menu Utama'}
+              </span>
+
+              {isSuperAdmin && onSaveMenuOrder && (
+                <button
+                  type="button"
+                  onClick={() => setIsReordering((p) => !p)}
+                  title={isReordering ? 'Selesai Mengatur Urutan' : 'Ubah Urutan Menu Sidebar'}
+                  className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-bold normal-case tracking-normal transition cursor-pointer shrink-0 ${
+                    isReordering
+                      ? 'bg-amber-400 text-slate-950'
+                      : 'bg-slate-800 hover:bg-slate-700 text-slate-300'
+                  }`}
+                >
+                  {isReordering ? (
+                    <>
+                      <Check className="w-3 h-3" />
+                      <span>Selesai</span>
+                    </>
+                  ) : (
+                    <>
+                      <ArrowUpDown className="w-3 h-3" />
+                      <span>Urutkan</span>
+                    </>
+                  )}
+                </button>
+              )}
             </div>
 
-            {navItems.map((item) => {
+            {isSuperAdmin && isReordering && onSaveMenuOrder && (
+              <div className="mx-1 mb-2 p-2 rounded-xl bg-amber-500/10 border border-amber-400/30 flex items-center justify-between gap-2">
+                <p className="text-[10px] text-amber-200 leading-tight">
+                  Seret item atau klik panah ↑/↓ untuk mengatur urutan.
+                </p>
+                <button
+                  type="button"
+                  onClick={() => onSaveMenuOrder([...DEFAULT_SIDEBAR_MENU_ORDER])}
+                  title="Kembalikan urutan default"
+                  className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-amber-300 text-[10px] font-bold shrink-0 cursor-pointer"
+                >
+                  <RotateCcw className="w-3 h-3" />
+                  <span>Reset</span>
+                </button>
+              </div>
+            )}
+
+            {navItems.map((item, idx) => {
               const isActive = currentTab === item.id;
+
+              if (isSuperAdmin && isReordering) {
+                const isDragging = draggedMenuId === item.id;
+                return (
+                  <div
+                    key={item.id}
+                    draggable
+                    onDragStart={() => setDraggedMenuId(item.id)}
+                    onDragOver={(e) => e.preventDefault()}
+                    onDrop={(e) => {
+                      e.preventDefault();
+                      if (draggedMenuId) {
+                        moveMenuByDrop(draggedMenuId, item.id);
+                        setDraggedMenuId(null);
+                      }
+                    }}
+                    onDragEnd={() => setDraggedMenuId(null)}
+                    className={`w-full flex items-center justify-between gap-1.5 px-2.5 py-2 rounded-xl text-xs font-semibold border transition cursor-grab active:cursor-grabbing ${
+                      isDragging
+                        ? 'opacity-50 bg-slate-800 border-amber-400 text-white'
+                        : 'bg-slate-800/60 border-slate-700/80 text-slate-200 hover:border-amber-400/50'
+                    }`}
+                  >
+                    <div className="flex items-center gap-2 min-w-0">
+                      <GripVertical className="w-3.5 h-3.5 text-slate-500 shrink-0" />
+                      <span className="shrink-0">{item.icon}</span>
+                      <span className="truncate text-[11px]">{item.label}</span>
+                    </div>
+
+                    <div className="flex items-center gap-0.5 shrink-0">
+                      <button
+                        type="button"
+                        disabled={idx === 0}
+                        onClick={() => moveVisibleMenuStep(item.id, -1)}
+                        title="Naikkan"
+                        className="p-1 rounded bg-slate-700 hover:bg-slate-600 disabled:opacity-30 text-white cursor-pointer"
+                      >
+                        <ArrowUp className="w-3 h-3" />
+                      </button>
+                      <button
+                        type="button"
+                        disabled={idx === navItems.length - 1}
+                        onClick={() => moveVisibleMenuStep(item.id, 1)}
+                        title="Turunkan"
+                        className="p-1 rounded bg-slate-700 hover:bg-slate-600 disabled:opacity-30 text-white cursor-pointer"
+                      >
+                        <ArrowDown className="w-3 h-3" />
+                      </button>
+                    </div>
+                  </div>
+                );
+              }
 
               return (
                 <button
@@ -346,7 +619,9 @@ export function Sidebar({
                   }}
                   className={`w-full flex items-center justify-between px-3 py-2.5 rounded-xl text-xs font-semibold transition-all cursor-pointer ${
                     isActive
-                      ? 'bg-gradient-to-r from-emerald-600 to-teal-700 text-white shadow-md shadow-emerald-950 font-bold'
+                      ? activeUnifiedMode === 'admin' && isUnifiedTeacher
+                        ? 'bg-gradient-to-r from-amber-600 to-amber-700 text-white shadow-md font-bold'
+                        : 'bg-gradient-to-r from-emerald-600 to-teal-700 text-white shadow-md shadow-emerald-950 font-bold'
                       : 'text-slate-400 hover:text-white hover:bg-slate-800/70'
                   }`}
                 >
@@ -368,7 +643,7 @@ export function Sidebar({
                           ? 'bg-blue-500/20 text-blue-300 border border-blue-500/40'
                           : item.badge === 'Sync'
                           ? 'bg-teal-500/20 text-teal-300 border border-teal-500/40'
-                          : item.badge === 'Mapel'
+                          : item.badge === 'Mapel' || item.badge === 'PDF/XLS'
                           ? 'bg-sky-500/20 text-sky-300 border border-sky-500/40'
                           : 'bg-rose-500/20 text-rose-300 border border-rose-500/40'
                       }`}
@@ -391,7 +666,11 @@ export function Sidebar({
             <div className="overflow-hidden">
               <p className="text-xs font-bold text-white truncate">{currentUser.name}</p>
               <p className="text-[10px] text-amber-400 font-medium capitalize truncate">
-                {currentUser.role === 'walas'
+                {isUnifiedTeacher
+                  ? `Badge ${currentUser.username}${
+                      isApprovedTeacherAdmin ? ' · Guru + Admin' : ' · Guru'
+                    }`
+                  : currentUser.role === 'walas'
                   ? `Walas${currentUser.assignedClassId ? ` · Kelas ${currentUser.assignedClassId}` : ''}`
                   : currentUser.role === 'siswa'
                   ? `Siswa${currentUser.assignedClassId ? ` · ${currentUser.assignedClassId}` : ''}`

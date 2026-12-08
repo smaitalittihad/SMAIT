@@ -14,6 +14,8 @@ import {
   CheckCircle,
   AlertTriangle,
   RefreshCw,
+  ArrowUpCircle,
+  ArrowRight,
 } from 'lucide-react';
 
 interface ClassManagerViewProps {
@@ -32,6 +34,13 @@ interface ClassManagerViewProps {
     graduationYear: string,
     graduationNote: string
   ) => Promise<void> | void;
+  onPromoteStudentsToClass?: (payload: {
+    studentIds: string[];
+    sourceClassName: string;
+    targetClassName: string;
+    targetLevel?: string;
+    targetAcademicYear?: string;
+  }) => Promise<void> | void;
 }
 
 interface MergedClassRow {
@@ -57,6 +66,27 @@ function inferLevelFromName(name: string): string {
   return 'Lainnya';
 }
 
+function suggestNextClassName(sourceName: string): { nextName: string; nextLevel: string } {
+  const trimmed = sourceName.trim();
+  const upper = trimmed.toUpperCase();
+  if (upper.startsWith('XII') || upper.startsWith('12')) {
+    return { nextName: trimmed, nextLevel: 'XII' };
+  }
+  if (upper.startsWith('XI')) {
+    return { nextName: `XII${trimmed.slice(2)}`, nextLevel: 'XII' };
+  }
+  if (upper.startsWith('11')) {
+    return { nextName: `12${trimmed.slice(2)}`, nextLevel: 'XII' };
+  }
+  if (upper.startsWith('X')) {
+    return { nextName: `XI${trimmed.slice(1)}`, nextLevel: 'XI' };
+  }
+  if (upper.startsWith('10')) {
+    return { nextName: `11${trimmed.slice(2)}`, nextLevel: 'XI' };
+  }
+  return { nextName: '', nextLevel: 'XI' };
+}
+
 export function ClassManagerView({
   schoolClasses,
   students,
@@ -65,6 +95,7 @@ export function ClassManagerView({
   onDeleteClass,
   onChangeClassWalas,
   onGraduateStudents,
+  onPromoteStudentsToClass,
 }: ClassManagerViewProps) {
   const [searchQuery, setSearchQuery] = useState('');
   const [levelFilter, setLevelFilter] = useState<string>('all');
@@ -94,6 +125,23 @@ export function ClassManagerView({
     () => `Lulus Tahun Ajaran ${new Date().getFullYear() - 1}/${new Date().getFullYear()}`
   );
   const [selectedGradIds, setSelectedGradIds] = useState<Set<string>>(new Set());
+
+  // Promote class modal state ("Naikkan Kelas")
+  const [isPromoteOpen, setIsPromoteOpen] = useState(false);
+  const [promoteSourceClass, setPromoteSourceClass] = useState('');
+  const [promoteTargetMode, setPromoteTargetMode] = useState<'existing' | 'new'>('existing');
+  const [promoteTargetExisting, setPromoteTargetExisting] = useState('');
+  const [promoteTargetNewName, setPromoteTargetNewName] = useState('');
+  const [promoteTargetLevel, setPromoteTargetLevel] = useState('XI');
+  const [promoteAcademicYear, setPromoteAcademicYear] = useState(() => {
+    const yr = new Date().getFullYear();
+    return `${yr}/${yr + 1}`;
+  });
+  const [selectedPromoteIds, setSelectedPromoteIds] = useState<Set<string>>(new Set());
+  const [promoteError, setPromoteError] = useState<string | null>(null);
+
+  // In-app Delete confirmation state
+  const [deleteConfirmRow, setDeleteConfirmRow] = useState<MergedClassRow | null>(null);
 
   const showNotice = (msg: string) => {
     setNotice(msg);
@@ -336,6 +384,111 @@ export function ClassManagerView({
     [graduatingClassName, students]
   );
 
+  const promoteSourceStudents = useMemo(
+    () =>
+      promoteSourceClass
+        ? students
+            .filter((s) => s.classId === promoteSourceClass && s.status === 'aktif')
+            .sort((a, b) => a.name.localeCompare(b.name))
+        : [],
+    [promoteSourceClass, students]
+  );
+
+  const setupPromotionTarget = (sourceClassName: string) => {
+    const activeInSource = students.filter(
+      (s) => s.classId === sourceClassName && s.status === 'aktif'
+    );
+    setSelectedPromoteIds(new Set(activeInSource.map((s) => s.id)));
+    const { nextName, nextLevel } = suggestNextClassName(sourceClassName);
+    const matchingExisting = mergedClasses.find(
+      (c) =>
+        c.name.toLowerCase() !== sourceClassName.toLowerCase() &&
+        nextName &&
+        c.name.toLowerCase() === nextName.toLowerCase()
+    );
+    const otherExisting = mergedClasses.filter(
+      (c) => c.name.toLowerCase() !== sourceClassName.toLowerCase()
+    );
+    if (matchingExisting) {
+      setPromoteTargetMode('existing');
+      setPromoteTargetExisting(matchingExisting.name);
+      setPromoteTargetNewName(matchingExisting.name);
+      setPromoteTargetLevel(matchingExisting.level);
+    } else if (nextName && nextName.toLowerCase() !== sourceClassName.toLowerCase()) {
+      setPromoteTargetMode('new');
+      setPromoteTargetNewName(nextName);
+      setPromoteTargetExisting(otherExisting[0]?.name || '');
+      setPromoteTargetLevel(nextLevel);
+    } else if (otherExisting.length > 0) {
+      setPromoteTargetMode('existing');
+      setPromoteTargetExisting(otherExisting[0].name);
+      setPromoteTargetNewName('');
+      setPromoteTargetLevel(otherExisting[0].level);
+    } else {
+      setPromoteTargetMode('new');
+      setPromoteTargetNewName('');
+      setPromoteTargetExisting('');
+      setPromoteTargetLevel('XI');
+    }
+    setPromoteError(null);
+  };
+
+  const openPromoteModal = (className?: string) => {
+    const defaultSource =
+      className ||
+      mergedClasses.find((c) => c.activeCount > 0)?.name ||
+      mergedClasses[0]?.name ||
+      '';
+    setPromoteSourceClass(defaultSource);
+    if (defaultSource) {
+      setupPromotionTarget(defaultSource);
+    }
+    setIsPromoteOpen(true);
+  };
+
+  const handleConfirmPromote = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!onPromoteStudentsToClass) return;
+    if (!promoteSourceClass) {
+      setPromoteError('Pilih kelas asal terlebih dahulu.');
+      return;
+    }
+    const finalTarget = (
+      promoteTargetMode === 'existing' ? promoteTargetExisting : promoteTargetNewName
+    ).trim();
+    if (!finalTarget) {
+      setPromoteError('Masukkan atau pilih kelas tujuan kenaikan kelas.');
+      return;
+    }
+    if (finalTarget.toLowerCase() === promoteSourceClass.toLowerCase()) {
+      setPromoteError('Kelas tujuan harus berbeda dari kelas asal.');
+      return;
+    }
+    if (selectedPromoteIds.size === 0) {
+      setPromoteError('Pilih minimal 1 siswa yang akan dinaikkan kelas.');
+      return;
+    }
+
+    setIsSaving(true);
+    setPromoteError(null);
+    try {
+      await onPromoteStudentsToClass({
+        studentIds: Array.from(selectedPromoteIds),
+        sourceClassName: promoteSourceClass,
+        targetClassName: finalTarget,
+        targetLevel:
+          promoteTargetMode === 'new' ? promoteTargetLevel : inferLevelFromName(finalTarget),
+        targetAcademicYear: promoteAcademicYear.trim() || '2026/2027',
+      });
+      setIsPromoteOpen(false);
+      showNotice(
+        `${selectedPromoteIds.size} siswa dari Kelas "${promoteSourceClass}" berhasil dinaikkan ke Kelas "${finalTarget}".`
+      );
+    } finally {
+      setIsSaving(false);
+    }
+  };
+
   return (
     <div className="space-y-6">
       {/* Header */}
@@ -346,21 +499,35 @@ export function ClassManagerView({
           </span>
           <h2 className="text-xl font-bold text-slate-900 mt-1 flex items-center gap-2">
             <School className="w-5 h-5 text-emerald-700" />
-            <span>Kelola Kelas, Wali Kelas &amp; Kelulusan</span>
+            <span>Kelola Kelas, Wali Kelas &amp; Kenaikan Kelas</span>
           </h2>
           <p className="text-slate-500 text-xs mt-0.5">
-            Tambah atau edit nama kelas, atur dan ganti Wali Kelas binaan, serta tandai siswa yang sudah lulus.
+            Tambah atau edit nama kelas, atur Wali Kelas binaan, naikkan kelas siswa secara massal, serta tandai siswa yang sudah lulus.
           </p>
         </div>
 
-        <button
-          type="button"
-          onClick={openAddModal}
-          className="flex items-center gap-1.5 px-4 py-2.5 bg-emerald-700 hover:bg-emerald-800 text-white font-bold text-xs rounded-xl shadow-sm transition active:scale-95 cursor-pointer self-start md:self-auto"
-        >
-          <Plus className="w-4 h-4" />
-          <span>Tambah Kelas Baru</span>
-        </button>
+        <div className="flex flex-wrap items-center gap-2 self-start md:self-auto">
+          {onPromoteStudentsToClass && (
+            <button
+              type="button"
+              onClick={() => openPromoteModal()}
+              disabled={mergedClasses.every((c) => c.activeCount === 0)}
+              className="flex items-center gap-1.5 px-4 py-2.5 bg-amber-500 hover:bg-amber-600 disabled:opacity-50 text-white font-bold text-xs rounded-xl shadow-sm transition active:scale-95 cursor-pointer"
+            >
+              <ArrowUpCircle className="w-4 h-4" />
+              <span>Naikkan Kelas</span>
+            </button>
+          )}
+
+          <button
+            type="button"
+            onClick={openAddModal}
+            className="flex items-center gap-1.5 px-4 py-2.5 bg-emerald-700 hover:bg-emerald-800 text-white font-bold text-xs rounded-xl shadow-sm transition active:scale-95 cursor-pointer"
+          >
+            <Plus className="w-4 h-4" />
+            <span>Tambah Kelas Baru</span>
+          </button>
+        </div>
       </div>
 
       {notice && (
@@ -472,25 +639,7 @@ export function ClassManagerView({
                     </button>
                     <button
                       type="button"
-                      onClick={() => {
-                        if (row.totalCount > 0) {
-                          if (
-                            !window.confirm(
-                              `Kelas "${row.name}" masih memiliki ${row.totalCount} data siswa. Hapus daftar kelas ini dari menu Kelola Kelas? (Data siswa tetap ada sampai kelasnya diubah.)`
-                            )
-                          ) {
-                            return;
-                          }
-                        } else if (
-                          !window.confirm(`Hapus Kelas "${row.name}" dari daftar kelas?`)
-                        ) {
-                          return;
-                        }
-                        if (row.docRecord) {
-                          onDeleteClass(row.docRecord);
-                          showNotice(`Kelas "${row.name}" dihapus dari pengaturan kelas.`);
-                        }
-                      }}
+                      onClick={() => setDeleteConfirmRow(row)}
                       disabled={!row.docRecord && row.totalCount > 0}
                       title={
                         !row.docRecord && row.totalCount > 0
@@ -548,21 +697,33 @@ export function ClassManagerView({
               </div>
 
               {/* Card Actions */}
-              <div className="pt-2 border-t border-slate-100 flex items-center justify-between gap-2">
+              <div className="pt-2 border-t border-slate-100 flex flex-wrap items-center justify-between gap-2">
                 <span className="text-[11px] text-slate-400 flex items-center gap-1">
                   <Users className="w-3.5 h-3.5" />
                   <span>{row.otherCount > 0 ? `${row.otherCount} Mutasi/Cuti` : 'Rombel Siap'}</span>
                 </span>
 
                 {row.activeCount > 0 && (
-                  <button
-                    type="button"
-                    onClick={() => openGraduateModal(row.name)}
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-indigo-50 hover:bg-indigo-100 text-indigo-800 border border-indigo-200 text-[11px] font-bold transition cursor-pointer"
-                  >
-                    <GraduationCap className="w-3.5 h-3.5" />
-                    <span>Luluskan Siswa</span>
-                  </button>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {onPromoteStudentsToClass && (
+                      <button
+                        type="button"
+                        onClick={() => openPromoteModal(row.name)}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200 text-[11px] font-bold transition cursor-pointer"
+                      >
+                        <ArrowUpCircle className="w-3.5 h-3.5" />
+                        <span>Naikkan Kelas</span>
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => openGraduateModal(row.name)}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-indigo-50 hover:bg-indigo-100 text-indigo-800 border border-indigo-200 text-[11px] font-bold transition cursor-pointer"
+                    >
+                      <GraduationCap className="w-3.5 h-3.5" />
+                      <span>Luluskan Siswa</span>
+                    </button>
+                  </div>
                 )}
               </div>
             </div>
@@ -925,6 +1086,315 @@ export function ClassManagerView({
                 </button>
               </div>
             </form>
+          </div>
+        </div>
+      )}
+      {/* Modal Naikkan Kelas */}
+      {isPromoteOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-sm">
+          <div className="relative w-full max-w-xl bg-white rounded-2xl shadow-2xl border border-slate-200 overflow-hidden flex flex-col max-h-[90vh]">
+            <div className="flex items-center justify-between px-5 py-4 border-b border-slate-100 bg-amber-50">
+              <div className="flex items-center gap-2">
+                <ArrowUpCircle className="w-5 h-5 text-amber-600" />
+                <div>
+                  <h3 className="font-bold text-amber-950 text-sm">
+                    Naikkan Kelas Siswa Secara Massal
+                  </h3>
+                  <p className="text-[11px] text-amber-700">
+                    Pindahkan siswa aktif ke tingkat kelas berikutnya secara serentak.
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setIsPromoteOpen(false)}
+                className="p-1.5 rounded-lg text-slate-400 hover:text-slate-600 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <form onSubmit={handleConfirmPromote} className="p-5 space-y-4 overflow-y-auto">
+              {promoteError && (
+                <div className="p-3 bg-rose-50 border border-rose-200 rounded-xl text-rose-700 text-xs flex items-center gap-2">
+                  <AlertTriangle className="w-4 h-4 shrink-0" />
+                  <span>{promoteError}</span>
+                </div>
+              )}
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 items-start">
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    Dari Kelas Asal *
+                  </label>
+                  <select
+                    value={promoteSourceClass}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      setPromoteSourceClass(val);
+                      setupPromotionTarget(val);
+                    }}
+                    className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-bold focus:ring-2 focus:ring-amber-500"
+                  >
+                    {mergedClasses.map((c) => (
+                      <option key={c.id} value={c.name}>
+                        Kelas {c.name} ({c.activeCount} aktif)
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    Mode Kelas Tujuan *
+                  </label>
+                  <div className="grid grid-cols-2 gap-1 p-1 bg-slate-100 rounded-xl">
+                    <button
+                      type="button"
+                      onClick={() => setPromoteTargetMode('existing')}
+                      className={`py-1.5 rounded-lg text-[11px] font-bold cursor-pointer ${
+                        promoteTargetMode === 'existing'
+                          ? 'bg-white text-emerald-800 shadow-xs'
+                          : 'text-slate-500'
+                      }`}
+                    >
+                      Kelas Ada
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setPromoteTargetMode('new')}
+                      className={`py-1.5 rounded-lg text-[11px] font-bold cursor-pointer ${
+                        promoteTargetMode === 'new'
+                          ? 'bg-white text-amber-800 shadow-xs'
+                          : 'text-slate-500'
+                      }`}
+                    >
+                      Buat Baru
+                    </button>
+                  </div>
+                </div>
+              </div>
+
+              {promoteTargetMode === 'existing' ? (
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    Pilih Kelas Tujuan *
+                  </label>
+                  <select
+                    value={promoteTargetExisting}
+                    onChange={(e) => setPromoteTargetExisting(e.target.value)}
+                    className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-bold focus:ring-2 focus:ring-amber-500"
+                  >
+                    <option value="">-- Pilih Kelas Tujuan --</option>
+                    {mergedClasses
+                      .filter((c) => c.name !== promoteSourceClass)
+                      .map((c) => (
+                        <option key={c.id} value={c.name}>
+                          Kelas {c.name} (Tingkat {c.level} · {c.activeCount} siswa)
+                        </option>
+                      ))}
+                  </select>
+                </div>
+              ) : (
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 p-3 bg-amber-50/70 border border-amber-200 rounded-xl">
+                  <div>
+                    <label className="block text-[11px] font-bold text-slate-700 mb-1">
+                      Nama Kelas Baru *
+                    </label>
+                    <input
+                      type="text"
+                      value={promoteTargetNewName}
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        setPromoteTargetNewName(val);
+                        setPromoteTargetLevel(inferLevelFromName(val));
+                      }}
+                      placeholder="Misal: XI 1"
+                      className="w-full px-3 py-2 bg-white border border-amber-300 rounded-xl text-xs font-bold focus:ring-2 focus:ring-amber-500"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-bold text-slate-700 mb-1">
+                      Tingkat
+                    </label>
+                    <select
+                      value={promoteTargetLevel}
+                      onChange={(e) => setPromoteTargetLevel(e.target.value)}
+                      className="w-full px-3 py-2 bg-white border border-amber-300 rounded-xl text-xs font-bold"
+                    >
+                      <option value="X">Kelas X</option>
+                      <option value="XI">Kelas XI</option>
+                      <option value="XII">Kelas XII</option>
+                      <option value="Lainnya">Lainnya</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-bold text-slate-700 mb-1">
+                      Tahun Ajaran
+                    </label>
+                    <input
+                      type="text"
+                      value={promoteAcademicYear}
+                      onChange={(e) => setPromoteAcademicYear(e.target.value)}
+                      placeholder="2026/2027"
+                      className="w-full px-3 py-2 bg-white border border-amber-300 rounded-xl text-xs"
+                    />
+                  </div>
+                </div>
+              )}
+
+              <div className="flex items-center justify-center gap-2 px-3 py-2 rounded-xl bg-slate-50 border border-slate-200 text-xs font-bold text-slate-700">
+                <span className="px-2 py-0.5 rounded bg-slate-200 text-slate-800">
+                  {promoteSourceClass || '-'}
+                </span>
+                <ArrowRight className="w-4 h-4 text-amber-600" />
+                <span className="px-2 py-0.5 rounded bg-emerald-100 text-emerald-800">
+                  {(promoteTargetMode === 'existing'
+                    ? promoteTargetExisting
+                    : promoteTargetNewName
+                  ).trim() || 'Belum dipilih'}
+                </span>
+              </div>
+
+              <div className="space-y-2">
+                <div className="flex items-center justify-between">
+                  <span className="text-xs font-bold text-slate-700">
+                    Pilih Siswa yang Naik Kelas ({selectedPromoteIds.size}/
+                    {promoteSourceStudents.length})
+                  </span>
+                  {promoteSourceStudents.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (selectedPromoteIds.size === promoteSourceStudents.length) {
+                          setSelectedPromoteIds(new Set());
+                        } else {
+                          setSelectedPromoteIds(new Set(promoteSourceStudents.map((s) => s.id)));
+                        }
+                      }}
+                      className="text-[11px] font-bold text-amber-700 hover:underline cursor-pointer"
+                    >
+                      {selectedPromoteIds.size === promoteSourceStudents.length
+                        ? 'Kosongkan Semua'
+                        : 'Pilih Semua'}
+                    </button>
+                  )}
+                </div>
+
+                {promoteSourceStudents.length === 0 ? (
+                  <p className="p-4 text-center text-xs text-slate-500 border border-dashed border-slate-200 rounded-xl">
+                    Tidak ada siswa aktif di kelas ini. Jika semua siswa kelas XII sudah tamat, gunakan tombol &ldquo;Luluskan Siswa&rdquo;.
+                  </p>
+                ) : (
+                  <div className="max-h-52 overflow-y-auto border border-slate-200 rounded-xl divide-y divide-slate-100">
+                    {promoteSourceStudents.map((st) => {
+                      const checked = selectedPromoteIds.has(st.id);
+                      return (
+                        <label
+                          key={st.id}
+                          className="flex items-center gap-2.5 px-3 py-2 hover:bg-slate-50 text-xs cursor-pointer"
+                        >
+                          <input
+                            type="checkbox"
+                            checked={checked}
+                            onChange={() => {
+                              const next = new Set(selectedPromoteIds);
+                              if (next.has(st.id)) next.delete(st.id);
+                              else next.add(st.id);
+                              setSelectedPromoteIds(next);
+                            }}
+                            className="w-4 h-4 accent-amber-600 rounded"
+                          />
+                          <span className="font-mono text-slate-400 text-[11px]">{st.nis}</span>
+                          <span className="font-semibold text-slate-800">{st.name}</span>
+                        </label>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+
+              <div className="pt-2 border-t border-slate-100 flex items-center justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setIsPromoteOpen(false)}
+                  className="px-4 py-2 border border-slate-200 text-slate-700 rounded-xl text-xs font-semibold cursor-pointer"
+                >
+                  Batal
+                </button>
+                <button
+                  type="submit"
+                  disabled={isSaving || selectedPromoteIds.size === 0}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 bg-amber-600 hover:bg-amber-700 disabled:opacity-50 text-white rounded-xl text-xs font-bold cursor-pointer"
+                >
+                  <ArrowUpCircle className="w-4 h-4" />
+                  <span>
+                    {isSaving
+                      ? 'Memproses...'
+                      : `Naikkan (${selectedPromoteIds.size} Siswa)`}
+                  </span>
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Modal Konfirmasi Hapus Kelas */}
+      {deleteConfirmRow && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-sm">
+          <div className="relative w-full max-w-md bg-white rounded-2xl shadow-2xl border border-slate-200 overflow-hidden">
+            <div className="flex items-center justify-between px-5 py-4 border-b border-rose-100 bg-rose-50">
+              <div className="flex items-center gap-2 text-rose-800">
+                <AlertTriangle className="w-5 h-5 text-rose-600" />
+                <h3 className="font-bold text-sm">Konfirmasi Hapus Kelas</h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setDeleteConfirmRow(null)}
+                className="p-1.5 rounded-lg text-slate-400 hover:text-slate-600 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="p-5 space-y-4">
+              <p className="text-xs text-slate-700 leading-relaxed">
+                {deleteConfirmRow.totalCount > 0 ? (
+                  <>
+                    Kelas <b>{deleteConfirmRow.name}</b> masih memiliki{' '}
+                    <b>{deleteConfirmRow.totalCount} data siswa</b>. Hapus daftar kelas ini dari menu
+                    Kelola Kelas? (Data siswa tetap tersimpan sampai kelasnya diubah.)
+                  </>
+                ) : (
+                  <>
+                    Hapus Kelas <b>{deleteConfirmRow.name}</b> dari daftar kelas?
+                  </>
+                )}
+              </p>
+              <div className="flex items-center justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setDeleteConfirmRow(null)}
+                  className="px-4 py-2 border border-slate-200 text-slate-700 rounded-xl text-xs font-semibold cursor-pointer"
+                >
+                  Batal
+                </button>
+                <button
+                  type="button"
+                  onClick={async () => {
+                    if (deleteConfirmRow.docRecord) {
+                      await onDeleteClass(deleteConfirmRow.docRecord);
+                      showNotice(`Kelas "${deleteConfirmRow.name}" dihapus dari pengaturan kelas.`);
+                    }
+                    setDeleteConfirmRow(null);
+                  }}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 bg-rose-600 hover:bg-rose-700 text-white rounded-xl text-xs font-bold cursor-pointer"
+                >
+                  <Trash2 className="w-4 h-4" />
+                  <span>Ya, Hapus Kelas</span>
+                </button>
+              </div>
+            </div>
           </div>
         </div>
       )}
