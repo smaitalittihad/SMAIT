@@ -1,6 +1,7 @@
 import { useState, useEffect } from 'react';
 import { User, ApiSyncConfig } from '../types';
 import { SchoolLogo } from './common/SchoolLogo';
+import { hasUploadedPhoto } from '../utils/imageUtils';
 import {
   Clock,
   QrCode,
@@ -26,6 +27,7 @@ interface NavbarProps {
   onOpenExamSettings?: () => void;
   onLogout: () => void;
   canScan?: boolean;
+  profilePhotoUrl?: string;
 }
 
 export function Navbar({
@@ -39,6 +41,7 @@ export function Navbar({
   onOpenExamSettings,
   onLogout,
   canScan = true,
+  profilePhotoUrl,
 }: NavbarProps) {
   const [timeStr, setTimeStr] = useState('');
   const [dateStr, setDateStr] = useState('');
@@ -221,9 +224,35 @@ export function Navbar({
               onClick={() => setIsDropdownOpen(!isDropdownOpen)}
               className="flex items-center gap-2 p-1.5 pr-2.5 rounded-xl bg-slate-50 hover:bg-slate-100 border border-slate-200/80 transition cursor-pointer"
             >
-              <div className="w-7 h-7 rounded-lg bg-emerald-100 text-emerald-800 font-bold text-xs flex items-center justify-center">
-                {currentUser.name.charAt(0)}
-              </div>
+              {currentUser.role === 'siswa' || Boolean(currentUser.teacherId) ? (
+                <div
+                  className={`w-7 h-7 rounded-lg overflow-hidden flex items-center justify-center shrink-0 ${
+                    hasUploadedPhoto(profilePhotoUrl)
+                      ? 'border border-slate-200 bg-white'
+                      : 'border border-dashed border-slate-300 bg-slate-100'
+                  }`}
+                >
+                  {hasUploadedPhoto(profilePhotoUrl) ? (
+                    <img
+                      src={profilePhotoUrl}
+                      alt={currentUser.name}
+                      className="w-full h-full object-cover"
+                    />
+                  ) : null}
+                </div>
+              ) : (
+                <div className="w-7 h-7 rounded-lg bg-emerald-100 text-emerald-800 font-bold text-xs flex items-center justify-center overflow-hidden shrink-0">
+                  {hasUploadedPhoto(profilePhotoUrl) ? (
+                    <img
+                      src={profilePhotoUrl}
+                      alt={currentUser.name}
+                      className="w-full h-full object-cover"
+                    />
+                  ) : (
+                    currentUser.name.charAt(0)
+                  )}
+                </div>
+              )}
               <div className="text-left hidden sm:block">
                 <p className="text-xs font-bold text-slate-800 leading-tight max-w-[120px] truncate">
                   {currentUser.name.split(',')[0]}

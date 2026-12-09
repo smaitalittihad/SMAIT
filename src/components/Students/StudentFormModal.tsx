@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import { Student } from '../../types';
+import { ProfilePhotoControl } from '../common/ProfilePhotoControl';
 import { X, UserPlus, Save, GraduationCap } from 'lucide-react';
 
 interface StudentFormModalProps {
@@ -19,6 +20,7 @@ export function StudentFormModal({ student, classes, onSave, onClose }: StudentF
     parentName: student?.parentName || '',
     parentPhone: student?.parentPhone || '',
     address: student?.address || '',
+    photoUrl: student?.photoUrl || '',
     status: (student?.status || 'aktif') as Student['status'],
     graduationYear: student?.graduationYear || String(new Date().getFullYear()),
     graduationNote: student?.graduationNote || '',
@@ -37,6 +39,7 @@ export function StudentFormModal({ student, classes, onSave, onClose }: StudentF
         parentName: student.parentName,
         parentPhone: student.parentPhone,
         address: student.address || '',
+        photoUrl: student.photoUrl || '',
         status: student.status,
         graduationYear: student.graduationYear || String(new Date().getFullYear()),
         graduationNote: student.graduationNote || '',
@@ -76,6 +79,7 @@ export function StudentFormModal({ student, classes, onSave, onClose }: StudentF
       parentName: formData.parentName.trim(),
       parentPhone: formData.parentPhone.trim(),
       address: formData.address.trim(),
+      photoUrl: formData.photoUrl,
       status: formData.status,
       graduationYear: isLulus
         ? formData.graduationYear.trim() || String(new Date().getFullYear())
@@ -109,6 +113,21 @@ export function StudentFormModal({ student, classes, onSave, onClose }: StudentF
 
         {/* Form Body */}
         <form onSubmit={handleSubmit} className="p-6 space-y-4 max-h-[80vh] overflow-y-auto">
+          <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200 space-y-2">
+            <label className="block text-xs font-semibold text-slate-700">
+              Foto Profil Siswa (Opsional)
+            </label>
+            <ProfilePhotoControl
+              compact
+              photoUrl={formData.photoUrl}
+              alt={formData.name || 'Foto Siswa'}
+              helperText="Kosongkan jika belum ada foto. Bisa diisi atau diubah oleh siswa maupun admin."
+              onChangePhoto={(nextUrl) =>
+                setFormData((prev) => ({ ...prev, photoUrl: nextUrl }))
+              }
+            />
+          </div>
+
           <div className="grid grid-cols-2 gap-3">
             <div>
               <label className="block text-xs font-semibold text-slate-700 mb-1">

@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import { ExamSubject, Teacher } from '../../types';
+import { ProfilePhotoControl } from '../common/ProfilePhotoControl';
 import { Briefcase, Plus, ShieldCheck, X } from 'lucide-react';
 
 interface TeacherFormModalProps {
@@ -48,6 +49,7 @@ export function TeacherFormModal({
   const [phone, setPhone] = useState(teacher?.phone || '');
   const [email, setEmail] = useState(teacher?.email || '');
   const [address, setAddress] = useState(teacher?.address || '');
+  const [photoUrl, setPhotoUrl] = useState(teacher?.photoUrl || '');
   const [status, setStatus] = useState<Teacher['status']>(teacher?.status || 'aktif');
   const [adminApprovalStatus, setAdminApprovalStatus] = useState<
     'none' | 'pending' | 'approved' | 'rejected'
@@ -111,6 +113,7 @@ export function TeacherFormModal({
       phone: phone.trim() || '-',
       email: email.trim() || undefined,
       address: address.trim() || undefined,
+      photoUrl,
       status,
       isAdmin: adminApprovalStatus === 'approved',
       adminApprovalStatus,
@@ -139,6 +142,19 @@ export function TeacherFormModal({
 
         {/* Form Body */}
         <form onSubmit={handleSubmit} className="p-6 space-y-4 overflow-y-auto">
+          <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200 space-y-2">
+            <label className="block text-xs font-semibold text-slate-700">
+              Foto Profil Guru (Opsional)
+            </label>
+            <ProfilePhotoControl
+              compact
+              photoUrl={photoUrl}
+              alt={name || 'Foto Guru'}
+              helperText="Kosongkan jika belum ada foto. Guru juga bisa mengunggah fotonya sendiri di Portal Guru."
+              onChangePhoto={(nextUrl) => setPhotoUrl(nextUrl)}
+            />
+          </div>
+
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
             <div>
               <label className="block text-xs font-semibold text-slate-700 mb-1">

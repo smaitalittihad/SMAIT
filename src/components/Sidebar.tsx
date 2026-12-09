@@ -13,6 +13,7 @@ import {
   mergeWithDefaultMenuOrder,
   sortMenuItemsByOrder,
 } from '../utils/permissions';
+import { hasUploadedPhoto } from '../utils/imageUtils';
 import {
   LayoutDashboard,
   QrCode,
@@ -69,6 +70,7 @@ interface SidebarProps {
   liveExamAlertsCount?: number;
   menuOrder?: string[];
   onSaveMenuOrder?: (nextOrder: string[]) => Promise<void> | void;
+  profilePhotoUrl?: string;
 }
 
 export function Sidebar({
@@ -91,6 +93,7 @@ export function Sidebar({
   liveExamAlertsCount = 0,
   menuOrder,
   onSaveMenuOrder,
+  profilePhotoUrl,
 }: SidebarProps) {
   const isSuperAdmin = currentUser.role === 'super_admin';
   const [isReordering, setIsReordering] = useState(false);
@@ -116,6 +119,13 @@ export function Sidebar({
       label: 'Dashboard Siswa',
       icon: <GraduationCap className="w-4 h-4 text-amber-400" />,
       badge: currentUser.assignedClassId || undefined,
+      superAdminOnly: false,
+    },
+    {
+      id: 'profil_siswa',
+      label: 'Edit Profil Siswa',
+      icon: <UserCog className="w-4 h-4 text-emerald-400" />,
+      badge: 'Profil',
       superAdminOnly: false,
     },
     {
@@ -325,13 +335,14 @@ export function Sidebar({
     if (currentUser.role === 'siswa') {
       return (
         (item.id === 'dashboard_siswa' ||
+          item.id === 'profil_siswa' ||
           item.id === 'ujian' ||
           item.id === 'ranking_semester' ||
           item.id === 'rekap_mapel') &&
         allowedMenus.has(item.id)
       );
     }
-    if (item.id === 'dashboard_siswa') {
+    if (item.id === 'dashboard_siswa' || item.id === 'profil_siswa') {
       return false;
     }
     if (item.id === 'dashboard_guru') {
@@ -660,9 +671,35 @@ export function Sidebar({
         {/* Bottom User Card in Sidebar */}
         <div className="p-3 border-t border-slate-800 bg-slate-950/40">
           <div className="p-2.5 rounded-xl bg-slate-900 border border-slate-800 flex items-center gap-2.5">
-            <div className="w-8 h-8 rounded-lg bg-emerald-700 text-white font-bold text-xs flex items-center justify-center flex-shrink-0">
-              {currentUser.name.charAt(0)}
-            </div>
+            {currentUser.role === 'siswa' || Boolean(currentUser.teacherId) ? (
+              <div
+                className={`w-8 h-8 rounded-lg overflow-hidden flex items-center justify-center flex-shrink-0 ${
+                  hasUploadedPhoto(profilePhotoUrl)
+                    ? 'border border-slate-700 bg-slate-800'
+                    : 'border border-dashed border-slate-600 bg-slate-950'
+                }`}
+              >
+                {hasUploadedPhoto(profilePhotoUrl) ? (
+                  <img
+                    src={profilePhotoUrl}
+                    alt={currentUser.name}
+                    className="w-full h-full object-cover"
+                  />
+                ) : null}
+              </div>
+            ) : (
+              <div className="w-8 h-8 rounded-lg bg-emerald-700 text-white font-bold text-xs flex items-center justify-center flex-shrink-0 overflow-hidden">
+                {hasUploadedPhoto(profilePhotoUrl) ? (
+                  <img
+                    src={profilePhotoUrl}
+                    alt={currentUser.name}
+                    className="w-full h-full object-cover"
+                  />
+                ) : (
+                  currentUser.name.charAt(0)
+                )}
+              </div>
+            )}
             <div className="overflow-hidden">
               <p className="text-xs font-bold text-white truncate">{currentUser.name}</p>
               <p className="text-[10px] text-amber-400 font-medium capitalize truncate">

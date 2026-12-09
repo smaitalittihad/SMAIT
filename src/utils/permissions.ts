@@ -34,12 +34,18 @@ export const STUDENT_MENU_OPTIONS: AdminMenuOption[] = [
     description:
       'Syarat centang Super Admin: siswa hanya melihat rekap individu setelah menekan nama mapel.',
   },
+  {
+    id: 'profil_siswa',
+    label: 'Edit Profil & Password Siswa',
+    description: 'Edit biodata pribadi siswa (sesuai izin Super Admin) dan ubah password akun.',
+  },
 ];
 
 export const DEFAULT_STUDENT_MENUS: string[] = [
   'dashboard_siswa',
   'ujian',
   'ranking_semester',
+  'profil_siswa',
 ];
 
 /**
@@ -306,6 +312,7 @@ export interface SidebarMenuMeta {
 
 export const ALL_SIDEBAR_MENU_META: SidebarMenuMeta[] = [
   { id: 'dashboard_siswa', label: 'Dashboard Siswa', group: 'Siswa' },
+  { id: 'profil_siswa', label: 'Edit Profil Siswa', group: 'Siswa' },
   { id: 'dashboard_guru', label: 'Dashboard Guru', group: 'Guru' },
   { id: 'presensi_mapel', label: 'Presensi Mata Pelajaran', group: 'Guru' },
   { id: 'rekap_mapel', label: 'Rekap Presensi Mapel', group: 'Guru' },

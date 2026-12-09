@@ -5,6 +5,7 @@ export const PRESENCE_STALE_MS = 45_000;
 export const TAB_DISPLAY_LABELS: Record<string, string> = {
   dashboard: 'Dashboard & Monitoring',
   dashboard_siswa: 'Dashboard Siswa',
+  profil_siswa: 'Edit Profil Siswa',
   dashboard_guru: 'Dashboard Guru',
   presensi_mapel: 'Presensi Mata Pelajaran',
   rekap_mapel: 'Rekap Presensi Mapel',

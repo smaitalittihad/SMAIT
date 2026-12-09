@@ -14,6 +14,7 @@
         "parentName": { "type": "string", "maxLength": 150 },
         "parentPhone": { "type": "string", "maxLength": 30 },
         "address": { "type": "string", "maxLength": 300 },
+        "photoUrl": { "type": "string" },
         "qrCodeData": { "type": "string", "maxLength": 120 },
         "status": { "type": "string", "enum": ["aktif", "nonaktif", "mutasi", "lulus"] },
         "graduationYear": { "type": "string", "maxLength": 30 },

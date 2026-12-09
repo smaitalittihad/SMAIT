@@ -8,6 +8,8 @@ import {
 import { hashPassword } from '../../services/crypto';
 import { PRESENCE_STALE_MS } from '../../utils/presence';
 import { DEFAULT_STUDENT_MENUS, STUDENT_MENU_OPTIONS } from '../../utils/permissions';
+import { hasUploadedPhoto } from '../../utils/imageUtils';
+import { ProfilePhotoControl } from '../common/ProfilePhotoControl';
 import {
   UserCog,
   Key,
@@ -20,6 +22,7 @@ import {
   Users,
   Radio,
   SlidersHorizontal,
+  Camera,
 } from 'lucide-react';
 
 interface StudentAccountManagerViewProps {
@@ -29,6 +32,7 @@ interface StudentAccountManagerViewProps {
   isSuperAdmin: boolean;
   onSaveStudentAccount: (account: StudentAccountRecord) => Promise<void>;
   onSavePortalConfig: (config: StudentPortalConfig) => Promise<void>;
+  onUpdateStudent: (studentId: string, updates: Partial<Student>) => Promise<void> | void;
 }
 
 const EDITABLE_FIELD_OPTIONS: { key: StudentEditableField; label: string; desc: string }[] = [
@@ -67,12 +71,14 @@ export function StudentAccountManagerView({
   isSuperAdmin,
   onSaveStudentAccount,
   onSavePortalConfig,
+  onUpdateStudent,
 }: StudentAccountManagerViewProps) {
   const [classFilter, setClassFilter] = useState<string>('all');
   const [statusFilter, setStatusFilter] = useState<'all' | 'online'>('all');
   const [searchQuery, setSearchQuery] = useState('');
   const [editingPwStudentId, setEditingPwStudentId] = useState<string | null>(null);
   const [editingMenusStudentId, setEditingMenusStudentId] = useState<string | null>(null);
+  const [editingPhotoStudentId, setEditingPhotoStudentId] = useState<string | null>(null);
   const [newPasswordInput, setNewPasswordInput] = useState('');
   const [isSaving, setIsSaving] = useState(false);
   const [feedback, setFeedback] = useState<string | null>(null);
@@ -336,7 +342,7 @@ export function StudentAccountManagerView({
           </div>
         </div>
 
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
           {STUDENT_MENU_OPTIONS.map((opt) => {
             const checked = globalStudentMenus.includes(opt.id);
             const lockedByRole = opt.id === 'rekap_mapel' && !isSuperAdmin;
@@ -495,17 +501,34 @@ export function StudentAccountManagerView({
                 const online = onlineStudentIds.has(student.id);
                 const isEditingPw = editingPwStudentId === student.id;
                 const isEditingMenus = editingMenusStudentId === student.id;
+                const isEditingPhoto = editingPhotoStudentId === student.id;
                 const hasCustomMenus = Array.isArray(acc?.allowedMenus);
                 const effectiveStudentMenus = hasCustomMenus
                   ? (acc?.allowedMenus as string[])
                   : globalStudentMenus;
+                const hasPhoto = hasUploadedPhoto(student.photoUrl);
 
                 return (
                   <React.Fragment key={student.id}>
                     <tr className="hover:bg-slate-50">
                       <td className="py-2.5 px-4 text-center font-mono text-slate-400">{idx + 1}</td>
                       <td className="py-2.5 px-3">
-                        <div className="flex items-center gap-2">
+                        <div className="flex items-center gap-2.5">
+                          <div
+                            className={`w-9 h-9 rounded-xl overflow-hidden shrink-0 ${
+                              hasPhoto
+                                ? 'border border-slate-200 bg-white'
+                                : 'border border-dashed border-slate-300 bg-slate-50'
+                            }`}
+                          >
+                            {hasPhoto ? (
+                              <img
+                                src={student.photoUrl}
+                                alt={student.name}
+                                className="w-full h-full object-cover"
+                              />
+                            ) : null}
+                          </div>
                           <span
                             className={`w-2.5 h-2.5 rounded-full shrink-0 ${
                               online ? 'bg-emerald-500 animate-pulse' : 'bg-slate-300'
@@ -573,6 +596,24 @@ export function StudentAccountManagerView({
                             type="button"
                             onClick={() => {
                               setEditingPwStudentId(null);
+                              setEditingMenusStudentId(null);
+                              setEditingPhotoStudentId(isEditingPhoto ? null : student.id);
+                            }}
+                            className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg font-bold text-[11px] cursor-pointer ${
+                              isEditingPhoto
+                                ? 'bg-emerald-700 text-white'
+                                : 'bg-slate-100 hover:bg-emerald-50 text-slate-800 border border-slate-200'
+                            }`}
+                          >
+                            <Camera className="w-3 h-3" />
+                            <span>{hasPhoto ? 'Edit Foto' : 'Upload Foto'}</span>
+                          </button>
+
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setEditingPwStudentId(null);
+                              setEditingPhotoStudentId(null);
                               setEditingMenusStudentId(isEditingMenus ? null : student.id);
                             }}
                             className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg font-bold text-[11px] cursor-pointer ${
@@ -589,6 +630,7 @@ export function StudentAccountManagerView({
                             type="button"
                             onClick={() => {
                               setEditingMenusStudentId(null);
+                              setEditingPhotoStudentId(null);
                               setEditingPwStudentId(isEditingPw ? null : student.id);
                               setNewPasswordInput('');
                             }}
@@ -613,6 +655,38 @@ export function StudentAccountManagerView({
                         </div>
                       </td>
                     </tr>
+
+                    {isEditingPhoto && (
+                      <tr className="bg-emerald-50/70">
+                        <td colSpan={7} className="px-4 py-3.5">
+                          <div className="flex flex-wrap items-center justify-between gap-2 mb-2.5">
+                            <span className="text-xs font-bold text-emerald-950">
+                              Kelola Foto Profil Siswa: {student.name} ({student.classId})
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => setEditingPhotoStudentId(null)}
+                              className="px-2.5 py-1 rounded-lg bg-white border border-slate-200 text-[11px] font-semibold text-slate-600 cursor-pointer"
+                            >
+                              Tutup
+                            </button>
+                          </div>
+                          <ProfilePhotoControl
+                            photoUrl={student.photoUrl}
+                            alt={student.name}
+                            helperText="Admin dapat mengunggah, mengganti, atau menghapus foto profil siswa ini. Kosong jika belum diunggah."
+                            onChangePhoto={async (nextUrl) => {
+                              await onUpdateStudent(student.id, { photoUrl: nextUrl });
+                              showToast(
+                                nextUrl
+                                  ? `Foto profil ${student.name} berhasil diperbarui.`
+                                  : `Foto profil ${student.name} berhasil dihapus.`
+                              );
+                            }}
+                          />
+                        </td>
+                      </tr>
+                    )}
 
                     {isEditingMenus && (
                       <tr className="bg-emerald-50/70">

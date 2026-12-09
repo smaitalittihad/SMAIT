@@ -12,6 +12,7 @@ import {
 import { ExportService } from '../../services/exportService';
 import { isStudentAccountOnline } from '../StudentPortal/StudentAccountManagerView';
 import { PRESENCE_STALE_MS, getTabDisplayLabel } from '../../utils/presence';
+import { hasUploadedPhoto } from '../../utils/imageUtils';
 import { StudentFormModal } from './StudentFormModal';
 import { BulkImportModal } from './BulkImportModal';
 import { StudentIdCardModal } from '../Scanner/StudentIdCardModal';
@@ -784,8 +785,20 @@ export function StudentList({
                   </td>
                   <td className="py-3 px-4">
                     <div className="flex items-center gap-2.5">
-                      <div className="w-9 h-9 rounded-xl bg-emerald-100 text-emerald-800 flex items-center justify-center font-bold text-xs flex-shrink-0">
-                        {student.name.charAt(0)}
+                      <div
+                        className={`w-9 h-9 rounded-xl overflow-hidden flex items-center justify-center flex-shrink-0 ${
+                          hasUploadedPhoto(student.photoUrl)
+                            ? 'border border-slate-200 bg-white'
+                            : 'border border-dashed border-slate-300 bg-slate-50'
+                        }`}
+                      >
+                        {hasUploadedPhoto(student.photoUrl) ? (
+                          <img
+                            src={student.photoUrl}
+                            alt={student.name}
+                            className="w-full h-full object-cover"
+                          />
+                        ) : null}
                       </div>
                       <div>
                         <p className="font-bold text-slate-900 leading-tight">{student.name}</p>

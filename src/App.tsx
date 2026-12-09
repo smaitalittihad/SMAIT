@@ -100,6 +100,7 @@ import { TeacherManagerView } from './components/Teachers/TeacherManagerView';
 import { TeacherDashboardView } from './components/Teachers/TeacherDashboardView';
 import { TeacherSubjectAttendanceView } from './components/Teachers/TeacherSubjectAttendanceView';
 import { StudentSubjectRecapView } from './components/StudentPortal/StudentSubjectRecapView';
+import { StudentProfileView } from './components/StudentPortal/StudentProfileView';
 
 const DEFAULT_ORGANIZATIONS: StudentOrganization[] = [
   {
@@ -189,6 +190,10 @@ export default function App() {
   currentUserRef.current = currentUser;
   const usersRef = useRef<User[]>(users);
   usersRef.current = users;
+  const studentsRef = useRef<Student[]>(students);
+  studentsRef.current = students;
+  const teachersRef = useRef<Teacher[]>(teachers);
+  teachersRef.current = teachers;
   const studentAccountsRef = useRef<Record<string, StudentAccountRecord>>(studentAccounts);
   studentAccountsRef.current = studentAccounts;
   const studentPortalConfigRef = useRef<StudentPortalConfig>(studentPortalConfig);
@@ -1338,6 +1343,16 @@ export default function App() {
   }, []);
 
   const handleUpdateStudent = useCallback((id: string, data: Partial<Student>) => {
+    const existing = studentsRef.current.find((s) => s.id === id);
+    if (existing) {
+      const updated: Student = { ...existing, ...data };
+      if (data.nis !== undefined || data.nisn !== undefined) {
+        updated.qrCodeData = updated.nis.trim();
+      }
+      setStudents((prev) => prev.map((s) => (s.id === id ? updated : s)));
+      FirestoreService.saveStudent(updated).catch(console.warn);
+      return;
+    }
     setStudents((prev) =>
       prev.map((s) => {
         if (s.id === id) {
@@ -1803,27 +1818,20 @@ export default function App() {
   );
 
   const handleUpdateTeacher = useCallback(async (id: string, data: Partial<Teacher>) => {
-    let savedObj: Teacher | undefined;
-    setTeachers((prev) =>
-      prev.map((t) => {
-        if (t.id !== id) return t;
-        const updated: Teacher = {
-          ...t,
-          ...data,
-          ...(data.badgeNumber !== undefined
-            ? {
-                badgeNumber: data.badgeNumber.trim(),
-                qrCodeData: data.badgeNumber.trim(),
-              }
-            : {}),
-        };
-        savedObj = updated;
-        return updated;
-      })
-    );
-    if (savedObj) {
-      await FirestoreService.saveTeacher(savedObj).catch(console.warn);
-    }
+    const existing = teachersRef.current.find((t) => t.id === id);
+    if (!existing) return;
+    const updated: Teacher = {
+      ...existing,
+      ...data,
+      ...(data.badgeNumber !== undefined
+        ? {
+            badgeNumber: data.badgeNumber.trim(),
+            qrCodeData: data.badgeNumber.trim(),
+          }
+        : {}),
+    };
+    setTeachers((prev) => prev.map((t) => (t.id === id ? updated : t)));
+    await FirestoreService.saveTeacher(updated).catch(console.warn);
   }, []);
 
   const handleBulkUpdateTeachers = useCallback(
@@ -1971,6 +1979,9 @@ export default function App() {
       if (allowedSet.has('address') && updates.address !== undefined) {
         safeUpdates.address = updates.address;
       }
+      if (updates.photoUrl !== undefined) {
+        safeUpdates.photoUrl = updates.photoUrl;
+      }
       if (Object.keys(safeUpdates).length === 0) return;
       await handleUpdateTeacher(teacherId, safeUpdates);
     },
@@ -2101,6 +2112,9 @@ export default function App() {
       }
       if (allowedSet.has('address') && updates.address !== undefined) {
         safeUpdates.address = updates.address;
+      }
+      if (updates.photoUrl !== undefined) {
+        safeUpdates.photoUrl = updates.photoUrl;
       }
       if (Object.keys(safeUpdates).length === 0) return;
       handleUpdateStudent(studentId, safeUpdates);
@@ -2580,6 +2594,10 @@ export default function App() {
   }, []);
 
   const isSuperAdmin = currentUser?.role === 'super_admin';
+  const currentStudent =
+    currentUser?.role === 'siswa' && currentUser.studentId
+      ? students.find((s) => s.id === currentUser.studentId) || null
+      : null;
   const currentStudentAccount =
     currentUser?.role === 'siswa' && currentUser.studentId
       ? studentAccounts[currentUser.studentId]
@@ -2592,6 +2610,12 @@ export default function App() {
     currentUser?.teacherId
       ? teacherAccounts[currentUser.teacherId]
       : undefined;
+  const currentProfilePhotoUrl =
+    currentUser?.role === 'siswa'
+      ? currentStudent?.photoUrl
+      : currentUser?.teacherId
+      ? currentTeacher?.photoUrl
+      : currentUser?.avatar;
   const allowedMenus = getUserAllowedMenus(
     currentUser,
     studentPortalConfig,
@@ -2600,7 +2624,9 @@ export default function App() {
     currentTeacherAccount
   );
   const canAccessTab = (tab: string): boolean => {
-    if (isSuperAdmin) return tab !== 'dashboard_siswa' && tab !== 'dashboard_guru';
+    if (isSuperAdmin) {
+      return tab !== 'dashboard_siswa' && tab !== 'dashboard_guru' && tab !== 'profil_siswa';
+    }
     if (tab === 'ujian_rekap') {
       return allowedMenus.has('ujian_pantau');
     }
@@ -3234,6 +3260,7 @@ export default function App() {
         onOpenExamSettings={() => setCurrentTab('pengaturan_ujian')}
         onLogout={handleLogout}
         canScan={canAccessTab('scanner')}
+        profilePhotoUrl={currentProfilePhotoUrl}
       />
 
       {/* Super Admin Real-Time Supervision Popup Banner */}
@@ -3351,6 +3378,7 @@ export default function App() {
           }
           menuOrder={menuOrderConfig.menuOrder}
           onSaveMenuOrder={isSuperAdmin ? handleSaveMenuOrder : undefined}
+          profilePhotoUrl={currentProfilePhotoUrl}
         />
 
         {/* Main Content Area */}
@@ -3388,8 +3416,6 @@ export default function App() {
               }
               semesterRanks={semesterRanks}
               schoolClasses={schoolClasses}
-              onChangePassword={handleStudentChangePassword}
-              onUpdateOwnProfile={handleStudentUpdateOwnProfile}
               onOpenExam={canAccessTab('ujian') ? () => setCurrentTab('ujian') : undefined}
               onOpenRanking={
                 canAccessTab('ranking_semester')
@@ -3399,6 +3425,21 @@ export default function App() {
               onOpenSubjectRecap={
                 canAccessTab('rekap_mapel') ? () => setCurrentTab('rekap_mapel') : undefined
               }
+              onOpenProfile={
+                canAccessTab('profil_siswa') ? () => setCurrentTab('profil_siswa') : undefined
+              }
+            />
+          )}
+
+          {effectiveTab === 'profil_siswa' && canAccessTab('profil_siswa') && (
+            <StudentProfileView
+              student={students.find((s) => s.id === currentUser.studentId) || null}
+              studentAccount={
+                currentUser.studentId ? studentAccounts[currentUser.studentId] : undefined
+              }
+              portalConfig={studentPortalConfig}
+              onChangePassword={handleStudentChangePassword}
+              onUpdateOwnProfile={handleStudentUpdateOwnProfile}
             />
           )}
 
@@ -3761,6 +3802,7 @@ export default function App() {
               isSuperAdmin={isSuperAdmin}
               onSaveStudentAccount={handleSaveStudentAccount}
               onSavePortalConfig={handleSaveStudentPortalConfig}
+              onUpdateStudent={handleUpdateStudent}
             />
           )}
 

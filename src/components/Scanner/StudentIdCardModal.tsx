@@ -10,6 +10,7 @@ import {
 import { QrCodeView } from '../common/QrCodeView';
 import { BarcodeView } from '../common/BarcodeView';
 import { SchoolLogo } from '../common/SchoolLogo';
+import { hasUploadedPhoto } from '../../utils/imageUtils';
 import {
   X,
   Printer,
@@ -338,12 +339,10 @@ export function StudentIdCardModal({ student, letterhead, onClose }: StudentIdCa
               {vis.photo ? (
                 <div className="relative mb-3">
                   <div className="w-24 h-24 rounded-full p-1 bg-gradient-to-tr from-amber-400 to-emerald-400 shadow-lg">
-                    <div className="w-full h-full rounded-full bg-emerald-950 overflow-hidden flex items-center justify-center text-emerald-300 font-bold text-2xl">
-                      {student.photoUrl ? (
+                    <div className="w-full h-full rounded-full bg-emerald-950 overflow-hidden flex items-center justify-center">
+                      {hasUploadedPhoto(student.photoUrl) ? (
                         <img src={student.photoUrl} alt={student.name} className="w-full h-full object-cover" />
-                      ) : (
-                        <span>{student.name.charAt(0)}</span>
-                      )}
+                      ) : null}
                     </div>
                   </div>
                   {vis.classBadge && (

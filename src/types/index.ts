@@ -303,6 +303,7 @@ export interface Teacher {
   phone: string;
   email?: string;
   address?: string;
+  photoUrl?: string;
   qrCodeData: string; // badgeNumber.trim()
   status: 'aktif' | 'nonaktif' | 'pindah' | 'pensiun';
   isAdmin?: boolean;

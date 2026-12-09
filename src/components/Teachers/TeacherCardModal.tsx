@@ -10,6 +10,7 @@ import {
 import { QrCodeView } from '../common/QrCodeView';
 import { BarcodeView } from '../common/BarcodeView';
 import { SchoolLogo } from '../common/SchoolLogo';
+import { hasUploadedPhoto } from '../../utils/imageUtils';
 import {
   X,
   Printer,
@@ -277,16 +278,35 @@ export function TeacherCardModal({ teacher, letterhead, onClose }: TeacherCardMo
                   )}
 
                   <div className="min-w-0 flex-1 space-y-1">
-                    {vis.subjectsBadge && (
-                      <span className="inline-block px-2 py-0.5 rounded-md bg-emerald-100 text-emerald-900 text-[10px] font-extrabold max-w-full truncate">
-                        {subjectSummary}
-                      </span>
-                    )}
-                    {vis.teacherName && (
-                      <h4 className="text-sm font-extrabold text-slate-900 leading-tight">
-                        {teacher.name}
-                      </h4>
-                    )}
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="min-w-0 flex-1 space-y-1">
+                        {vis.subjectsBadge && (
+                          <span className="inline-block px-2 py-0.5 rounded-md bg-emerald-100 text-emerald-900 text-[10px] font-extrabold max-w-full truncate">
+                            {subjectSummary}
+                          </span>
+                        )}
+                        {vis.teacherName && (
+                          <h4 className="text-sm font-extrabold text-slate-900 leading-tight">
+                            {teacher.name}
+                          </h4>
+                        )}
+                      </div>
+                      <div
+                        className={`w-11 h-12 rounded-lg overflow-hidden shrink-0 ${
+                          hasUploadedPhoto(teacher.photoUrl)
+                            ? 'border border-slate-200 bg-white'
+                            : 'border border-dashed border-slate-300 bg-slate-50'
+                        }`}
+                      >
+                        {hasUploadedPhoto(teacher.photoUrl) ? (
+                          <img
+                            src={teacher.photoUrl}
+                            alt={teacher.name}
+                            className="w-full h-full object-cover"
+                          />
+                        ) : null}
+                      </div>
+                    </div>
                     <div className="text-[11px] text-slate-600 space-y-0.5">
                       {vis.badgeNumber && (
                         <p>

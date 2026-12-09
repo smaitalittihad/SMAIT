@@ -8,8 +8,10 @@ import {
   User,
 } from '../../types';
 import { hashPassword } from '../../services/crypto';
+import { hasUploadedPhoto } from '../../utils/imageUtils';
 import { QrCodeView } from '../common/QrCodeView';
 import { BarcodeView } from '../common/BarcodeView';
+import { ProfilePhotoControl } from '../common/ProfilePhotoControl';
 import {
   Briefcase,
   BookMarked,
@@ -24,6 +26,7 @@ import {
   Clock,
   Sparkles,
   LayoutDashboard,
+  Camera,
 } from 'lucide-react';
 
 interface TeacherDashboardViewProps {
@@ -81,6 +84,7 @@ export function TeacherDashboardView({
   const [formEmail, setFormEmail] = useState(teacher?.email || '');
   const [formAddress, setFormAddress] = useState(teacher?.address || '');
   const [profileMsg, setProfileMsg] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
+  const [photoMsg, setPhotoMsg] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
   const [isSavingProfile, setIsSavingProfile] = useState(false);
   const [isRequestingAdmin, setIsRequestingAdmin] = useState(false);
 
@@ -209,12 +213,29 @@ export function TeacherDashboardView({
     <div className="space-y-6">
       {/* Banner */}
       <div className="bg-gradient-to-br from-emerald-900 via-emerald-800 to-teal-950 text-white p-6 rounded-3xl shadow-lg border border-emerald-700/60 flex flex-col lg:flex-row lg:items-center justify-between gap-5">
-        <div className="space-y-2">
-          <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-white/10 border border-white/20 text-xs font-bold text-amber-300">
-            <Briefcase className="w-3.5 h-3.5" />
-            <span>Portal Guru Terpadu · Login No Badge</span>
+        <div className="flex items-start gap-4">
+          <div
+            className={`w-16 h-16 rounded-2xl overflow-hidden flex items-center justify-center shrink-0 mt-0.5 ${
+              hasUploadedPhoto(teacher.photoUrl)
+                ? 'bg-white/15 border border-white/25'
+                : 'bg-white/10 border border-dashed border-white/30'
+            }`}
+          >
+            {hasUploadedPhoto(teacher.photoUrl) ? (
+              <img
+                src={teacher.photoUrl}
+                alt={teacher.name}
+                className="w-full h-full object-cover"
+              />
+            ) : null}
           </div>
-          <h2 className="text-2xl font-black tracking-tight">{teacher.name}</h2>
+
+          <div className="space-y-2">
+            <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-white/10 border border-white/20 text-xs font-bold text-amber-300">
+              <Briefcase className="w-3.5 h-3.5" />
+              <span>Portal Guru Terpadu · Login No Badge</span>
+            </div>
+            <h2 className="text-2xl font-black tracking-tight">{teacher.name}</h2>
           <div className="flex flex-wrap items-center gap-2 text-xs text-emerald-100">
             <span className="font-mono bg-white/15 px-2.5 py-0.5 rounded-md font-bold">
               No Badge: {teacher.badgeNumber}
@@ -251,6 +272,7 @@ export function TeacherDashboardView({
                 Belum ditetapkan oleh Admin
               </span>
             )}
+          </div>
           </div>
         </div>
 
@@ -455,6 +477,55 @@ export function TeacherDashboardView({
             </button>
           </form>
         </div>
+      </div>
+
+      {/* Foto Profil Guru (Upload Mandiri) */}
+      <div className="bg-white p-5 rounded-2xl border border-slate-200/80 shadow-sm space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <Camera className="w-4 h-4 text-emerald-700" />
+            <h3 className="text-sm font-extrabold text-slate-900">Foto Profil Guru</h3>
+          </div>
+          <span className="text-[11px] font-semibold text-slate-500">
+            {hasUploadedPhoto(teacher.photoUrl) ? 'Foto terpasang' : 'Belum ada foto'}
+          </span>
+        </div>
+
+        {photoMsg && (
+          <div
+            className={`p-3 rounded-xl text-xs font-semibold flex items-center gap-2 border ${
+              photoMsg.type === 'ok'
+                ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                : 'bg-rose-50 text-rose-700 border-rose-200'
+            }`}
+          >
+            <CheckCircle className="w-4 h-4 shrink-0" />
+            <span>{photoMsg.text}</span>
+          </div>
+        )}
+
+        <ProfilePhotoControl
+          photoUrl={teacher.photoUrl}
+          alt={teacher.name}
+          helperText="Unggah atau ganti foto profil Anda sendiri (JPG/PNG/WEBP). Jika belum diunggah, tampilan foto dibiarkan kosong."
+          onChangePhoto={async (nextPhotoUrl) => {
+            setPhotoMsg(null);
+            try {
+              await onUpdateOwnProfile(teacher.id, { photoUrl: nextPhotoUrl });
+              setPhotoMsg({
+                type: 'ok',
+                text: nextPhotoUrl
+                  ? 'Foto profil guru berhasil disimpan.'
+                  : 'Foto profil guru berhasil dihapus.',
+              });
+            } catch {
+              setPhotoMsg({
+                type: 'err',
+                text: 'Gagal memperbarui foto profil guru.',
+              });
+            }
+          }}
+        />
       </div>
 
       {/* Biodata Pribadi Guru */}

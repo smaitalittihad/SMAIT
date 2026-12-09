@@ -19,6 +19,7 @@ import {
 import { TeacherFormModal } from './TeacherFormModal';
 import { TeacherBulkImportModal } from './TeacherBulkImportModal';
 import { TeacherCardModal } from './TeacherCardModal';
+import { hasUploadedPhoto } from '../../utils/imageUtils';
 import {
   Briefcase,
   Search,
@@ -848,19 +849,38 @@ export function TeacherManagerView({
                           </td>
 
                           <td className="py-3 px-3">
-                            <div className="flex items-center gap-1.5">
-                              <span
-                                className={`w-2 h-2 rounded-full shrink-0 ${
-                                  isOnline ? 'bg-emerald-500' : 'bg-slate-300'
+                            <div className="flex items-center gap-2.5">
+                              <div
+                                className={`w-9 h-9 rounded-xl overflow-hidden shrink-0 ${
+                                  hasUploadedPhoto(t.photoUrl)
+                                    ? 'border border-slate-200 bg-white'
+                                    : 'border border-dashed border-slate-300 bg-slate-50'
                                 }`}
-                                title={isOnline ? 'Sedang Online' : 'Offline'}
-                              />
-                              <p className="font-bold text-slate-900">{t.name}</p>
+                              >
+                                {hasUploadedPhoto(t.photoUrl) ? (
+                                  <img
+                                    src={t.photoUrl}
+                                    alt={t.name}
+                                    className="w-full h-full object-cover"
+                                  />
+                                ) : null}
+                              </div>
+                              <div className="min-w-0">
+                                <div className="flex items-center gap-1.5">
+                                  <span
+                                    className={`w-2 h-2 rounded-full shrink-0 ${
+                                      isOnline ? 'bg-emerald-500' : 'bg-slate-300'
+                                    }`}
+                                    title={isOnline ? 'Sedang Online' : 'Offline'}
+                                  />
+                                  <p className="font-bold text-slate-900">{t.name}</p>
+                                </div>
+                                <p className="text-[11px] text-slate-500 mt-0.5">
+                                  {t.phone || '-'}
+                                  {t.email ? ` · ${t.email}` : ''}
+                                </p>
+                              </div>
                             </div>
-                            <p className="text-[11px] text-slate-500 mt-0.5">
-                              {t.phone || '-'}
-                              {t.email ? ` · ${t.email}` : ''}
-                            </p>
                           </td>
 
                           <td className="py-3 px-3 text-center">
@@ -1251,50 +1271,67 @@ export function TeacherManagerView({
                 return (
                   <div key={t.id} className="py-3.5 space-y-3">
                     <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
-                      <div className="space-y-1">
-                        <div className="flex flex-wrap items-center gap-2">
-                          <span
-                            className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold ${
-                              isOnline
-                                ? 'bg-emerald-100 text-emerald-800'
-                                : 'bg-slate-100 text-slate-500'
-                            }`}
-                          >
-                            <Radio className="w-3 h-3" />
-                            <span>{isOnline ? 'Online' : 'Offline'}</span>
-                          </span>
-                          <span className="font-bold text-sm text-slate-900">{t.name}</span>
-                          <span className="font-mono text-[11px] px-2 py-0.5 rounded bg-emerald-50 text-emerald-800 border border-emerald-200 font-bold">
-                            Badge: {t.badgeNumber}
-                          </span>
-                          <span
-                            className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
-                              acc?.isCustomPassword
-                                ? 'bg-sky-100 text-sky-800'
-                                : 'bg-slate-100 text-slate-600'
-                            }`}
-                          >
-                            {acc?.isCustomPassword
-                              ? 'Sandi Kustom'
-                              : `Sandi Default (${t.badgeNumber})`}
-                          </span>
-                          {isApprovedAdmin && (
-                            <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-indigo-100 text-indigo-800">
-                              Admin Disetujui
-                            </span>
-                          )}
+                      <div className="flex items-center gap-3">
+                        <div
+                          className={`w-10 h-10 rounded-xl overflow-hidden shrink-0 ${
+                            hasUploadedPhoto(t.photoUrl)
+                              ? 'border border-slate-200 bg-white'
+                              : 'border border-dashed border-slate-300 bg-slate-50'
+                          }`}
+                        >
+                          {hasUploadedPhoto(t.photoUrl) ? (
+                            <img
+                              src={t.photoUrl}
+                              alt={t.name}
+                              className="w-full h-full object-cover"
+                            />
+                          ) : null}
                         </div>
-                        <p className="text-[11px] text-slate-500">
-                          Mapel Pilihan Admin:{' '}
-                          <b className="text-slate-700">
-                            {(t.subjects || []).length > 0
-                              ? t.subjects!.join(', ')
-                              : 'Belum ditentukan'}
-                          </b>
-                          {isOnline && acc?.currentTabLabel
-                            ? ` · Tab: ${acc.currentTabLabel}`
-                            : ''}
-                        </p>
+                        <div className="space-y-1">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span
+                              className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold ${
+                                isOnline
+                                  ? 'bg-emerald-100 text-emerald-800'
+                                  : 'bg-slate-100 text-slate-500'
+                              }`}
+                            >
+                              <Radio className="w-3 h-3" />
+                              <span>{isOnline ? 'Online' : 'Offline'}</span>
+                            </span>
+                            <span className="font-bold text-sm text-slate-900">{t.name}</span>
+                            <span className="font-mono text-[11px] px-2 py-0.5 rounded bg-emerald-50 text-emerald-800 border border-emerald-200 font-bold">
+                              Badge: {t.badgeNumber}
+                            </span>
+                            <span
+                              className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
+                                acc?.isCustomPassword
+                                  ? 'bg-sky-100 text-sky-800'
+                                  : 'bg-slate-100 text-slate-600'
+                              }`}
+                            >
+                              {acc?.isCustomPassword
+                                ? 'Sandi Kustom'
+                                : `Sandi Default (${t.badgeNumber})`}
+                            </span>
+                            {isApprovedAdmin && (
+                              <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-indigo-100 text-indigo-800">
+                                Admin Disetujui
+                              </span>
+                            )}
+                          </div>
+                          <p className="text-[11px] text-slate-500">
+                            Mapel Pilihan Admin:{' '}
+                            <b className="text-slate-700">
+                              {(t.subjects || []).length > 0
+                                ? t.subjects!.join(', ')
+                                : 'Belum ditentukan'}
+                            </b>
+                            {isOnline && acc?.currentTabLabel
+                              ? ` · Tab: ${acc.currentTabLabel}`
+                              : ''}
+                          </p>
+                        </div>
                       </div>
 
                       <div className="flex flex-wrap items-center gap-1.5">
