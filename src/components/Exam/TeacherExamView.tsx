@@ -181,6 +181,18 @@ export function TeacherExamView({
     [teachers, currentUser.teacherId]
   );
 
+  const teacherIdentityIds = useMemo(() => {
+    const ids = new Set<string>([currentUser.id]);
+    if (currentUser.teacherId) {
+      ids.add(currentUser.teacherId);
+      ids.add(`tchacc-${currentUser.teacherId}`);
+      users.forEach((u) => {
+        if (u.teacherId === currentUser.teacherId) ids.add(u.id);
+      });
+    }
+    return ids;
+  }, [currentUser.id, currentUser.teacherId, users]);
+
   const assignedSubjectNames = useMemo(() => {
     if (isSuperAdmin) {
       return examSubjects.map((s) => s.name).filter(Boolean);
@@ -196,10 +208,10 @@ export function TeacherExamView({
       addName
     );
     examSubjects
-      .filter((s) => s.teacherUserIds.includes(currentUser.id))
+      .filter((s) => s.teacherUserIds.some((id) => teacherIdentityIds.has(id)))
       .forEach((s) => addName(s.name));
     return Array.from(set.values()).sort((a, b) => a.localeCompare(b));
-  }, [isSuperAdmin, currentTeacher, teachers, examSubjects, currentUser.id]);
+  }, [isSuperAdmin, currentTeacher, teachers, examSubjects, teacherIdentityIds]);
 
   const assignedSubjectNameSet = useMemo(
     () => new Set(assignedSubjectNames.map((n) => n.trim().toLowerCase())),
@@ -212,7 +224,7 @@ export function TeacherExamView({
     examSubjects
       .filter(
         (s) =>
-          s.teacherUserIds.includes(currentUser.id) ||
+          s.teacherUserIds.some((id) => teacherIdentityIds.has(id)) ||
           assignedSubjectNameSet.has((s.name || '').trim().toLowerCase())
       )
       .forEach((s) => {
@@ -232,7 +244,7 @@ export function TeacherExamView({
       }
     });
     return Array.from(byNorm.values()).sort((a, b) => a.name.localeCompare(b.name));
-  }, [examSubjects, isSuperAdmin, currentUser.id, assignedSubjectNameSet, assignedSubjectNames]);
+  }, [examSubjects, isSuperAdmin, currentUser.id, teacherIdentityIds, assignedSubjectNameSet, assignedSubjectNames]);
 
   const visibleExams = useMemo(
     () =>

@@ -158,6 +158,11 @@ export function RemedialExamView({
     if (isSuperAdmin) {
       return examSubjects.map((s) => s.name).filter(Boolean);
     }
+    const idSet = new Set<string>([currentUser.id]);
+    if (currentUser.teacherId) {
+      idSet.add(currentUser.teacherId);
+      idSet.add(`tchacc-${currentUser.teacherId}`);
+    }
     const set = new Map<string, string>();
     const addName = (raw?: string) => {
       const clean = (raw || '').trim();
@@ -169,10 +174,10 @@ export function RemedialExamView({
       addName
     );
     examSubjects
-      .filter((s) => s.teacherUserIds.includes(currentUser.id))
+      .filter((s) => s.teacherUserIds.some((id) => idSet.has(id)))
       .forEach((s) => addName(s.name));
     return Array.from(set.values()).sort((a, b) => a.localeCompare(b));
-  }, [isSuperAdmin, currentTeacher, teachers, examSubjects, currentUser.id]);
+  }, [isSuperAdmin, currentTeacher, teachers, examSubjects, currentUser.id, currentUser.teacherId]);
 
   const teacherAssignedNameSet = useMemo(
     () => new Set(teacherAssignedSubjectNames.map((n) => normalizeSubjectName(n))),

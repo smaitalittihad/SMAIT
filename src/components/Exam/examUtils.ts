@@ -616,37 +616,112 @@ function normalizeQuestionType(raw: unknown, options: string[], correctAnswer: s
   return 'esai';
 }
 
-function extractOptionsFromRaw(rawOpts: unknown, obj?: Record<string, unknown>): string[] {
-  if (Array.isArray(rawOpts)) {
-    return rawOpts.map((o) => String(o ?? '').trim()).filter(Boolean).slice(0, 5);
+function extractOptionText(raw: unknown): string {
+  if (raw === null || raw === undefined) return '';
+  if (typeof raw === 'string' || typeof raw === 'number' || typeof raw === 'boolean') {
+    return String(raw).trim();
   }
+  if (typeof raw === 'object') {
+    const rec = raw as Record<string, unknown>;
+    const candidate =
+      rec.text ??
+      rec.teks ??
+      rec.isi ??
+      rec.content ??
+      rec.value ??
+      rec.jawaban ??
+      rec.option ??
+      rec.opsi ??
+      rec.name ??
+      rec.title ??
+      rec.label;
+    if (candidate !== undefined && candidate !== null) {
+      return String(candidate).trim();
+    }
+  }
+  return '';
+}
+
+function isOptionMarkedCorrect(raw: unknown): boolean {
+  if (!raw || typeof raw !== 'object') return false;
+  const rec = raw as Record<string, unknown>;
+  return (
+    rec.isCorrect === true ||
+    rec.correct === true ||
+    rec.benar === true ||
+    rec.is_correct === true ||
+    rec.isAnswer === true ||
+    rec.is_answer === true
+  );
+}
+
+function extractOptionsFromRaw(
+  rawOpts: unknown,
+  obj?: Record<string, unknown>
+): { options: string[]; inferredCorrectFromObj?: string } {
+  if (Array.isArray(rawOpts)) {
+    const options: string[] = [];
+    let inferredCorrectFromObj: string | undefined;
+    rawOpts.slice(0, 5).forEach((item, idx) => {
+      const txt = extractOptionText(item);
+      if (!txt) return;
+      const optIdx = options.length;
+      options.push(txt);
+      if (!inferredCorrectFromObj && isOptionMarkedCorrect(item) && OPTION_LETTERS[optIdx]) {
+        inferredCorrectFromObj = OPTION_LETTERS[optIdx];
+      }
+      void idx;
+    });
+    return { options, inferredCorrectFromObj };
+  }
+
   if (rawOpts && typeof rawOpts === 'object') {
     const rec = rawOpts as Record<string, unknown>;
-    return ['A', 'B', 'C', 'D', 'E', 'a', 'b', 'c', 'd', 'e']
-      .map((k) => rec[k])
-      .filter((v, idx, arr) => v !== undefined && v !== null && String(v).trim() !== '' && idx < 5)
-      .map((v) => String(v).trim());
+    const ordered: string[] = [];
+    for (const letter of ['A', 'B', 'C', 'D', 'E']) {
+      const lower = letter.toLowerCase();
+      const val =
+        rec[letter] ??
+        rec[lower] ??
+        rec[`opsi${letter}`] ??
+        rec[`opsi_${letter}`] ??
+        rec[`opsi_${lower}`] ??
+        rec[`pilihan${letter}`] ??
+        rec[`pilihan_${letter}`] ??
+        rec[`pilihan_${lower}`];
+      const txt = extractOptionText(val);
+      if (txt) ordered.push(txt);
+    }
+    if (ordered.length > 0) return { options: ordered.slice(0, 5) };
+
+    const fallbackVals = Object.values(rec)
+      .map(extractOptionText)
+      .filter(Boolean)
+      .slice(0, 5);
+    return { options: fallbackVals };
   }
+
   if (obj) {
     const keys = [
-      ['opsiA', 'opsi_a', 'pilihanA', 'a', 'A'],
-      ['opsiB', 'opsi_b', 'pilihanB', 'b', 'B'],
-      ['opsiC', 'opsi_c', 'pilihanC', 'c', 'C'],
-      ['opsiD', 'opsi_d', 'pilihanD', 'd', 'D'],
-      ['opsiE', 'opsi_e', 'pilihanE', 'e', 'E'],
+      ['opsiA', 'opsi_A', 'opsi_a', 'pilihanA', 'pilihan_A', 'pilihan_a', 'optionA', 'option_A', 'option_a', 'optA', 'opt_a', 'jawabanA', 'jawaban_a', 'A', 'a'],
+      ['opsiB', 'opsi_B', 'opsi_b', 'pilihanB', 'pilihan_B', 'pilihan_b', 'optionB', 'option_B', 'option_b', 'optB', 'opt_b', 'jawabanB', 'jawaban_b', 'B', 'b'],
+      ['opsiC', 'opsi_C', 'opsi_c', 'pilihanC', 'pilihan_C', 'pilihan_c', 'optionC', 'option_C', 'option_c', 'optC', 'opt_c', 'jawabanC', 'jawaban_c', 'C', 'c'],
+      ['opsiD', 'opsi_D', 'opsi_d', 'pilihanD', 'pilihan_D', 'pilihan_d', 'optionD', 'option_D', 'option_d', 'optD', 'opt_d', 'jawabanD', 'jawaban_d', 'D', 'd'],
+      ['opsiE', 'opsi_E', 'opsi_e', 'pilihanE', 'pilihan_E', 'pilihan_e', 'optionE', 'option_E', 'option_e', 'optE', 'opt_e', 'jawabanE', 'jawaban_e', 'E', 'e'],
     ];
     const found: string[] = [];
     for (const group of keys) {
       for (const k of group) {
-        if (obj[k] !== undefined && String(obj[k]).trim() !== '') {
-          found.push(String(obj[k]).trim());
+        const txt = extractOptionText(obj[k]);
+        if (txt) {
+          found.push(txt);
           break;
         }
       }
     }
-    return found;
+    return { options: found };
   }
-  return [];
+  return { options: [] };
 }
 
 function normalizeCorrectAnswer(
@@ -654,22 +729,60 @@ function normalizeCorrectAnswer(
   rawKey: unknown,
   options: string[]
 ): string | undefined {
+  if (typeof rawKey === 'boolean') {
+    if (type === 'benar_salah') return rawKey ? 'Benar' : 'Salah';
+  }
   const key = String(rawKey ?? '').trim();
   if (type === 'esai') return undefined;
   if (type === 'benar_salah') {
     if (!key) return 'Benar';
-    return /^(s|salah|false|0)$/i.test(key) ? 'Salah' : 'Benar';
+    return /^(s|salah|false|0|f)$/i.test(key) ? 'Salah' : 'Benar';
   }
   if (type === 'isian') return key || undefined;
 
-  // PG: accept A-E letter, 0-4 index, or matching option text
+  // PG: accept A-E letter, 0-4 index (or '5' when 5 options), or matching option text
   if (!key) return 'A';
-  const letterMatch = key.match(/^([A-Ea-e])(?:[\.)].*)?$/);
+  const letterMatch = key.match(/^([A-Ea-e])(?:[\.):\-\s].*)?$/);
   if (letterMatch) return letterMatch[1].toUpperCase();
   if (/^[0-4]$/.test(key)) return OPTION_LETTERS[Number(key)] || 'A';
-  const byTextIdx = options.findIndex((o) => o.toLowerCase() === key.toLowerCase());
+  if (key === '5' && options.length >= 5) return 'E';
+
+  const stripOptPrefix = (s: string) => s.replace(/^[A-Ea-e][.)]\s*/, '').trim().toLowerCase();
+  const normKey = stripOptPrefix(key);
+  const byTextIdx = options.findIndex(
+    (o) => o.toLowerCase() === key.toLowerCase() || stripOptPrefix(o) === normKey
+  );
   if (byTextIdx >= 0 && OPTION_LETTERS[byTextIdx]) return OPTION_LETTERS[byTextIdx];
   return key.charAt(0).toUpperCase() || 'A';
+}
+
+function extractPromptText(obj: Record<string, unknown>): string {
+  const candidates = [
+    obj.prompt,
+    obj.pertanyaan,
+    obj.soal,
+    obj.question,
+    obj.text,
+    obj.tanya,
+    obj.isi_soal,
+    obj.isiSoal,
+    obj.teks_soal,
+    obj.teksSoal,
+    obj.narasi,
+    obj.butir,
+    obj.kalimat,
+    obj.question_text,
+    obj.questionText,
+    obj.body,
+  ];
+  for (const c of candidates) {
+    if (typeof c === 'string' && c.trim()) return c.trim();
+    if (c && typeof c === 'object' && !Array.isArray(c)) {
+      const nested = (c as Record<string, unknown>).text ?? (c as Record<string, unknown>).teks ?? (c as Record<string, unknown>).prompt;
+      if (typeof nested === 'string' && nested.trim()) return nested.trim();
+    }
+  }
+  return '';
 }
 
 export function normalizeRawQuestionList(
@@ -683,18 +796,43 @@ export function normalizeRawQuestionList(
   rawItems.forEach((entry, idx) => {
     if (!entry || typeof entry !== 'object') return;
     const obj = entry as Record<string, unknown>;
-    const prompt = String(
-      obj.prompt ?? obj.pertanyaan ?? obj.soal ?? obj.question ?? obj.text ?? ''
-    ).trim();
+    const prompt = extractPromptText(obj);
     if (!prompt) return;
 
-    const rawOpts = obj.options ?? obj.pilihan ?? obj.opsi ?? obj.choices;
-    const extractedOpts = extractOptionsFromRaw(rawOpts, obj);
-    const rawKeyStr = String(
-      obj.correctAnswer ?? obj.kunci ?? obj.kunciJawaban ?? obj.jawaban ?? obj.answer ?? ''
-    ).trim();
+    const rawOpts =
+      obj.options ??
+      obj.pilihan ??
+      obj.opsi ??
+      obj.choices ??
+      obj.pilihan_jawaban ??
+      obj.pilihanJawaban ??
+      obj.opsi_jawaban ??
+      obj.opsiJawaban ??
+      obj.alternatif;
+    const { options: extractedOpts, inferredCorrectFromObj } = extractOptionsFromRaw(rawOpts, obj);
+    const rawKeyVal =
+      obj.correctAnswer ??
+      obj.correct_answer ??
+      obj.kunci ??
+      obj.kunciJawaban ??
+      obj.kunci_jawaban ??
+      obj.kunci_pg ??
+      obj.jawaban ??
+      obj.jawabanBenar ??
+      obj.jawaban_benar ??
+      obj.answer ??
+      obj.answerKey ??
+      obj.answer_key ??
+      obj.correct ??
+      obj.correctOption ??
+      obj.correct_option ??
+      obj.opsi_benar ??
+      obj.key ??
+      inferredCorrectFromObj ??
+      '';
+    const rawKeyStr = String(rawKeyVal ?? '').trim();
     const type = normalizeQuestionType(
-      obj.type ?? obj.tipe ?? obj.jenis ?? obj.kategori,
+      obj.type ?? obj.tipe ?? obj.jenis ?? obj.kategori ?? obj.questionType ?? obj.question_type ?? obj.bentuk,
       extractedOpts,
       rawKeyStr
     );
@@ -708,30 +846,38 @@ export function normalizeRawQuestionList(
         ? ['Benar', 'Salah']
         : undefined;
 
-    const correctAnswer = normalizeCorrectAnswer(type, rawKeyStr, finalOptions || []);
-    const rawDiff = String(obj.difficulty ?? obj.kesulitan ?? obj.level ?? 'sedang')
+    const correctAnswer = normalizeCorrectAnswer(type, rawKeyVal, finalOptions || []);
+    const rawDiff = String(obj.difficulty ?? obj.kesulitan ?? obj.level ?? obj.tingkat ?? 'sedang')
       .trim()
       .toLowerCase();
     const difficulty: ExamDifficulty =
       rawDiff === 'mudah' || rawDiff === 'sulit' ? rawDiff : 'sedang';
     const points = Math.max(
       1,
-      Number(obj.points ?? obj.bobot ?? obj.poin ?? obj.skor ?? 10) || 10
+      Number(obj.points ?? obj.bobot ?? obj.poin ?? obj.skor ?? obj.score ?? obj.nilai ?? obj.weight ?? 10) || 10
     );
 
     parsed.push({
       id: sanitizeDocId(`q-${Date.now()}-${idx}-${Math.random().toString(36).slice(2, 5)}`, 'exq'),
       subject: defaultSubject,
-      topic: String(obj.topic ?? obj.topik ?? obj.materi ?? '').trim() || undefined,
+      topic:
+        String(obj.topic ?? obj.topik ?? obj.materi ?? obj.kd ?? obj.bab ?? '').trim() || undefined,
       difficulty,
       type,
       prompt,
-      formulaNote: String(obj.formulaNote ?? obj.rumus ?? obj.formula ?? '').trim() || undefined,
-      imageUrl: String(obj.imageUrl ?? obj.gambar ?? '').trim() || undefined,
+      formulaNote:
+        String(obj.formulaNote ?? obj.formula_note ?? obj.rumus ?? obj.formula ?? '').trim() ||
+        undefined,
+      imageUrl:
+        String(obj.imageUrl ?? obj.image_url ?? obj.gambar ?? obj.image ?? obj.img ?? '').trim() ||
+        undefined,
       options: finalOptions,
       correctAnswer,
       points,
-      explanation: String(obj.explanation ?? obj.pembahasan ?? obj.rubrik ?? '').trim() || undefined,
+      explanation:
+        String(
+          obj.explanation ?? obj.pembahasan ?? obj.rubrik ?? obj.penjelasan ?? obj.pedoman ?? ''
+        ).trim() || undefined,
       createdBy,
       createdAt: nowIso,
     });
@@ -740,32 +886,123 @@ export function normalizeRawQuestionList(
   return parsed;
 }
 
+function cleanAndParseJsonText(rawText: string): unknown {
+  let cleaned = rawText.replace(/^\uFEFF/, '').replace(/\u200B/g, '').trim();
+  const fenceMatch = cleaned.match(/^```(?:json)?\s*([\s\S]*?)\s*```$/i);
+  if (fenceMatch) {
+    cleaned = fenceMatch[1].trim();
+  }
+  try {
+    return JSON.parse(cleaned);
+  } catch {
+    // Retry after stripping trailing commas before ] or }
+    const noTrailingCommas = cleaned.replace(/,\s*([}\]])/g, '$1');
+    try {
+      return JSON.parse(noTrailingCommas);
+    } catch {
+      // Try extracting the outermost JSON array or object if surrounded by text
+      const firstBracket = cleaned.indexOf('[');
+      const lastBracket = cleaned.lastIndexOf(']');
+      if (firstBracket !== -1 && lastBracket > firstBracket) {
+        try {
+          return JSON.parse(
+            cleaned.slice(firstBracket, lastBracket + 1).replace(/,\s*([}\]])/g, '$1')
+          );
+        } catch {
+          // continue
+        }
+      }
+      const firstBrace = cleaned.indexOf('{');
+      const lastBrace = cleaned.lastIndexOf('}');
+      if (firstBrace !== -1 && lastBrace > firstBrace) {
+        return JSON.parse(
+          cleaned.slice(firstBrace, lastBrace + 1).replace(/,\s*([}\]])/g, '$1')
+        );
+      }
+      throw new Error('Format JSON tidak valid. Pastikan tanda kutip, kurung, dan koma sudah benar.');
+    }
+  }
+}
+
+function extractQuestionItemsFromDecodedJson(decoded: unknown, depth = 0): unknown[] {
+  if (depth > 4 || decoded === null || decoded === undefined) return [];
+  if (Array.isArray(decoded)) return decoded;
+  if (typeof decoded !== 'object') return [];
+
+  const rec = decoded as Record<string, unknown>;
+  const wrapperKeys = [
+    'questions',
+    'soal',
+    'items',
+    'data',
+    'bank_soal',
+    'bankSoal',
+    'daftar_soal',
+    'daftarSoal',
+    'butir_soal',
+    'butirSoal',
+    'soal_ujian',
+    'soalUjian',
+    'soal_remedial',
+    'soalRemedial',
+    'list',
+    'rows',
+    'records',
+    'quiz',
+    'results',
+    'payload',
+    'content',
+    'exam',
+  ];
+
+  for (const key of wrapperKeys) {
+    const val = rec[key];
+    if (Array.isArray(val) && val.length > 0) return val;
+    if (val && typeof val === 'object') {
+      const nested = extractQuestionItemsFromDecodedJson(val, depth + 1);
+      if (nested.length > 0) return nested;
+    }
+  }
+
+  // Single question object
+  if (extractPromptText(rec)) {
+    return [rec];
+  }
+
+  // Numbered / keyed dictionary of questions e.g. { "1": { ... }, "2": { ... } }
+  const objValues = Object.values(rec).filter(
+    (v) => v && typeof v === 'object' && !Array.isArray(v) && extractPromptText(v as Record<string, unknown>) !== ''
+  );
+  if (objValues.length > 0) {
+    return objValues;
+  }
+
+  return [];
+}
+
 export function parseQuestionsFromJson(
   rawJson: string,
   defaultSubject: string,
   createdBy: string
 ): ExamQuestion[] {
-  const trimmed = rawJson.trim();
+  const trimmed = rawJson.replace(/^\uFEFF/, '').trim();
   if (!trimmed) {
     throw new Error('Konten JSON masih kosong.');
   }
-  const decoded = JSON.parse(trimmed) as unknown;
-  let items: unknown[] = [];
-  if (Array.isArray(decoded)) {
-    items = decoded;
-  } else if (decoded && typeof decoded === 'object') {
-    const rec = decoded as Record<string, unknown>;
-    const candidate = rec.questions ?? rec.soal ?? rec.items ?? rec.data;
-    if (Array.isArray(candidate)) {
-      items = candidate;
-    } else if (rec.prompt || rec.pertanyaan || rec.soal) {
-      items = [rec];
-    }
-  }
+  const decoded = cleanAndParseJsonText(trimmed);
+  const items = extractQuestionItemsFromDecodedJson(decoded);
   if (items.length === 0) {
-    throw new Error('Struktur JSON harus berupa array soal atau objek berisi properti "questions" / "soal".');
+    throw new Error(
+      'Tidak ada butir soal terdeteksi di JSON. Gunakan array soal [...] atau objek dengan properti "questions" / "soal" dan field "prompt" / "pertanyaan".'
+    );
   }
-  return normalizeRawQuestionList(items, defaultSubject, createdBy);
+  const parsed = normalizeRawQuestionList(items, defaultSubject, createdBy);
+  if (parsed.length === 0) {
+    throw new Error(
+      'Data JSON terbaca, namun belum ada butir soal yang memiliki teks pertanyaan ("prompt" / "pertanyaan" / "soal").'
+    );
+  }
+  return parsed;
 }
 
 export interface HorizontalQuestionCell {

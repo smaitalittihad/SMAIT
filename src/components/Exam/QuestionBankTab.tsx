@@ -266,6 +266,7 @@ export function QuestionBankTab({
   const [importSuccessBanner, setImportSuccessBanner] = useState('');
   const [wordText, setWordText] = useState('');
   const [jsonText, setJsonText] = useState('');
+  const [jsonFileName, setJsonFileName] = useState('');
   const [aiRawText, setAiRawText] = useState('');
   const [isAnalyzingAi, setIsAnalyzingAi] = useState(false);
   const [importPreview, setImportPreview] = useState<ExamQuestion[]>([]);
@@ -619,14 +620,49 @@ export function QuestionBankTab({
     return true;
   };
 
+  const tryAutoPickSubjectFromJson = (rawText: string): string => {
+    if (resolvedImportSubject) return resolvedImportSubject;
+    try {
+      const cleaned = rawText.replace(/^\uFEFF/, '').trim();
+      const decoded = JSON.parse(cleaned) as unknown;
+      let candidateName = '';
+      if (decoded && typeof decoded === 'object' && !Array.isArray(decoded)) {
+        const rec = decoded as Record<string, unknown>;
+        const topSub = rec.subject ?? rec.mapel ?? rec.mataPelajaran ?? rec.mata_pelajaran;
+        if (typeof topSub === 'string' && topSub.trim()) {
+          candidateName = topSub.trim();
+        }
+      } else if (Array.isArray(decoded) && decoded[0] && typeof decoded[0] === 'object') {
+        const firstRec = decoded[0] as Record<string, unknown>;
+        const itemSub =
+          firstRec.subject ?? firstRec.mapel ?? firstRec.mataPelajaran ?? firstRec.mata_pelajaran;
+        if (typeof itemSub === 'string' && itemSub.trim()) {
+          candidateName = itemSub.trim();
+        }
+      }
+      if (candidateName) {
+        const matched = assignedSubjects.find(
+          (s) => normalizeSubjectName(s.name) === normalizeSubjectName(candidateName)
+        );
+        if (matched) {
+          setImportSubject(matched.name);
+          return matched.name;
+        }
+      }
+    } catch {
+      // Ignore pre-scan failures; main parser handles error reporting
+    }
+    return '';
+  };
+
   const handleExcelFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
+    e.target.value = '';
     if (!file) return;
     setImportStatus('');
     setImportError('');
-    if (!ensureImportTargetSelected()) return;
     try {
-      const targetSubject = resolvedImportSubject;
+      const targetSubject = resolvedImportSubject || 'Belum Dipilih';
       const buf = await file.arrayBuffer();
       const parsed = parseQuestionsFromExcelBuffer(buf, targetSubject, currentUserName).map((q) => ({
         ...q,
@@ -635,11 +671,17 @@ export function QuestionBankTab({
         targetClassIds: [...importClassIds],
       }));
       setImportPreview(parsed);
-      setImportStatus(
-        parsed.length > 0
-          ? `Berhasil membaca ${parsed.length} soal untuk mapel "${targetSubject}" (${importClassIds.join(', ') || 'Semua Kelas'}). Periksa atau edit di preview sebelum menyimpan.`
-          : 'Tidak ada baris soal yang valid ditemukan di file Excel.'
-      );
+      if (parsed.length === 0) {
+        setImportError('Tidak ada baris soal yang valid ditemukan di file Excel.');
+      } else if (!isImportTargetReady) {
+        setImportStatus(
+          `File "${file.name}" terbaca (${parsed.length} soal). Silakan pilih Mata Pelajaran & Kelas Tujuan di Langkah 1 agar bisa disimpan.`
+        );
+      } else {
+        setImportStatus(
+          `Berhasil membaca ${parsed.length} soal untuk mapel "${targetSubject}" (${importClassIds.join(', ') || 'Semua Kelas'}). Periksa atau edit di preview sebelum menyimpan.`
+        );
+      }
     } catch {
       setImportError('Gagal membaca file Excel. Pastikan menggunakan template yang sesuai.');
     }
@@ -647,12 +689,12 @@ export function QuestionBankTab({
 
   const handleWordFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
+    e.target.value = '';
     if (!file) return;
     setImportStatus('');
     setImportError('');
-    if (!ensureImportTargetSelected()) return;
     try {
-      const targetSubject = resolvedImportSubject;
+      const targetSubject = resolvedImportSubject || 'Belum Dipilih';
       const lower = file.name.toLowerCase();
       let extracted = '';
       if (lower.endsWith('.docx')) {
@@ -671,11 +713,17 @@ export function QuestionBankTab({
         })
       );
       setImportPreview(parsed);
-      setImportStatus(
-        parsed.length > 0
-          ? `Berhasil mengekstrak ${parsed.length} soal untuk mapel "${targetSubject}" (${importClassIds.join(', ') || 'Semua Kelas'}). Anda bisa mengedit di preview di bawah.`
-          : 'Format soal tidak terdeteksi. Gunakan penomoran 1., opsi A. B. C. D., dan Kunci: A.'
-      );
+      if (parsed.length === 0) {
+        setImportError('Format soal tidak terdeteksi. Gunakan penomoran 1., opsi A. B. C. D., dan Kunci: A.');
+      } else if (!isImportTargetReady) {
+        setImportStatus(
+          `File "${file.name}" terbaca (${parsed.length} soal). Silakan pilih Mata Pelajaran & Kelas Tujuan di Langkah 1 agar bisa disimpan.`
+        );
+      } else {
+        setImportStatus(
+          `Berhasil mengekstrak ${parsed.length} soal untuk mapel "${targetSubject}" (${importClassIds.join(', ') || 'Semua Kelas'}). Anda bisa mengedit di preview di bawah.`
+        );
+      }
     } catch (err) {
       setImportError(
         err instanceof Error
@@ -686,9 +734,9 @@ export function QuestionBankTab({
   };
 
   const handleParseWordText = () => {
+    setImportStatus('');
     setImportError('');
-    if (!ensureImportTargetSelected()) return;
-    const targetSubject = resolvedImportSubject;
+    const targetSubject = resolvedImportSubject || 'Belum Dipilih';
     const parsed = parseQuestionsFromStructuredText(wordText, targetSubject, currentUserName).map(
       (q) => ({
         ...q,
@@ -698,35 +746,65 @@ export function QuestionBankTab({
       })
     );
     setImportPreview(parsed);
-    setImportStatus(
-      parsed.length > 0
-        ? `Terdeteksi ${parsed.length} butir soal untuk mapel "${targetSubject}" (${importClassIds.join(', ') || 'Semua Kelas'}) siap ditinjau dan diedit.`
-        : 'Belum ada butir soal terdeteksi. Awali setiap soal dengan nomor (contoh: 1. Pertanyaan...).'
-    );
+    if (parsed.length === 0) {
+      setImportError('Belum ada butir soal terdeteksi. Awali setiap soal dengan nomor (contoh: 1. Pertanyaan...).');
+    } else if (!isImportTargetReady) {
+      setImportStatus(
+        `Terdeteksi ${parsed.length} butir soal. Pilih Mata Pelajaran & Kelas Tujuan di Langkah 1 agar bisa disimpan.`
+      );
+    } else {
+      setImportStatus(
+        `Terdeteksi ${parsed.length} butir soal untuk mapel "${targetSubject}" (${importClassIds.join(', ') || 'Semua Kelas'}) siap ditinjau dan diedit.`
+      );
+    }
+  };
+
+  const processJsonImportText = (rawText: string, fileLabel?: string) => {
+    const autoSubj = tryAutoPickSubjectFromJson(rawText);
+    const effectiveSubj = resolvedImportSubject || autoSubj;
+    const validChoicesForAuto = effectiveSubj ? getClassChoicesForSubject(effectiveSubj) : [];
+    const targetReadyNow =
+      Boolean(effectiveSubj) &&
+      (validChoicesForAuto.length === 0 || importClassIds.length > 0);
+
+    const parsed = parseQuestionsFromJson(
+      rawText,
+      effectiveSubj || 'Belum Dipilih',
+      currentUserName
+    ).map((q) => ({
+      ...q,
+      subject: effectiveSubj || 'Belum Dipilih',
+      questionCategory,
+      targetClassIds: [...importClassIds],
+    }));
+
+    setImportPreview(parsed);
+    const pgCount = parsed.filter((q) => q.type === 'pg').length;
+    const otherCount = parsed.length - pgCount;
+    const prefix = fileLabel ? `File "${fileLabel}" berhasil diunggah` : 'Scan JSON berhasil';
+
+    if (!targetReadyNow) {
+      setImportStatus(
+        `${prefix}: ${parsed.length} soal terdeteksi (${pgCount} PG, ${otherCount} lainnya). Silakan pilih Mata Pelajaran & Kelas Tujuan pada Langkah 1 di atas untuk menyimpan & menyinkronkan.`
+      );
+    } else {
+      setImportStatus(
+        `${prefix} (${effectiveSubj} · ${importClassIds.join(', ') || 'Semua Kelas'}): ${parsed.length} soal terdeteksi (${pgCount} Pilihan Ganda, ${otherCount} tipe lainnya).`
+      );
+    }
   };
 
   const handleJsonFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
+    e.target.value = '';
     if (!file) return;
     setImportStatus('');
     setImportError('');
-    if (!ensureImportTargetSelected()) return;
+    setJsonFileName(file.name);
     try {
-      const targetSubject = resolvedImportSubject;
       const text = await file.text();
       setJsonText(text);
-      const parsed = parseQuestionsFromJson(text, targetSubject, currentUserName).map((q) => ({
-        ...q,
-        subject: targetSubject,
-        questionCategory,
-        targetClassIds: [...importClassIds],
-      }));
-      setImportPreview(parsed);
-      const pgCount = parsed.filter((q) => q.type === 'pg').length;
-      const otherCount = parsed.length - pgCount;
-      setImportStatus(
-        `Scan JSON berhasil (${targetSubject} · ${importClassIds.join(', ') || 'Semua Kelas'}): ${parsed.length} soal terdeteksi (${pgCount} Pilihan Ganda, ${otherCount} tipe lainnya).`
-      );
+      processJsonImportText(text, file.name);
     } catch (err) {
       setImportError(err instanceof Error ? err.message : 'Format JSON tidak valid.');
     }
@@ -735,23 +813,88 @@ export function QuestionBankTab({
   const handleParseJsonText = () => {
     setImportStatus('');
     setImportError('');
-    if (!ensureImportTargetSelected()) return;
     try {
-      const targetSubject = resolvedImportSubject;
-      const parsed = parseQuestionsFromJson(jsonText, targetSubject, currentUserName).map((q) => ({
-        ...q,
-        subject: targetSubject,
-        questionCategory,
-        targetClassIds: [...importClassIds],
-      }));
-      setImportPreview(parsed);
-      const pgCount = parsed.filter((q) => q.type === 'pg').length;
-      const otherCount = parsed.length - pgCount;
-      setImportStatus(
-        `Scan JSON berhasil (${targetSubject} · ${importClassIds.join(', ') || 'Semua Kelas'}): ${parsed.length} soal terdeteksi (${pgCount} Pilihan Ganda, ${otherCount} tipe lainnya).`
-      );
+      processJsonImportText(jsonText);
     } catch (err) {
       setImportError(err instanceof Error ? err.message : 'Format JSON tidak valid.');
+    }
+  };
+
+  const buildJsonTemplateString = () => {
+    const sampleSubject =
+      resolvedImportSubject ||
+      (assignedSubjectNames.length === 1 ? assignedSubjectNames[0] : 'Matematika');
+    const templateObj = {
+      subject: sampleSubject,
+      category: questionCategory,
+      questions: [
+        {
+          type: 'pg',
+          topic: 'Aljabar',
+          difficulty: 'sedang',
+          prompt: 'Hasil dari 3 x 4 adalah?',
+          formulaNote: 'a × b = c (opsional)',
+          options: ['10', '11', '12', '14'],
+          correctAnswer: 'C',
+          points: 10,
+          explanation: '3 dikalikan 4 sama dengan 12.',
+        },
+        {
+          type: 'benar_salah',
+          topic: 'Konsep Dasar',
+          difficulty: 'mudah',
+          prompt: 'Air mendidih pada suhu 100 derajat Celcius pada tekanan 1 atm.',
+          correctAnswer: 'Benar',
+          points: 10,
+        },
+        {
+          type: 'isian',
+          topic: 'Pengetahuan Umum',
+          difficulty: 'mudah',
+          prompt: 'Ibu kota negara Indonesia adalah ...',
+          correctAnswer: 'Jakarta|DKI Jakarta',
+          points: 10,
+        },
+        {
+          type: 'esai',
+          topic: 'Uraian',
+          difficulty: 'sulit',
+          prompt: 'Jelaskan secara singkat proses fotosintesis pada tumbuhan!',
+          explanation:
+            'Menyebutkan cahaya matahari, klorofil, air, CO2, serta hasil glukosa dan oksigen.',
+          points: 20,
+        },
+      ],
+    };
+    return JSON.stringify(templateObj, null, 2);
+  };
+
+  const handleDownloadSampleJson = () => {
+    const jsonContent = buildJsonTemplateString();
+    const blob = new Blob([jsonContent], {
+      type: 'application/json;charset=utf-8',
+    });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download =
+      questionCategory === 'remedial' ? 'Template_Soal_Remedial.json' : 'Template_Soal_Ujian.json';
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    URL.revokeObjectURL(url);
+  };
+
+  const handleFillSampleJson = () => {
+    setImportError('');
+    setImportStatus('');
+    setJsonFileName('');
+    const jsonContent = buildJsonTemplateString();
+    setJsonText(jsonContent);
+    try {
+      processJsonImportText(jsonContent);
+    } catch (err) {
+      setImportError(err instanceof Error ? err.message : 'Gagal memuat template JSON.');
     }
   };
 
@@ -828,6 +971,7 @@ export function QuestionBankTab({
   };
 
   const handleCommitImport = async () => {
+    setImportError('');
     if (!ensureImportTargetSelected()) return;
     const targetSubject = resolvedImportSubject.trim();
     if (importPreview.length === 0 || !targetSubject) return;
@@ -861,8 +1005,13 @@ export function QuestionBankTab({
       setImportPreview([]);
       setWordText('');
       setJsonText('');
+      setJsonFileName('');
       setAiRawText('');
       setIsImportOpen(false);
+    } catch (err) {
+      setImportError(
+        err instanceof Error ? err.message : 'Gagal menyimpan soal hasil import ke database.'
+      );
     } finally {
       setIsImporting(false);
     }
@@ -1018,6 +1167,7 @@ export function QuestionBankTab({
               setImportPreview([]);
               setImportStatus('');
               setImportError('');
+              setJsonFileName('');
               setIsImportOpen(true);
             }}
             className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border text-xs font-bold disabled:opacity-40 cursor-pointer ${
@@ -2326,9 +2476,8 @@ export function QuestionBankTab({
                     <input
                       type="file"
                       accept=".xlsx,.xls,.csv"
-                      disabled={!isImportTargetReady}
                       onChange={handleExcelFileChange}
-                      className="block w-full text-xs disabled:opacity-40"
+                      className="block w-full text-xs cursor-pointer"
                     />
                   </div>
                 </div>
@@ -2343,9 +2492,8 @@ export function QuestionBankTab({
                     <input
                       type="file"
                       accept=".docx,.txt"
-                      disabled={!isImportTargetReady}
                       onChange={handleWordFileChange}
-                      className="block w-full text-xs disabled:opacity-40"
+                      className="block w-full text-xs cursor-pointer"
                     />
                   </div>
                   <div>
@@ -2362,7 +2510,7 @@ export function QuestionBankTab({
                   </div>
                   <button
                     type="button"
-                    disabled={!isImportTargetReady}
+                    disabled={!wordText.trim()}
                     onClick={handleParseWordText}
                     className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 disabled:opacity-40 text-white font-bold cursor-pointer"
                   >
@@ -2374,33 +2522,107 @@ export function QuestionBankTab({
 
               {importMode === 'json' && (
                 <div className="space-y-3 p-4 rounded-xl border border-dashed border-emerald-500/40">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="font-semibold">
+                      1. Unduh template JSON standar dahulu agar format soal sesuai:
+                    </span>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={handleFillSampleJson}
+                        className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border font-bold cursor-pointer ${
+                          isDark
+                            ? 'border-emerald-500/40 bg-emerald-950/50 text-emerald-300 hover:bg-emerald-900/50'
+                            : 'border-emerald-300 bg-emerald-50 text-emerald-800 hover:bg-emerald-100'
+                        }`}
+                      >
+                        <Sparkles className="w-3.5 h-3.5" />
+                        <span>Isi Contoh ke Kotak</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={handleDownloadSampleJson}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-amber-500 hover:bg-amber-600 text-slate-950 font-bold cursor-pointer"
+                      >
+                        <Download className="w-3.5 h-3.5" />
+                        <span>Unduh Template JSON</span>
+                      </button>
+                    </div>
+                  </div>
+
+                  <div
+                    className={`p-3 rounded-xl border text-[11px] space-y-1 ${
+                      isDark
+                        ? 'bg-slate-900/70 border-slate-700 text-slate-300'
+                        : 'bg-amber-50/70 border-amber-200 text-slate-700'
+                    }`}
+                  >
+                    <p className="font-extrabold text-amber-700 dark:text-amber-400">
+                      Panduan Field Template JSON:
+                    </p>
+                    <p>
+                      <span className="font-mono font-bold">type</span>:{' '}
+                      <span className="font-mono">&quot;pg&quot;</span>,{' '}
+                      <span className="font-mono">&quot;benar_salah&quot;</span>,{' '}
+                      <span className="font-mono">&quot;isian&quot;</span>, atau{' '}
+                      <span className="font-mono">&quot;esai&quot;</span> ·{' '}
+                      <span className="font-mono font-bold">prompt</span>: teks pertanyaan (wajib) ·{' '}
+                      <span className="font-mono font-bold">options</span>: array opsi{' '}
+                      <span className="font-mono">[&quot;...&quot;, ...]</span> atau objek{' '}
+                      <span className="font-mono">{'{ "A": "...", "B": "..." }'}</span>
+                    </p>
+                    <p>
+                      <span className="font-mono font-bold">correctAnswer</span>: huruf{' '}
+                      <span className="font-mono">&quot;A&quot;-&quot;E&quot;</span> (PG),{' '}
+                      <span className="font-mono">&quot;Benar&quot;/&quot;Salah&quot;</span>, atau variasi isian{' '}
+                      <span className="font-mono">&quot;jawaban1|jawaban2&quot;</span> ·{' '}
+                      <span className="font-mono font-bold">points</span>: bobot poin (angka). Mapel &amp; kelas tujuan mengikuti pilihan Anda pada Langkah 1 di atas.
+                    </p>
+                  </div>
+
                   <div>
                     <label className="block font-semibold mb-1.5">
-                      Upload file JSON (.json) — Otomatis scan soal Pilihan Ganda, Benar/Salah, Isian &amp; Esai:
+                      2. Pilih file JSON (.json) dari perangkat — Otomatis scan Pilihan Ganda, Benar/Salah, Isian &amp; Esai:
                     </label>
-                    <input
-                      type="file"
-                      accept=".json,application/json"
-                      disabled={!isImportTargetReady}
-                      onChange={handleJsonFileChange}
-                      className="block w-full text-xs disabled:opacity-40"
-                    />
+                    <label
+                      className={`flex flex-wrap items-center justify-between gap-2 p-3 rounded-xl border cursor-pointer transition hover:border-emerald-500 ${
+                        isDark
+                          ? 'bg-slate-900/70 border-slate-700 text-slate-200'
+                          : 'bg-slate-50 border-slate-300 text-slate-800'
+                      }`}
+                    >
+                      <div className="flex items-center gap-2 min-w-0">
+                        <FileJson className="w-4 h-4 text-emerald-600 shrink-0" />
+                        <span className="font-bold truncate">
+                          {jsonFileName ? `File dipilih: ${jsonFileName}` : 'Klik di sini untuk memilih file .json dari perangkat'}
+                        </span>
+                      </div>
+                      <span className="px-3 py-1.5 rounded-lg bg-emerald-700 text-white text-[11px] font-bold shrink-0">
+                        Pilih File JSON
+                      </span>
+                      <input
+                        type="file"
+                        accept=".json,.JSON,application/json,text/json,text/plain"
+                        onChange={handleJsonFileChange}
+                        className="hidden"
+                      />
+                    </label>
                   </div>
                   <div>
                     <label className="block font-semibold mb-1">
-                      Atau tempel (Paste) JSON soal langsung:
+                      3. Atau tempel (Paste) teks JSON soal langsung:
                     </label>
                     <textarea
                       rows={5}
                       value={jsonText}
                       onChange={(e) => setJsonText(e.target.value)}
-                      placeholder={`[\n  {\n    "type": "pg",\n    "prompt": "Hasil dari 3 x 4 adalah?",\n    "options": ["10", "11", "12", "14"],\n    "correctAnswer": "C",\n    "points": 10\n  },\n  {\n    "type": "esai",\n    "prompt": "Jelaskan proses fotosintesis!",\n    "points": 20\n  }\n]`}
+                      placeholder={`{\n  "questions": [\n    {\n      "type": "pg",\n      "prompt": "Hasil dari 3 x 4 adalah?",\n      "options": ["10", "11", "12", "14"],\n      "correctAnswer": "C",\n      "points": 10\n    }\n  ]\n}`}
                       className={`w-full px-3 py-2 border rounded-xl font-mono text-[11px] ${inputCls}`}
                     />
                   </div>
                   <button
                     type="button"
-                    disabled={!isImportTargetReady}
+                    disabled={!jsonText.trim()}
                     onClick={handleParseJsonText}
                     className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-emerald-700 hover:bg-emerald-800 disabled:opacity-40 text-white font-bold cursor-pointer"
                   >
