@@ -39,10 +39,19 @@ import {
   GoogleSheetsSyncConfig,
   listBackupsFromGoogleSheet,
   parseBackupEntryPayload,
+  PRIMARY_GOOGLE_SHEET_ID,
+  PRIMARY_GOOGLE_SHEET_URL,
   ReportExportSelection,
   saveGoogleSheetsConfig,
   SheetBackupEntry,
 } from '../../services/googleSheetsService';
+import {
+  DB_SHEET_SPECS,
+  inspectSheetsDatabase,
+  pullAllTextTablesFromGoogleSheets,
+  pushAllTextTablesToGoogleSheets,
+  type SheetsDbInspectionResult,
+} from '../../services/googleSheetsDatabase';
 import {
   FIRESTORE_DAILY_LIMITS,
   getFirestoreQuotaStats,
@@ -96,6 +105,8 @@ export function GoogleSheetsBackupPanel({
   );
   const [backups, setBackups] = useState<SheetBackupEntry[]>([]);
   const [isLoadingBackups, setIsLoadingBackups] = useState(false);
+  const [dbInspection, setDbInspection] = useState<SheetsDbInspectionResult | null>(null);
+  const [isInspectingDb, setIsInspectingDb] = useState(false);
   const [isBusy, setIsBusy] = useState(false);
   const [statusBanner, setStatusBanner] = useState<{
     type: 'success' | 'error';
@@ -251,8 +262,12 @@ export function GoogleSheetsBackupPanel({
       setAuthEmail(res.user.email);
       setNeedsAuth(false);
       showSuccess(`Terhubung dengan Google Sheets (${res.user.email || 'Akun Google'}).`);
-      if (gsheetsConfig.spreadsheetId) {
-        await refreshBackupList(res.accessToken, gsheetsConfig.spreadsheetId);
+      const targetId = gsheetsConfig.spreadsheetId || PRIMARY_GOOGLE_SHEET_ID;
+      if (targetId) {
+        await Promise.all([
+          refreshBackupList(res.accessToken, targetId),
+          handleInspectSheetsDb(res.accessToken, targetId),
+        ]);
       }
     } catch (err) {
       showError(err);
@@ -340,11 +355,154 @@ export function GoogleSheetsBackupPanel({
       const token = requireAccessToken();
       await refreshBackupList(token, cleanId);
       showSuccess('Spreadsheet berhasil dihubungkan.');
+      await handleInspectSheetsDb(token, cleanId);
     } catch (err) {
       showError(err);
     } finally {
       setIsBusy(false);
     }
+  };
+
+  const handleInspectSheetsDb = async (tokenOverride?: string, idOverride?: string) => {
+    const targetId = extractSpreadsheetId(idOverride ?? gsheetsConfig.spreadsheetId);
+    if (!targetId) return;
+    setIsInspectingDb(true);
+    try {
+      const token = tokenOverride || requireAccessToken();
+      const result = await inspectSheetsDatabase(token, targetId);
+      setDbInspection(result);
+    } catch (err) {
+      showError(err);
+    } finally {
+      setIsInspectingDb(false);
+    }
+  };
+
+  const totalTextRecordsCount = useMemo(() => {
+    return (
+      backupData.students.length +
+      backupData.teachers.length +
+      backupData.schoolClasses.length +
+      backupData.categories.length +
+      backupData.attendanceRecords.length +
+      backupData.examSubjects.length +
+      backupData.examQuestions.length +
+      backupData.exams.length +
+      backupData.examAttempts.length +
+      backupData.remedialRecords.length +
+      backupData.semesterRanks.length +
+      backupData.announcements.length +
+      Object.keys(backupData.studentPersonalAnnouncements || {}).length +
+      backupData.organizations.length +
+      (backupData.users?.length || 0) +
+      Object.keys(backupData.studentAccounts || {}).length +
+      Object.keys(backupData.teacherAccounts || {}).length +
+      (backupData.uploads?.length || 0) +
+      6
+    );
+  }, [backupData]);
+
+  const requestPushAllTextTables = () => {
+    if (!gsheetsConfig.spreadsheetId) {
+      showError('Buat atau hubungkan Spreadsheet Google Sheets terlebih dahulu.');
+      return;
+    }
+    setPendingConfirm({
+      title: 'Simpan Semua Data Tulisan ke Database Google Sheets?',
+      description: `Sebanyak ${DB_SHEET_SPECS.length} tab database terstruktur (DB_Siswa, DB_Guru, DB_Kelas, DB_Presensi, DB_Bank_Soal, DB_Jadwal_Ujian, DB_Nilai_Ujian, DB_Remedial, DB_Peringkat_Semester, DB_Pengumuman, DB_Konfigurasi, dll — total ~${totalTextRecordsCount.toLocaleString('id-ID')} baris teks) akan ditulis ulang ke spreadsheet "${gsheetsConfig.spreadsheetTitle || gsheetsConfig.spreadsheetId}". Foto/gambar base64 tidak ikut ditulis agar sel Google Sheets tetap ringan & rapi.`,
+      confirmLabel: 'Tulis Semua ke Google Sheets',
+      tone: 'emerald',
+      onConfirm: async () => {
+        const token = requireAccessToken();
+        const res = await pushAllTextTablesToGoogleSheets(
+          token,
+          gsheetsConfig.spreadsheetId,
+          backupData,
+          {
+            schoolName,
+            syncedBy: currentUserName,
+          }
+        );
+        const summary = `${res.totalRows.toLocaleString('id-ID')} baris teks di ${res.syncedTabs} tab`;
+        const nextCfg: GoogleSheetsSyncConfig = {
+          ...gsheetsConfig,
+          lastSheetsDbPushAt: res.syncedAt,
+          lastSheetsDbPushSummary: summary,
+        };
+        saveGoogleSheetsConfig(nextCfg);
+        onUpdateConfig(nextCfg);
+        await handleInspectSheetsDb(token, gsheetsConfig.spreadsheetId);
+        showSuccess(`Semua data tulisan (${summary}) berhasil disimpan ke Google Sheets sebagai database.`);
+      },
+    });
+  };
+
+  const requestPullFromSheetsDb = async () => {
+    if (!gsheetsConfig.spreadsheetId) {
+      showError('Buat atau hubungkan Spreadsheet Google Sheets terlebih dahulu.');
+      return;
+    }
+    setIsBusy(true);
+    setStatusBanner(null);
+    try {
+      const token = requireAccessToken();
+      const preview = await pullAllTextTablesFromGoogleSheets(
+        token,
+        gsheetsConfig.spreadsheetId,
+        backupData,
+        {
+          schoolName,
+          pulledBy: currentUserName,
+        }
+      );
+      setIsBusy(false);
+      setPendingConfirm({
+        title: 'Muat & Terapkan Data dari Database Google Sheets?',
+        description: `Berhasil membaca ${preview.totalRows.toLocaleString('id-ID')} baris data tulisan dari ${preview.pulledTabsCount} tab pada spreadsheet "${preview.spreadsheetTitle}" (${preview.payload.counts.students} siswa, ${preview.payload.counts.teachers} guru, ${preview.payload.counts.attendanceRecords} presensi, ${preview.payload.counts.examQuestions} soal, ${preview.payload.counts.exams} ujian, ${preview.payload.counts.remedialRecords} remedial). Data di aplikasi & pemantauan live akan diperbarui sesuai isi Google Sheets (foto profil tersimpan tetap dipertahankan).`,
+        confirmLabel: 'Terapkan Data Google Sheets',
+        tone: 'amber',
+        onConfirm: async () => {
+          await onRestoreBackup(preview.payload);
+          const nextCfg: GoogleSheetsSyncConfig = {
+            ...gsheetsConfig,
+            lastSheetsDbPullAt: new Date().toISOString(),
+          };
+          saveGoogleSheetsConfig(nextCfg);
+          onUpdateConfig(nextCfg);
+          showSuccess(
+            `Berhasil memuat ${preview.totalRows.toLocaleString('id-ID')} baris data tulisan dari ${preview.pulledTabsCount} tab Google Sheets ke aplikasi.`
+          );
+        },
+      });
+    } catch (err) {
+      setIsBusy(false);
+      showError(err);
+    }
+  };
+
+  const handleToggleAutoSheetsDbSync = (checked: boolean) => {
+    if (!checked) {
+      const next = { ...gsheetsConfig, autoSheetsDbSyncEnabled: false };
+      saveGoogleSheetsConfig(next);
+      onUpdateConfig(next);
+      return;
+    }
+    if (!gsheetsConfig.spreadsheetId) {
+      showError('Hubungkan atau buat Spreadsheet terlebih dahulu sebelum mengaktifkan sinkronisasi otomatis.');
+      return;
+    }
+    setPendingConfirm({
+      title: 'Aktifkan Sinkronisasi Otomatis ke Database Google Sheets?',
+      description: `Selama Super Admin aktif & akun Google terhubung, aplikasi akan memperbarui seluruh ${DB_SHEET_SPECS.length} tab data tulisan pada spreadsheet "${gsheetsConfig.spreadsheetTitle || gsheetsConfig.spreadsheetId}" secara berkala sesuai interval yang dipilih.`,
+      confirmLabel: 'Aktifkan Sinkronisasi Otomatis',
+      tone: 'emerald',
+      onConfirm: async () => {
+        const next = { ...gsheetsConfig, autoSheetsDbSyncEnabled: true };
+        saveGoogleSheetsConfig(next);
+        onUpdateConfig(next);
+        showSuccess('Sinkronisasi otomatis ke tabel database Google Sheets diaktifkan.');
+      },
+    });
   };
 
   const requestBackupNow = () => {
@@ -697,11 +855,34 @@ export function GoogleSheetsBackupPanel({
               >
                 Hubungkan
               </button>
+              {extractSpreadsheetId(sheetInput) !== PRIMARY_GOOGLE_SHEET_ID && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSheetInput(PRIMARY_GOOGLE_SHEET_ID);
+                    const nextCfg: GoogleSheetsSyncConfig = {
+                      ...gsheetsConfig,
+                      spreadsheetId: PRIMARY_GOOGLE_SHEET_ID,
+                      spreadsheetTitle: 'Database Utama SMA IT AL ITTIHAD',
+                      spreadsheetUrl: PRIMARY_GOOGLE_SHEET_URL,
+                    };
+                    saveGoogleSheetsConfig(nextCfg);
+                    onUpdateConfig(nextCfg);
+                    showSuccess('Target spreadsheet dikembalikan ke Sheet Utama sekolah.');
+                  }}
+                  className="px-3 py-2 bg-slate-200 hover:bg-slate-300 text-slate-800 text-xs font-semibold rounded-xl transition cursor-pointer shrink-0"
+                >
+                  Pakai Sheet Utama
+                </button>
+              )}
             </div>
             {gsheetsConfig.spreadsheetId && (
               <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] bg-white px-3 py-2 rounded-lg border border-slate-200">
                 <span className="text-slate-700 font-semibold truncate">
-                  Terhubung: {gsheetsConfig.spreadsheetTitle || gsheetsConfig.spreadsheetId}
+                  Target Sheet: {gsheetsConfig.spreadsheetTitle || gsheetsConfig.spreadsheetId}{' '}
+                  <span className="text-slate-400 font-mono">
+                    ({gsheetsConfig.spreadsheetId.slice(0, 12)}…)
+                  </span>
                 </span>
                 {gsheetsConfig.spreadsheetUrl && (
                   <a
@@ -716,6 +897,196 @@ export function GoogleSheetsBackupPanel({
                 )}
               </div>
             )}
+          </div>
+        </div>
+
+        {/* Full 18-Table Structured Text Database in Google Sheets */}
+        <div className="p-4 rounded-2xl border-2 border-emerald-200 bg-emerald-50/40 space-y-4">
+          <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+            <div>
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="text-[10px] font-extrabold uppercase tracking-wider px-2 py-0.5 rounded bg-emerald-700 text-white">
+                  Database Utama Data Tulisan
+                </span>
+                <span className="text-[11px] font-semibold text-emerald-900">
+                  {DB_SHEET_SPECS.length} Tabel Terstruktur • ~{totalTextRecordsCount.toLocaleString('id-ID')} Baris Teks
+                </span>
+              </div>
+              <h4 className="text-sm font-bold text-slate-900 mt-1">
+                Semua Data Tulisan Tersimpan Rapi per Tab di Google Sheets
+              </h4>
+              <p className="text-[11px] text-slate-600 mt-0.5">
+                Setiap data tulisan (Siswa, Guru, Kelas, Kategori, Presensi, Mapel, Bank Soal, Jadwal &amp; Nilai Ujian, Remedial, Peringkat, Pengumuman, Organisasi, Akun Admin/Portal, Catatan Upload, &amp; Konfigurasi) disimpan sebagai tabel asli <span className="font-mono">DB_*</span> yang bisa dibaca, diedit, atau dipulihkan kembali ke aplikasi. Foto &amp; gambar base64 besar otomatis dilewati agar spreadsheet cepat &amp; ringan.
+              </p>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
+              <button
+                type="button"
+                disabled={needsAuth || isBusy || !gsheetsConfig.spreadsheetId}
+                onClick={requestPushAllTextTables}
+                className="inline-flex items-center gap-1.5 px-4 py-2 bg-emerald-700 hover:bg-emerald-800 disabled:opacity-50 text-white text-xs font-bold rounded-xl shadow-xs transition cursor-pointer"
+              >
+                <CloudUpload className="w-4 h-4" />
+                <span>Simpan Semua Data Tulisan ke Sheets</span>
+              </button>
+
+              <button
+                type="button"
+                disabled={needsAuth || isBusy || !gsheetsConfig.spreadsheetId}
+                onClick={requestPullFromSheetsDb}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 bg-amber-600 hover:bg-amber-700 disabled:opacity-50 text-white text-xs font-bold rounded-xl shadow-xs transition cursor-pointer"
+              >
+                <Download className="w-3.5 h-3.5" />
+                <span>Tarik Data dari Sheets ke Aplikasi</span>
+              </button>
+
+              <button
+                type="button"
+                disabled={needsAuth || isInspectingDb || !gsheetsConfig.spreadsheetId}
+                onClick={() => handleInspectSheetsDb()}
+                className="inline-flex items-center gap-1.5 px-3 py-2 bg-white hover:bg-slate-100 disabled:opacity-50 text-slate-700 border border-slate-300 text-xs font-semibold rounded-xl transition cursor-pointer"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${isInspectingDb ? 'animate-spin' : ''}`} />
+                <span>Cek Isi Tabel</span>
+              </button>
+            </div>
+          </div>
+
+          {needsAuth && gsheetsConfig.spreadsheetId && (
+            <div className="p-3 rounded-xl bg-amber-50 border border-amber-200 text-amber-900 text-xs flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+              <span>
+                Spreadsheet target sudah disambungkan (ID:{' '}
+                <span className="font-mono font-bold">{gsheetsConfig.spreadsheetId}</span>). Klik{' '}
+                <b>Sign in with Google</b> agar aplikasi memiliki izin membaca &amp; mengisi data
+                ke Google Sheet Anda.
+              </span>
+              <button
+                type="button"
+                onClick={handleGoogleLogin}
+                disabled={isLoggingIn}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-amber-600 hover:bg-amber-700 text-white font-bold rounded-lg text-[11px] transition cursor-pointer shrink-0"
+              >
+                {isLoggingIn ? 'Menghubungkan...' : 'Hubungkan Akun Google'}
+              </button>
+            </div>
+          )}
+
+          {/* Auto-Sync toggle for structured Sheets DB */}
+          <div className="flex flex-col md:flex-row md:items-center justify-between gap-3 p-3 rounded-xl bg-white border border-emerald-200/80">
+            <label className="flex items-center gap-3 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={Boolean(gsheetsConfig.autoSheetsDbSyncEnabled)}
+                onChange={(e) => handleToggleAutoSheetsDbSync(e.target.checked)}
+                className="w-4 h-4 accent-emerald-600"
+              />
+              <div>
+                <p className="text-xs font-bold text-slate-800">
+                  Sinkronisasi Otomatis Semua Data Tulisan ke Google Sheets
+                </p>
+                <p className="text-[11px] text-slate-500">
+                  Otomatis memperbarui seluruh 18 tab <span className="font-mono">DB_*</span> secara berkala selama Super Admin aktif &amp; Google Sheets terhubung.
+                </p>
+              </div>
+            </label>
+
+            <div className="flex flex-wrap items-center gap-3 text-[11px]">
+              {gsheetsConfig.autoSheetsDbSyncEnabled && (
+                <select
+                  value={gsheetsConfig.autoSheetsDbSyncIntervalMinutes || 30}
+                  onChange={(e) => {
+                    const next = {
+                      ...gsheetsConfig,
+                      autoSheetsDbSyncIntervalMinutes: Number(e.target.value) || 30,
+                    };
+                    saveGoogleSheetsConfig(next);
+                    onUpdateConfig(next);
+                  }}
+                  className="px-2.5 py-1.5 bg-slate-50 border border-slate-200 rounded-lg text-xs font-semibold"
+                >
+                  <option value={15}>Setiap 15 menit</option>
+                  <option value={30}>Setiap 30 menit</option>
+                  <option value={60}>Setiap 1 jam</option>
+                  <option value={180}>Setiap 3 jam</option>
+                </select>
+              )}
+              {gsheetsConfig.lastSheetsDbPushAt && (
+                <span className="text-emerald-800 font-mono bg-emerald-100/70 px-2.5 py-1 rounded-lg">
+                  Sync Tulis: {new Date(gsheetsConfig.lastSheetsDbPushAt).toLocaleString('id-ID')}
+                  {gsheetsConfig.lastSheetsDbPushSummary ? ` (${gsheetsConfig.lastSheetsDbPushSummary})` : ''}
+                </span>
+              )}
+            </div>
+          </div>
+
+          {/* 18-Tab Live Status Grid */}
+          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2">
+            {DB_SHEET_SPECS.map((spec) => {
+              const inspected = dbInspection?.tabs.find((t) => t.tabName === spec.tabName);
+              const localCount =
+                spec.key === 'STUDENTS'
+                  ? backupData.students.length
+                  : spec.key === 'TEACHERS'
+                  ? backupData.teachers.length
+                  : spec.key === 'CLASSES'
+                  ? backupData.schoolClasses.length
+                  : spec.key === 'CATEGORIES'
+                  ? backupData.categories.length
+                  : spec.key === 'ATTENDANCE'
+                  ? backupData.attendanceRecords.length
+                  : spec.key === 'EXAM_SUBJECTS'
+                  ? backupData.examSubjects.length
+                  : spec.key === 'EXAM_QUESTIONS'
+                  ? backupData.examQuestions.length
+                  : spec.key === 'EXAMS'
+                  ? backupData.exams.length
+                  : spec.key === 'EXAM_ATTEMPTS'
+                  ? backupData.examAttempts.length
+                  : spec.key === 'REMEDIAL'
+                  ? backupData.remedialRecords.length
+                  : spec.key === 'SEMESTER_RANKS'
+                  ? backupData.semesterRanks.length
+                  : spec.key === 'ANNOUNCEMENTS'
+                  ? backupData.announcements.length
+                  : spec.key === 'PERSONAL_ANNOUNCEMENTS'
+                  ? Object.keys(backupData.studentPersonalAnnouncements || {}).length
+                  : spec.key === 'ORGANIZATIONS'
+                  ? backupData.organizations.length
+                  : spec.key === 'ADMIN_USERS'
+                  ? backupData.users?.length || 0
+                  : spec.key === 'PORTAL_ACCOUNTS'
+                  ? Object.keys(backupData.studentAccounts || {}).length +
+                    Object.keys(backupData.teacherAccounts || {}).length
+                  : spec.key === 'UPLOADS'
+                  ? backupData.uploads?.length || 0
+                  : 6;
+
+              return (
+                <div
+                  key={spec.tabName}
+                  title={spec.description}
+                  className="bg-white px-2.5 py-2 rounded-xl border border-slate-200/90 text-[11px] space-y-0.5"
+                >
+                  <div className="flex items-center justify-between gap-1">
+                    <span className="font-mono font-bold text-emerald-800 truncate">
+                      {spec.tabName}
+                    </span>
+                    <span className="font-mono font-extrabold text-slate-900 shrink-0">
+                      {inspected ? (inspected.exists ? inspected.rowCount : '-') : localCount}
+                    </span>
+                  </div>
+                  <p className="text-[10px] text-slate-500 truncate">{spec.label}</p>
+                  {inspected && (
+                    <p className="text-[9px] text-slate-400">
+                      {inspected.exists
+                        ? `Di Sheets: ${inspected.rowCount} • Lokal: ${localCount}`
+                        : `Belum dibuat • Lokal: ${localCount}`}
+                    </p>
+                  )}
+                </div>
+              );
+            })}
           </div>
         </div>
 

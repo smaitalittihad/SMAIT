@@ -21,7 +21,13 @@ import {
   recordFirestoreRealtimeChanges,
   recordFirestoreWriteDocs,
 } from './firestoreQuotaTracker';
-import type { DatabaseBackupPayload } from './googleSheetsService';
+import {
+  DEFAULT_GSHEETS_CONFIG,
+  PRIMARY_GOOGLE_SHEET_ID,
+  PRIMARY_GOOGLE_SHEET_URL,
+  type DatabaseBackupPayload,
+  type GoogleSheetsSyncConfig,
+} from './googleSheetsService';
 import firebaseConfig from '../../firebase-applet-config.json';
 import {
   Student,
@@ -85,6 +91,7 @@ const STU_PORTAL_CONFIG_DOC_ID = 'student_portal_config';
 const TEACHER_PORTAL_CONFIG_DOC_ID = 'teacher_portal_config';
 const MENU_ORDER_CONFIG_DOC_ID = 'menu_order_config';
 const REMEDIAL_CONFIG_DOC_ID = 'remedial_config';
+const GSHEETS_CONFIG_DOC_ID = 'gsheets_config';
 
 function toUserDocId(userId: string): string {
   return userId.startsWith(USER_DOC_PREFIX) ? userId : `${USER_DOC_PREFIX}${userId}`;
@@ -314,6 +321,7 @@ const LIVE_SETTINGS_KINDS = [
   'teacher_portal_config',
   'menu_order_config',
   'remedial_config',
+  'gsheets_config',
 ];
 
 const settingsStreamListeners = new Set<SettingsStreamListener>();
@@ -1219,6 +1227,34 @@ export const FirestoreService = {
         });
       } else {
         callback({ defaultPassingGrade: 75, subjectPassingGrades: {} });
+      }
+    });
+  },
+
+  /**
+   * Real-time listener for shared Google Sheets target configuration (settings/gsheets_config)
+   */
+  subscribeGsheetsConfig(callback: (config: GoogleSheetsSyncConfig) => void): () => void {
+    return subscribeSharedSettings((docsMap) => {
+      const data = docsMap.get(GSHEETS_CONFIG_DOC_ID) as
+        | (Partial<GoogleSheetsSyncConfig> & { _kind?: string })
+        | undefined;
+      if (data) {
+        const { _kind, ...rest } = data;
+        void _kind;
+        const cleanId = (rest.spreadsheetId || '').trim() || PRIMARY_GOOGLE_SHEET_ID;
+        callback({
+          ...DEFAULT_GSHEETS_CONFIG,
+          ...rest,
+          spreadsheetId: cleanId,
+          spreadsheetTitle:
+            rest.spreadsheetTitle || DEFAULT_GSHEETS_CONFIG.spreadsheetTitle,
+          spreadsheetUrl:
+            rest.spreadsheetUrl ||
+            (cleanId === PRIMARY_GOOGLE_SHEET_ID
+              ? PRIMARY_GOOGLE_SHEET_URL
+              : `https://docs.google.com/spreadsheets/d/${cleanId}/edit`),
+        });
       }
     });
   },
@@ -2485,6 +2521,24 @@ export const FirestoreService = {
   },
 
   /**
+   * Save linked Google Sheets metadata configuration across admin sessions (no OAuth tokens stored)
+   */
+  async saveGsheetsConfig(config: GoogleSheetsSyncConfig): Promise<void> {
+    try {
+      await setDoc(
+        doc(db, COLLECTIONS.SETTINGS, GSHEETS_CONFIG_DOC_ID),
+        stripUndefined({ ...config, _kind: 'gsheets_config' })
+      );
+    } catch (error) {
+      handleFirestoreError(
+        error,
+        OperationType.WRITE,
+        `${COLLECTIONS.SETTINGS}/${GSHEETS_CONFIG_DOC_ID}`
+      );
+    }
+  },
+
+  /**
    * Restore initial SMA IT AL ITTIHAD XII 1 database (students, categories, letterhead; clean attendance & uploads)
    */
   async resetDatabaseToFactory(): Promise<void> {
@@ -2644,6 +2698,28 @@ export const FirestoreService = {
       })
     );
 
+    (d.users || []).forEach((u) =>
+      ops.push({
+        type: 'set',
+        ref: doc(db, COLLECTIONS.SETTINGS, toUserDocId(u.id)),
+        data: { ...u, _kind: 'user' },
+      })
+    );
+    (d.uploads || []).forEach((upl) =>
+      ops.push({
+        type: 'set',
+        ref: doc(db, COLLECTIONS.SETTINGS, toUploadDocId(upl.id)),
+        data: { ...upl, _kind: 'upload' },
+      })
+    );
+    Object.values(d.studentPersonalAnnouncements || {}).forEach((pa) =>
+      ops.push({
+        type: 'set',
+        ref: doc(db, COLLECTIONS.SETTINGS, toStudentAnnouncementDocId(pa.studentId || pa.id)),
+        data: { ...pa, _kind: 'student_personal_announcement' },
+      })
+    );
+
     if (d.remedialConfig) {
       ops.push({
         type: 'set',
@@ -2670,6 +2746,13 @@ export const FirestoreService = {
         type: 'set',
         ref: doc(db, COLLECTIONS.SETTINGS, TEACHER_PORTAL_CONFIG_DOC_ID),
         data: { ...d.teacherPortalConfig, _kind: 'teacher_portal_config' },
+      });
+    }
+    if (d.menuOrderConfig) {
+      ops.push({
+        type: 'set',
+        ref: doc(db, COLLECTIONS.SETTINGS, MENU_ORDER_CONFIG_DOC_ID),
+        data: { ...d.menuOrderConfig, _kind: 'menu_order_config' },
       });
     }
 

@@ -106,7 +106,7 @@
     },
     "/settings/{settingId}": {
       "schema": { "$ref": "#/entities/LetterheadConfig" },
-      "description": "Kop surat, system init, synced admin accounts (usr-*), master teachers (tch-*), teacher portal accounts (tchacc-*), teacher_portal_config, menu_order_config, classes & walas (cls-*), shared upload batches (upl-*), organizations & meetings (org-*), shared announcements/notes (ann-*), admin session alerts (alt-*), student portal accounts (stuacc-*), student personal announcements (stuann-*), device registration quota (devreg-*), exam subjects (sub-*), exam questions (exq-*), exams (exm-*), exam attempts (exa-*), semester rankings (rnk-*), remedial records (rem-*), remedial_config, and student_portal_config"
+      "description": "Kop surat, system init, synced admin accounts (usr-*), master teachers (tch-*), teacher portal accounts (tchacc-*), teacher_portal_config, menu_order_config, gsheets_config, classes & walas (cls-*), shared upload batches (upl-*), organizations & meetings (org-*), shared announcements/notes (ann-*), admin session alerts (alt-*), student portal accounts (stuacc-*), student personal announcements (stuann-*), device registration quota (devreg-*), exam subjects (sub-*), exam questions (exq-*), exams (exm-*), exam attempts (exa-*), semester rankings (rnk-*), remedial records (rem-*), remedial_config, and student_portal_config"
     }
   }
 }

@@ -110,10 +110,10 @@ export function DatabaseManagerView({
             </span>
           </div>
           <h2 className="text-xl font-bold text-slate-900 mt-1.5">
-            Data Permanen, Backup Google Sheets &amp; Sinkronisasi
+            Database Google Sheets (Data Tulisan), Backup &amp; Sinkronisasi
           </h2>
           <p className="text-slate-500 text-xs mt-0.5">
-            Data permanen &amp; besar (siswa, guru, kelas, bank soal, remedial, peringkat, riwayat presensi, kategori) dimuat sekali secara efisien &amp; di-backup ke Google Sheets/JSON, sementara pemantauan langsung (kehadiran hari ini, ujian aktif, status online, alert admin) berjalan real-time.
+            Seluruh data tulisan (siswa, guru, kelas, kategori, presensi, mapel, bank soal, jadwal &amp; nilai ujian, remedial, peringkat, pengumuman, organisasi, akun, &amp; konfigurasi) dapat disimpan, dibaca, dan disinkronkan sebagai 18 tabel terstruktur di Google Sheets, sementara pemantauan langsung berjalan real-time.
           </p>
         </div>
 

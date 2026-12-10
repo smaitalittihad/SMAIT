@@ -49,6 +49,7 @@ import {
   loadGoogleSheetsConfig,
   saveGoogleSheetsConfig,
 } from './services/googleSheetsService';
+import { pushAllTextTablesToGoogleSheets } from './services/googleSheetsDatabase';
 import { getWorkspaceAccessToken } from './services/googleWorkspaceAuth';
 import { sanitizeDocId } from './services/crypto';
 import { getLocalDateStr } from './utils/dateUtils';
@@ -1136,6 +1137,11 @@ export default function App() {
       setRemedialConfig(remoteCfg);
     });
 
+    const unsubGsheetsConfig = FirestoreService.subscribeGsheetsConfig((remoteGsheetsCfg) => {
+      setGsheetsConfig(remoteGsheetsCfg);
+      saveGoogleSheetsConfig(remoteGsheetsCfg);
+    });
+
     return () => {
       active = false;
       unsubUsers();
@@ -1149,6 +1155,7 @@ export default function App() {
       unsubTeacherPortalConfig();
       unsubMenuOrderConfig();
       unsubRemedialConfig();
+      unsubGsheetsConfig();
       unsubQuota();
     };
   }, [applyPermanentCollections]);
@@ -1213,7 +1220,7 @@ export default function App() {
     return () => clearInterval(timer);
   }, [currentUser, apiConfig, students, attendanceRecords]);
 
-  // Periodic Auto-Backup to Google Sheets (Super Admin only, when Google Sheets session is connected)
+  // Periodic Auto-Backup & Auto-Sync to Google Sheets (Super Admin only, when Google Sheets session is connected)
   const backupDataBundle = useMemo<DatabaseBackupPayload['data']>(
     () => ({
       students,
@@ -1235,6 +1242,10 @@ export default function App() {
       teacherAccounts,
       studentPortalConfig,
       teacherPortalConfig,
+      users,
+      uploads,
+      studentPersonalAnnouncements,
+      menuOrderConfig,
     }),
     [
       students,
@@ -1256,6 +1267,10 @@ export default function App() {
       teacherAccounts,
       studentPortalConfig,
       teacherPortalConfig,
+      users,
+      uploads,
+      studentPersonalAnnouncements,
+      menuOrderConfig,
     ]
   );
   const backupDataRef = useRef(backupDataBundle);
@@ -1265,46 +1280,84 @@ export default function App() {
     if (
       !currentUser ||
       currentUser.role !== 'super_admin' ||
-      !gsheetsConfig.autoBackupEnabled ||
+      (!gsheetsConfig.autoBackupEnabled && !gsheetsConfig.autoSheetsDbSyncEnabled) ||
       !gsheetsConfig.spreadsheetId
     ) {
       return;
     }
 
-    const intervalMs = Math.max(15, gsheetsConfig.autoBackupIntervalMinutes || 60) * 60 * 1000;
-    const checkAndBackup = async () => {
+    const checkAndSync = async () => {
       const token = getWorkspaceAccessToken();
       if (!token) return;
-      const lastMs = gsheetsConfig.lastBackupAt
-        ? new Date(gsheetsConfig.lastBackupAt).getTime()
-        : 0;
-      if (Date.now() - lastMs < intervalMs) return;
+      let latestCfg = gsheetsConfig;
 
-      try {
-        const snapshot = backupDataRef.current;
-        const payload = buildBackupPayload(snapshot, {
-          exportedBy: `${currentUser.name} (Auto)`,
-          schoolName: letterhead.schoolName || 'SMA IT AL ITTIHAD',
-          compactNoImages: gsheetsConfig.excludeHeavyImagesInBackup,
-        });
-        const res = await appendBackupToGoogleSheet(
-          token,
-          gsheetsConfig.spreadsheetId,
-          payload
-        );
-        const nextCfg: GoogleSheetsSyncConfig = {
-          ...gsheetsConfig,
-          lastBackupAt: new Date().toISOString(),
-          lastBackupSummary: `${res.sizeKb} KB (${res.chunksCount} bagian) • Auto`,
-        };
-        saveGoogleSheetsConfig(nextCfg);
-        setGsheetsConfig(nextCfg);
-      } catch (err) {
-        console.warn('Auto backup to Google Sheets skipped:', err);
+      if (gsheetsConfig.autoBackupEnabled) {
+        const backupIntervalMs =
+          Math.max(15, gsheetsConfig.autoBackupIntervalMinutes || 60) * 60 * 1000;
+        const lastBackupMs = gsheetsConfig.lastBackupAt
+          ? new Date(gsheetsConfig.lastBackupAt).getTime()
+          : 0;
+        if (Date.now() - lastBackupMs >= backupIntervalMs) {
+          try {
+            const snapshot = backupDataRef.current;
+            const payload = buildBackupPayload(snapshot, {
+              exportedBy: `${currentUser.name} (Auto)`,
+              schoolName: letterhead.schoolName || 'SMA IT AL ITTIHAD',
+              compactNoImages: gsheetsConfig.excludeHeavyImagesInBackup,
+            });
+            const res = await appendBackupToGoogleSheet(
+              token,
+              gsheetsConfig.spreadsheetId,
+              payload
+            );
+            latestCfg = {
+              ...latestCfg,
+              lastBackupAt: new Date().toISOString(),
+              lastBackupSummary: `${res.sizeKb} KB (${res.chunksCount} bagian) • Auto`,
+            };
+            saveGoogleSheetsConfig(latestCfg);
+            setGsheetsConfig(latestCfg);
+            FirestoreService.saveGsheetsConfig(latestCfg).catch(console.warn);
+          } catch (err) {
+            console.warn('Auto backup to Google Sheets skipped:', err);
+          }
+        }
+      }
+
+      if (latestCfg.autoSheetsDbSyncEnabled) {
+        const dbIntervalMs =
+          Math.max(15, latestCfg.autoSheetsDbSyncIntervalMinutes || 30) * 60 * 1000;
+        const lastPushMs = latestCfg.lastSheetsDbPushAt
+          ? new Date(latestCfg.lastSheetsDbPushAt).getTime()
+          : 0;
+        if (Date.now() - lastPushMs >= dbIntervalMs) {
+          try {
+            const snapshot = backupDataRef.current;
+            const res = await pushAllTextTablesToGoogleSheets(
+              token,
+              latestCfg.spreadsheetId,
+              snapshot,
+              {
+                schoolName: letterhead.schoolName || 'SMA IT AL ITTIHAD',
+                syncedBy: `${currentUser.name} (Auto)`,
+              }
+            );
+            latestCfg = {
+              ...latestCfg,
+              lastSheetsDbPushAt: res.syncedAt,
+              lastSheetsDbPushSummary: `${res.totalRows.toLocaleString('id-ID')} baris teks di ${res.syncedTabs} tab • Auto`,
+            };
+            saveGoogleSheetsConfig(latestCfg);
+            setGsheetsConfig(latestCfg);
+            FirestoreService.saveGsheetsConfig(latestCfg).catch(console.warn);
+          } catch (err) {
+            console.warn('Auto sync Google Sheets DB tables skipped:', err);
+          }
+        }
       }
     };
 
-    const timer = setInterval(checkAndBackup, 60_000);
+    const timer = setInterval(checkAndSync, 60_000);
     return () => clearInterval(timer);
   }, [currentUser, gsheetsConfig, letterhead.schoolName]);
 
@@ -2806,6 +2859,10 @@ export default function App() {
     if (d.teacherAccounts) setTeacherAccounts(d.teacherAccounts);
     if (d.studentPortalConfig) setStudentPortalConfig(d.studentPortalConfig);
     if (d.teacherPortalConfig) setTeacherPortalConfig(d.teacherPortalConfig);
+    if (Array.isArray(d.users)) setUsers(d.users);
+    if (Array.isArray(d.uploads)) setUploads(d.uploads);
+    if (d.studentPersonalAnnouncements) setStudentPersonalAnnouncements(d.studentPersonalAnnouncements);
+    if (d.menuOrderConfig) setMenuOrderConfig(d.menuOrderConfig);
 
     await FirestoreService.restoreFromBackupPayload(payload);
   }, []);
@@ -4240,7 +4297,11 @@ export default function App() {
               backupData={backupDataBundle}
               remedialDefaultKkm={remedialConfig.defaultPassingGrade}
               gsheetsConfig={gsheetsConfig}
-              onUpdateGsheetsConfig={setGsheetsConfig}
+              onUpdateGsheetsConfig={(next) => {
+                setGsheetsConfig(next);
+                saveGoogleSheetsConfig(next);
+                FirestoreService.saveGsheetsConfig(next).catch(console.warn);
+              }}
               onRestoreBackup={handleRestoreBackupPayload}
               onPruneWebcamSnapshots={handlePruneWebcamSnapshots}
               onRefreshPermanentData={handleRefreshPermanentData}

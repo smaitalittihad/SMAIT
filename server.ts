@@ -3,20 +3,44 @@ import express from 'express';
 import http from 'http';
 import path from 'path';
 import { fileURLToPath } from 'url';
-import { GoogleGenAI, Type } from '@google/genai';
+import type { GoogleGenAI, Schema } from '@google/genai';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
-const PORT = Number(process.env.PORT || 3000);
+function resolvePort(): number {
+  const args = process.argv.slice(2);
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i];
+    if (arg === '--port' && args[i + 1]) {
+      const parsed = Number(args[i + 1]);
+      if (Number.isFinite(parsed) && parsed > 0) return parsed;
+    } else if (arg.startsWith('--port=')) {
+      const parsed = Number(arg.slice('--port='.length));
+      if (Number.isFinite(parsed) && parsed > 0) return parsed;
+    }
+  }
+  const envPort = Number(process.env.PORT);
+  if (process.env.NODE_ENV !== 'production') {
+    // Avoid colliding with the container's reverse-proxy port 8080 in dev mode
+    if (Number.isFinite(envPort) && envPort > 0 && envPort !== 8080) {
+      return envPort;
+    }
+    return 3000;
+  }
+  return Number.isFinite(envPort) && envPort > 0 ? envPort : 3000;
+}
+
+const PORT = resolvePort();
 const MODEL_NAME = 'gemini-4-hydrogen';
 
-function getAiClient(): GoogleGenAI {
+async function createAiSession(): Promise<{ ai: GoogleGenAI; questionAnalysisSchema: Schema }> {
   const apiKey = (process.env.GEMINI_API_KEY || '').trim();
   if (!apiKey || apiKey === 'MY_GEMINI_API_KEY') {
     throw new Error('GEMINI_API_KEY belum dikonfigurasi pada server.');
   }
-  return new GoogleGenAI({
+  const { GoogleGenAI, Type } = await import('@google/genai');
+  const ai = new GoogleGenAI({
     apiKey,
     httpOptions: {
       headers: {
@@ -24,6 +48,59 @@ function getAiClient(): GoogleGenAI {
       },
     },
   });
+  const questionAnalysisSchema: Schema = {
+    type: Type.OBJECT,
+    properties: {
+      questions: {
+        type: Type.ARRAY,
+        items: {
+          type: Type.OBJECT,
+          properties: {
+            type: {
+              type: Type.STRING,
+              description: 'Salah satu dari: pg, benar_salah, isian, esai',
+            },
+            prompt: {
+              type: Type.STRING,
+              description: 'Teks pertanyaan utama tanpa nomor urut di depan',
+            },
+            options: {
+              type: Type.ARRAY,
+              items: { type: Type.STRING },
+              description: 'Daftar opsi jawaban bersih tanpa huruf A./B./C./D./E. untuk soal pg; kosongkan jika bukan pg',
+            },
+            correctAnswer: {
+              type: Type.STRING,
+              description: 'Kunci jawaban: huruf A-E untuk pg, Benar/Salah untuk benar_salah, kata kunci singkat untuk isian, atau kosong untuk esai',
+            },
+            topic: {
+              type: Type.STRING,
+              description: 'Topik atau materi soal jika dapat diidentifikasi',
+            },
+            formulaNote: {
+              type: Type.STRING,
+              description: 'Rumus matematika/fisika/kimia jika ada pada soal',
+            },
+            difficulty: {
+              type: Type.STRING,
+              description: 'Salah satu dari: mudah, sedang, sulit',
+            },
+            points: {
+              type: Type.NUMBER,
+              description: 'Bobot poin soal (default 10 untuk PG/BS/Isian, 20 untuk Esai)',
+            },
+            explanation: {
+              type: Type.STRING,
+              description: 'Pembahasan atau rubrik penilaian singkat jika ada',
+            },
+          },
+          required: ['type', 'prompt'],
+        },
+      },
+    },
+    required: ['questions'],
+  };
+  return { ai, questionAnalysisSchema };
 }
 
 async function callGeminiWithRetry<T>(fn: () => Promise<T>, maxRetries = 2): Promise<T> {
@@ -44,63 +121,14 @@ async function callGeminiWithRetry<T>(fn: () => Promise<T>, maxRetries = 2): Pro
   throw lastErr;
 }
 
-const QUESTION_ANALYSIS_SCHEMA = {
-  type: Type.OBJECT,
-  properties: {
-    questions: {
-      type: Type.ARRAY,
-      items: {
-        type: Type.OBJECT,
-        properties: {
-          type: {
-            type: Type.STRING,
-            description: 'Salah satu dari: pg, benar_salah, isian, esai',
-          },
-          prompt: {
-            type: Type.STRING,
-            description: 'Teks pertanyaan utama tanpa nomor urut di depan',
-          },
-          options: {
-            type: Type.ARRAY,
-            items: { type: Type.STRING },
-            description: 'Daftar opsi jawaban bersih tanpa huruf A./B./C./D./E. untuk soal pg; kosongkan jika bukan pg',
-          },
-          correctAnswer: {
-            type: Type.STRING,
-            description: 'Kunci jawaban: huruf A-E untuk pg, Benar/Salah untuk benar_salah, kata kunci singkat untuk isian, atau kosong untuk esai',
-          },
-          topic: {
-            type: Type.STRING,
-            description: 'Topik atau materi soal jika dapat diidentifikasi',
-          },
-          formulaNote: {
-            type: Type.STRING,
-            description: 'Rumus matematika/fisika/kimia jika ada pada soal',
-          },
-          difficulty: {
-            type: Type.STRING,
-            description: 'Salah satu dari: mudah, sedang, sulit',
-          },
-          points: {
-            type: Type.NUMBER,
-            description: 'Bobot poin soal (default 10 untuk PG/BS/Isian, 20 untuk Esai)',
-          },
-          explanation: {
-            type: Type.STRING,
-            description: 'Pembahasan atau rubrik penilaian singkat jika ada',
-          },
-        },
-        required: ['type', 'prompt'],
-      },
-    },
-  },
-  required: ['questions'],
-};
-
 async function startServer() {
   const app = express();
   const httpServer = http.createServer(app);
   app.use(express.json({ limit: '4mb' }));
+
+  app.get('/api/health', (_req, res) => {
+    res.json({ ok: true, port: PORT });
+  });
 
   app.post('/api/exam/analyze-questions', async (req, res) => {
     try {
@@ -117,7 +145,7 @@ async function startServer() {
         return;
       }
 
-      const ai = getAiClient();
+      const { ai, questionAnalysisSchema } = await createAiSession();
       const systemInstruction = `Anda adalah asisten ahli penyusunan dan parsing soal ujian sekolah SMA di Indonesia.
 Tugas Anda: ekstrak dan strukturkan SEMUA butir soal dari teks mentah yang ditempel guru ke format JSON terstruktur.
 Aturan klasifikasi tipe:
@@ -141,7 +169,7 @@ ${rawText}
           config: {
             systemInstruction,
             responseMimeType: 'application/json',
-            responseSchema: QUESTION_ANALYSIS_SCHEMA,
+            responseSchema: questionAnalysisSchema,
           },
         })
       );
@@ -169,8 +197,10 @@ ${rawText}
     const vite = await createViteServer({
       server: {
         middlewareMode: true,
+        allowedHosts: true,
         hmr: false,
-        ws: { server: httpServer },
+        ws: false,
+        watch: process.env.DISABLE_HMR === 'true' ? null : undefined,
       },
       appType: 'spa',
     });
@@ -182,6 +212,11 @@ ${rawText}
       res.sendFile(path.join(distDir, 'index.html'));
     });
   }
+
+  httpServer.on('error', (err) => {
+    console.error('HTTP server error:', err);
+    process.exit(1);
+  });
 
   httpServer.listen(PORT, '0.0.0.0', () => {
     console.log(`SMA IT AL ITTIHAD Server running on http://0.0.0.0:${PORT}`);

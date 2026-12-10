@@ -6,21 +6,25 @@ import {
   ExamQuestion,
   ExamSubject,
   LetterheadConfig,
+  MenuOrderConfig,
   RemedialConfig,
   RemedialRecord,
   SchoolClass,
   SemesterRankRecord,
   SharedAnnouncement,
+  SharedUploadBatch,
   Student,
   StudentAccountRecord,
   StudentOrganization,
+  StudentPersonalAnnouncement,
   StudentPortalConfig,
   Teacher,
   TeacherAccountRecord,
   TeacherPortalConfig,
+  User,
 } from '../types';
 
-const SHEETS_API_BASE = 'https://sheets.googleapis.com/v4/spreadsheets';
+export const SHEETS_API_BASE = 'https://sheets.googleapis.com/v4/spreadsheets';
 const CONFIG_STORAGE_KEY = 'alittihad_gsheets_backup_cfg_v1';
 const CHUNK_SIZE = 40_000; // Well below Google Sheets 50,000 char/cell limit
 
@@ -40,18 +44,29 @@ export interface GoogleSheetsSyncConfig {
   autoBackupEnabled: boolean;
   autoBackupIntervalMinutes: number;
   excludeHeavyImagesInBackup: boolean;
+  autoSheetsDbSyncEnabled?: boolean;
+  autoSheetsDbSyncIntervalMinutes?: number;
   lastBackupAt?: string;
   lastBackupSummary?: string;
   lastReportExportAt?: string;
+  lastSheetsDbPushAt?: string;
+  lastSheetsDbPushSummary?: string;
+  lastSheetsDbPullAt?: string;
 }
 
+export const PRIMARY_GOOGLE_SHEET_ID = '1Z3Nc21LTm3H90e8kpmnTcG2uGnzGbfXORMxdlwuGwPs';
+export const PRIMARY_GOOGLE_SHEET_URL =
+  'https://docs.google.com/spreadsheets/d/1Z3Nc21LTm3H90e8kpmnTcG2uGnzGbfXORMxdlwuGwPs/edit?gid=0#gid=0';
+
 export const DEFAULT_GSHEETS_CONFIG: GoogleSheetsSyncConfig = {
-  spreadsheetId: '',
-  spreadsheetTitle: '',
-  spreadsheetUrl: '',
+  spreadsheetId: PRIMARY_GOOGLE_SHEET_ID,
+  spreadsheetTitle: 'Database Utama SMA IT AL ITTIHAD',
+  spreadsheetUrl: PRIMARY_GOOGLE_SHEET_URL,
   autoBackupEnabled: false,
   autoBackupIntervalMinutes: 60,
   excludeHeavyImagesInBackup: true,
+  autoSheetsDbSyncEnabled: false,
+  autoSheetsDbSyncIntervalMinutes: 30,
 };
 
 export function loadGoogleSheetsConfig(): GoogleSheetsSyncConfig {
@@ -59,9 +74,20 @@ export function loadGoogleSheetsConfig(): GoogleSheetsSyncConfig {
     const raw = window.localStorage?.getItem(CONFIG_STORAGE_KEY);
     if (!raw) return DEFAULT_GSHEETS_CONFIG;
     const parsed = JSON.parse(raw) as Partial<GoogleSheetsSyncConfig>;
+    const hasCustomSheet = Boolean(parsed.spreadsheetId && parsed.spreadsheetId.trim());
     return {
       ...DEFAULT_GSHEETS_CONFIG,
       ...parsed,
+      spreadsheetId: hasCustomSheet
+        ? parsed.spreadsheetId!.trim()
+        : PRIMARY_GOOGLE_SHEET_ID,
+      spreadsheetTitle: hasCustomSheet
+        ? parsed.spreadsheetTitle || DEFAULT_GSHEETS_CONFIG.spreadsheetTitle
+        : DEFAULT_GSHEETS_CONFIG.spreadsheetTitle,
+      spreadsheetUrl: hasCustomSheet
+        ? parsed.spreadsheetUrl ||
+          `https://docs.google.com/spreadsheets/d/${parsed.spreadsheetId!.trim()}/edit`
+        : PRIMARY_GOOGLE_SHEET_URL,
     };
   } catch {
     return DEFAULT_GSHEETS_CONFIG;
@@ -120,6 +146,10 @@ export interface DatabaseBackupPayload {
     teacherAccounts: Record<string, TeacherAccountRecord>;
     studentPortalConfig: StudentPortalConfig;
     teacherPortalConfig: TeacherPortalConfig;
+    users?: User[];
+    uploads?: SharedUploadBatch[];
+    studentPersonalAnnouncements?: Record<string, StudentPersonalAnnouncement>;
+    menuOrderConfig?: MenuOrderConfig;
   };
 }
 
@@ -327,7 +357,7 @@ export function buildBackupPayload(
   };
 }
 
-async function sheetsFetch<T>(
+export async function sheetsFetch<T>(
   url: string,
   accessToken: string,
   init?: RequestInit
@@ -358,7 +388,7 @@ async function sheetsFetch<T>(
   return (await res.json()) as T;
 }
 
-function escapeSheetName(title: string): string {
+export function escapeSheetName(title: string): string {
   return `'${title.replace(/'/g, "''")}'`;
 }
 
@@ -421,7 +451,7 @@ export async function createArchiveSpreadsheet(
   };
 }
 
-async function ensureSheetTabsExist(
+export async function ensureSheetTabsExist(
   accessToken: string,
   spreadsheetId: string,
   requiredTabs: string[]
