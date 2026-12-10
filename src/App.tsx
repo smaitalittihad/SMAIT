@@ -41,6 +41,15 @@ import {
 import { StorageService } from './services/storage';
 import { ApiSyncService } from './services/apiSyncService';
 import { FirestoreService } from './services/firestoreService';
+import {
+  appendBackupToGoogleSheet,
+  buildBackupPayload,
+  DatabaseBackupPayload,
+  GoogleSheetsSyncConfig,
+  loadGoogleSheetsConfig,
+  saveGoogleSheetsConfig,
+} from './services/googleSheetsService';
+import { getWorkspaceAccessToken } from './services/googleWorkspaceAuth';
 import { sanitizeDocId } from './services/crypto';
 import { getLocalDateStr } from './utils/dateUtils';
 import {
@@ -69,10 +78,16 @@ import {
   ArrowLeftRight,
   PlusSquare,
   AlertOctagon,
+  AlertTriangle,
+  ExternalLink,
   X,
 } from 'lucide-react';
 import {
   testFirestoreConnection,
+  subscribeFirestoreQuotaExceeded,
+  FIRESTORE_PRICING_URL,
+  FIRESTORE_UPGRADE_URL,
+  type FirestoreErrorInfo,
 } from './lib/firebase';
 
 import { Navbar } from './components/Navbar';
@@ -191,6 +206,11 @@ export default function App() {
       return true;
     }
   });
+  const [quotaExceededInfo, setQuotaExceededInfo] = useState<FirestoreErrorInfo | null>(null);
+  const [quotaBannerDismissed, setQuotaBannerDismissed] = useState<boolean>(false);
+  const [gsheetsConfig, setGsheetsConfig] = useState<GoogleSheetsSyncConfig>(() =>
+    loadGoogleSheetsConfig()
+  );
 
   const todayStr = getLocalDateStr();
   const adminNotificationsEnabled = studentPortalConfig.adminNotificationsEnabled !== false;
@@ -660,7 +680,7 @@ export default function App() {
       if (!userObj) return;
       if (document.visibilityState === 'visible' && document.hasFocus()) {
         checkSleepOrFreezeGap();
-        if (now - lastHeartbeatSyncAt >= 14_500) {
+        if (now - lastHeartbeatSyncAt >= 90_000) {
           lastHeartbeatSyncAt = now;
           syncMySession(true);
         }
@@ -898,6 +918,11 @@ export default function App() {
   // Real-time Firestore sync (single shared source of truth across all Admin sessions)
   useEffect(() => {
     let active = true;
+    const unsubQuota = subscribeFirestoreQuotaExceeded((info) => {
+      if (active) {
+        setQuotaExceededInfo(info);
+      }
+    });
     testFirestoreConnection().catch(console.warn);
     FirestoreService.initializeDatabaseIfEmpty()
       .catch(console.warn)
@@ -1121,6 +1146,7 @@ export default function App() {
       unsubMenuOrderConfig();
       unsubRemedialRecords();
       unsubRemedialConfig();
+      unsubQuota();
     };
   }, []);
 
@@ -1183,6 +1209,101 @@ export default function App() {
 
     return () => clearInterval(timer);
   }, [currentUser, apiConfig, students, attendanceRecords]);
+
+  // Periodic Auto-Backup to Google Sheets (Super Admin only, when Google Sheets session is connected)
+  const backupDataBundle = useMemo<DatabaseBackupPayload['data']>(
+    () => ({
+      students,
+      attendanceRecords,
+      categories,
+      teachers,
+      schoolClasses,
+      examSubjects,
+      examQuestions,
+      exams,
+      examAttempts,
+      remedialRecords,
+      remedialConfig,
+      announcements,
+      organizations,
+      letterhead,
+      semesterRanks,
+      studentAccounts,
+      teacherAccounts,
+      studentPortalConfig,
+      teacherPortalConfig,
+    }),
+    [
+      students,
+      attendanceRecords,
+      categories,
+      teachers,
+      schoolClasses,
+      examSubjects,
+      examQuestions,
+      exams,
+      examAttempts,
+      remedialRecords,
+      remedialConfig,
+      announcements,
+      organizations,
+      letterhead,
+      semesterRanks,
+      studentAccounts,
+      teacherAccounts,
+      studentPortalConfig,
+      teacherPortalConfig,
+    ]
+  );
+  const backupDataRef = useRef(backupDataBundle);
+  backupDataRef.current = backupDataBundle;
+
+  useEffect(() => {
+    if (
+      !currentUser ||
+      currentUser.role !== 'super_admin' ||
+      !gsheetsConfig.autoBackupEnabled ||
+      !gsheetsConfig.spreadsheetId
+    ) {
+      return;
+    }
+
+    const intervalMs = Math.max(15, gsheetsConfig.autoBackupIntervalMinutes || 60) * 60 * 1000;
+    const checkAndBackup = async () => {
+      const token = getWorkspaceAccessToken();
+      if (!token) return;
+      const lastMs = gsheetsConfig.lastBackupAt
+        ? new Date(gsheetsConfig.lastBackupAt).getTime()
+        : 0;
+      if (Date.now() - lastMs < intervalMs) return;
+
+      try {
+        const snapshot = backupDataRef.current;
+        const payload = buildBackupPayload(snapshot, {
+          exportedBy: `${currentUser.name} (Auto)`,
+          schoolName: letterhead.schoolName || 'SMA IT AL ITTIHAD',
+          compactNoImages: gsheetsConfig.excludeHeavyImagesInBackup,
+        });
+        const res = await appendBackupToGoogleSheet(
+          token,
+          gsheetsConfig.spreadsheetId,
+          payload
+        );
+        const nextCfg: GoogleSheetsSyncConfig = {
+          ...gsheetsConfig,
+          lastBackupAt: new Date().toISOString(),
+          lastBackupSummary: `${res.sizeKb} KB (${res.chunksCount} bagian) • Auto`,
+        };
+        saveGoogleSheetsConfig(nextCfg);
+        setGsheetsConfig(nextCfg);
+      } catch (err) {
+        console.warn('Auto backup to Google Sheets skipped:', err);
+      }
+    };
+
+    const timer = setInterval(checkAndBackup, 60_000);
+    return () => clearInterval(timer);
+  }, [currentUser, gsheetsConfig, letterhead.schoolName]);
 
   // Keep organization/OSIS & subject attendance strictly isolated from daily school attendance
   const academicRecords = useMemo(
@@ -2622,6 +2743,48 @@ export default function App() {
     alert('Database Cloud berhasil dipulihkan ke data awal SMA IT AL ITTIHAD (29 santri XII 1, presensi bersih).');
   }, []);
 
+  const handleRestoreBackupPayload = useCallback(async (payload: DatabaseBackupPayload) => {
+    const d = payload.data;
+    if (Array.isArray(d.students)) setStudents(d.students);
+    if (Array.isArray(d.attendanceRecords)) setAttendanceRecords(d.attendanceRecords);
+    if (Array.isArray(d.categories)) setCategories(d.categories);
+    if (Array.isArray(d.teachers)) setTeachers(d.teachers);
+    if (Array.isArray(d.schoolClasses)) setSchoolClasses(d.schoolClasses);
+    if (Array.isArray(d.examSubjects)) setExamSubjects(d.examSubjects);
+    if (Array.isArray(d.examQuestions)) setExamQuestions(d.examQuestions);
+    if (Array.isArray(d.exams)) setExams(d.exams);
+    if (Array.isArray(d.examAttempts)) setExamAttempts(d.examAttempts);
+    if (Array.isArray(d.remedialRecords)) setRemedialRecords(d.remedialRecords);
+    if (d.remedialConfig) setRemedialConfig(d.remedialConfig);
+    if (Array.isArray(d.announcements)) setAnnouncements(d.announcements);
+    if (Array.isArray(d.organizations)) setOrganizations(d.organizations);
+    if (d.letterhead) setLetterhead(d.letterhead);
+    if (Array.isArray(d.semesterRanks)) setSemesterRanks(d.semesterRanks);
+    if (d.studentAccounts) setStudentAccounts(d.studentAccounts);
+    if (d.teacherAccounts) setTeacherAccounts(d.teacherAccounts);
+    if (d.studentPortalConfig) setStudentPortalConfig(d.studentPortalConfig);
+    if (d.teacherPortalConfig) setTeacherPortalConfig(d.teacherPortalConfig);
+
+    await FirestoreService.restoreFromBackupPayload(payload);
+  }, []);
+
+  const handlePruneWebcamSnapshots = useCallback(async (): Promise<number> => {
+    const count = await FirestoreService.pruneExamWebcamSnapshots(examAttempts);
+    if (count > 0) {
+      setExamAttempts((prev) =>
+        prev.map((a) => {
+          if (a.status === 'selesai' && a.lastWebcamSnapshotDataUrl) {
+            const cleaned = { ...a };
+            delete cleaned.lastWebcamSnapshotDataUrl;
+            return cleaned;
+          }
+          return a;
+        })
+      );
+    }
+    return count;
+  }, [examAttempts]);
+
   const handleLogout = useCallback(() => {
     if (currentUser?.id) {
       const nowIso = new Date().toISOString();
@@ -3184,10 +3347,65 @@ export default function App() {
     }
   }, [isSuperAdmin, livePopupAlert]);
 
+  const quotaWarningBanner =
+    quotaExceededInfo && !quotaBannerDismissed ? (
+      <div
+        role="alert"
+        className="w-full bg-amber-50 border-b border-amber-300 px-4 py-2.5 text-amber-950 text-xs sm:text-sm"
+      >
+        <div className="max-w-7xl mx-auto flex items-start sm:items-center justify-between gap-3">
+          <div className="flex items-start gap-2.5">
+            <AlertTriangle className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
+            <div className="space-y-1 leading-snug">
+              <p className="font-semibold">
+                Kuota harian gratis Firebase Firestore telah tercapai sementara.
+              </p>
+              <p className="text-xs text-amber-900">
+                Data offline/lokal tetap ditampilkan. Kuota gratis direset otomatis keesokan hari
+                pukul 00.00 waktu Pasifik (~15.00 WIB). Lihat detail batas paket Spark (di bagian
+                Enterprise edition) atau tingkatkan database Firestore:
+              </p>
+              <div className="flex flex-wrap items-center gap-3 pt-0.5 text-xs font-semibold">
+                <a
+                  href={FIRESTORE_UPGRADE_URL}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-1 text-emerald-800 underline hover:text-emerald-950"
+                >
+                  Upgrade / Cek Database Firestore
+                  <ExternalLink className="w-3 h-3" />
+                </a>
+                <a
+                  href={FIRESTORE_PRICING_URL}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-1 text-amber-900 underline hover:text-amber-950"
+                >
+                  Info Harga &amp; Kuota Spark
+                  <ExternalLink className="w-3 h-3" />
+                </a>
+              </div>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => setQuotaBannerDismissed(true)}
+            className="p-1 rounded-lg text-amber-700 hover:bg-amber-200/70 shrink-0 cursor-pointer"
+            aria-label="Tutup peringatan kuota"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+      </div>
+    ) : null;
+
   // Enforce Admin-Only Authentication Gate before displaying any system data
   if (!currentUser) {
     return (
-      <LoginModal
+      <div className="min-h-screen w-full flex flex-col">
+        {quotaWarningBanner}
+        <div className="flex-1">
+          <LoginModal
         users={users}
         students={students}
         studentAccounts={studentAccounts}
@@ -3411,12 +3629,15 @@ export default function App() {
             );
           }
         }}
-      />
+          />
+        </div>
+      </div>
     );
   }
 
   return (
     <div className="min-h-screen w-full bg-slate-100 flex flex-col font-sans">
+      {quotaWarningBanner}
       {/* Top Navbar */}
       <Navbar
         currentUser={currentUser}
@@ -3966,6 +4187,13 @@ export default function App() {
               onBulkImportAttendance={handleBulkImportAttendance}
               onCreateSharedNote={handleCreateSharedNote}
               onDeleteUploadBatch={handleDeleteUploadBatch}
+              schoolName={letterhead.schoolName}
+              backupData={backupDataBundle}
+              remedialDefaultKkm={remedialConfig.defaultPassingGrade}
+              gsheetsConfig={gsheetsConfig}
+              onUpdateGsheetsConfig={setGsheetsConfig}
+              onRestoreBackup={handleRestoreBackupPayload}
+              onPruneWebcamSnapshots={handlePruneWebcamSnapshots}
             />
           )}
 

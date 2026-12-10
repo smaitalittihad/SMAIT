@@ -13,6 +13,11 @@ const firestoreDatabaseId =
 export const db = getFirestore(app, firestoreDatabaseId);
 export const auth = getAuth(app);
 
+export const FIRESTORE_PRICING_URL = 'https://firebase.google.com/pricing#cloud-firestore';
+export const FIRESTORE_UPGRADE_URL = `https://console.firebase.google.com/project/${encodeURIComponent(
+  firebaseConfig.projectId
+)}/firestore/databases/${encodeURIComponent(firestoreDatabaseId)}/data?openUpgradeDialog=true`;
+
 export enum OperationType {
   CREATE = 'create',
   UPDATE = 'update',
@@ -39,7 +44,46 @@ export interface FirestoreErrorInfo {
   };
 }
 
-export function handleFirestoreError(error: unknown, operationType: OperationType, path: string | null) {
+export function isQuotaExceededError(error: unknown): boolean {
+  const msg = (error instanceof Error ? error.message : String(error ?? '')).toLowerCase();
+  return (
+    msg.includes('quota exceeded') ||
+    msg.includes('resource-exhausted') ||
+    msg.includes('free daily')
+  );
+}
+
+type QuotaListener = (info: FirestoreErrorInfo) => void;
+const quotaListeners = new Set<QuotaListener>();
+let lastQuotaErrorInfo: FirestoreErrorInfo | null = null;
+
+export function subscribeFirestoreQuotaExceeded(listener: QuotaListener): () => void {
+  quotaListeners.add(listener);
+  if (lastQuotaErrorInfo) {
+    listener(lastQuotaErrorInfo);
+  }
+  return () => {
+    quotaListeners.delete(listener);
+  };
+}
+
+function notifyFirestoreQuotaExceeded(info: FirestoreErrorInfo): void {
+  lastQuotaErrorInfo = info;
+  quotaListeners.forEach((cb) => {
+    try {
+      cb(info);
+    } catch {
+      // ignore listener errors
+    }
+  });
+}
+
+export function handleFirestoreError(
+  error: unknown,
+  operationType: OperationType,
+  path: string | null,
+  options?: { suppressThrowOnQuota?: boolean }
+) {
   const errInfo: FirestoreErrorInfo = {
     error: error instanceof Error ? error.message : String(error),
     authInfo: {
@@ -48,15 +92,27 @@ export function handleFirestoreError(error: unknown, operationType: OperationTyp
       emailVerified: auth.currentUser?.emailVerified,
       isAnonymous: auth.currentUser?.isAnonymous,
       tenantId: auth.currentUser?.tenantId,
-      providerInfo: auth.currentUser?.providerData?.map(provider => ({
-        providerId: provider.providerId,
-        email: provider.email,
-      })) || [],
+      providerInfo:
+        auth.currentUser?.providerData?.map((provider) => ({
+          providerId: provider.providerId,
+          email: provider.email,
+        })) || [],
     },
     operationType,
     path,
   };
-  console.error('Firestore Error:', JSON.stringify(errInfo));
+  const quotaHit = isQuotaExceededError(error);
+  if (quotaHit) {
+    if (!lastQuotaErrorInfo) {
+      console.warn('Firestore Quota Exceeded:', JSON.stringify(errInfo));
+    }
+    notifyFirestoreQuotaExceeded(errInfo);
+    if (options?.suppressThrowOnQuota) {
+      return;
+    }
+  } else {
+    console.error('Firestore Error:', JSON.stringify(errInfo));
+  }
   throw new Error(JSON.stringify(errInfo));
 }
 
@@ -66,6 +122,12 @@ export async function testFirestoreConnection(): Promise<boolean> {
     await getDocFromServer(doc(db, 'test', 'connection'));
     return true;
   } catch (error) {
+    if (isQuotaExceededError(error)) {
+      handleFirestoreError(error, OperationType.GET, 'test/connection', {
+        suppressThrowOnQuota: true,
+      });
+      return false;
+    }
     if (error instanceof Error && error.message.includes('the client is offline')) {
       console.warn('Firebase client is operating offline.');
       return false;

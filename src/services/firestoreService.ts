@@ -9,8 +9,10 @@ import {
   writeBatch,
   query,
   where,
+  limit,
 } from 'firebase/firestore';
 import { db, handleFirestoreError, OperationType } from '../lib/firebase';
+import type { DatabaseBackupPayload } from './googleSheetsService';
 import firebaseConfig from '../../firebase-applet-config.json';
 import {
   Student,
@@ -256,16 +258,74 @@ function buildSettingsRestUrl(docId: string, fieldMasks?: string[]): string {
   return `${base}&${maskQuery}`;
 }
 
+type SettingsDocMap = Map<string, Record<string, unknown>>;
+type SettingsStreamListener = (docs: SettingsDocMap) => void;
+
+const settingsStreamListeners = new Set<SettingsStreamListener>();
+let latestSettingsDocMap: SettingsDocMap | null = null;
+let sharedSettingsUnsub: (() => void) | null = null;
+
+function subscribeSharedSettings(listener: SettingsStreamListener): () => void {
+  settingsStreamListeners.add(listener);
+  if (latestSettingsDocMap) {
+    listener(latestSettingsDocMap);
+  }
+  if (!sharedSettingsUnsub) {
+    const colRef = collection(db, COLLECTIONS.SETTINGS);
+    sharedSettingsUnsub = onSnapshot(
+      colRef,
+      (snapshot) => {
+        const nextMap: SettingsDocMap = new Map();
+        snapshot.forEach((d) => {
+          nextMap.set(d.id, d.data() as Record<string, unknown>);
+        });
+        latestSettingsDocMap = nextMap;
+        settingsStreamListeners.forEach((cb) => {
+          try {
+            cb(nextMap);
+          } catch (err) {
+            console.warn('Settings subscriber error:', err);
+          }
+        });
+      },
+      (error) => {
+        handleFirestoreError(error, OperationType.LIST, COLLECTIONS.SETTINGS, {
+          suppressThrowOnQuota: true,
+        });
+      }
+    );
+  }
+  return () => {
+    settingsStreamListeners.delete(listener);
+    if (settingsStreamListeners.size === 0 && sharedSettingsUnsub) {
+      sharedSettingsUnsub();
+      sharedSettingsUnsub = null;
+    }
+  };
+}
+
 export const FirestoreService = {
   /**
    * Initialize Firestore collections ONLY on first-ever run (respects intentional deletions afterward).
    */
   async initializeDatabaseIfEmpty(): Promise<void> {
     try {
-      // Check existing settings docs (letterhead, system, usr-*, upl-*)
-      const settingsSnap = await getDocs(collection(db, COLLECTIONS.SETTINGS));
-      const hasAnyUser = settingsSnap.docs.some((d) => d.id.startsWith(USER_DOC_PREFIX));
-      if (!hasAnyUser) {
+      const systemRef = doc(db, COLLECTIONS.SETTINGS, 'system');
+      const systemSnap = await getDoc(systemRef);
+      if (systemSnap.exists()) {
+        return;
+      }
+
+      const [studentsSnapshot, categoriesSnapshot, letterheadSnap, existingUserSnap, existingOrgSnap] =
+        await Promise.all([
+          getDocs(query(collection(db, COLLECTIONS.STUDENTS), limit(1))),
+          getDocs(query(collection(db, COLLECTIONS.CATEGORIES), limit(1))),
+          getDoc(doc(db, COLLECTIONS.SETTINGS, 'letterhead')),
+          getDocs(query(collection(db, COLLECTIONS.SETTINGS), where('_kind', '==', 'user'), limit(1))),
+          getDocs(query(collection(db, COLLECTIONS.SETTINGS), where('_kind', '==', 'organization'), limit(1))),
+        ]);
+
+      if (existingUserSnap.empty) {
         await commitBatchedWrites(
           DEFAULT_USERS.map((u) => ({
             type: 'set',
@@ -275,8 +335,7 @@ export const FirestoreService = {
         );
       }
 
-      const hasAnyOrg = settingsSnap.docs.some((d) => d.id.startsWith(ORG_DOC_PREFIX));
-      if (!hasAnyOrg) {
+      if (existingOrgSnap.empty) {
         const defaultOsis: StudentOrganization = {
           id: 'org-osis',
           name: 'OSIS',
@@ -290,44 +349,35 @@ export const FirestoreService = {
         });
       }
 
-      const systemRef = doc(db, COLLECTIONS.SETTINGS, 'system');
-      const systemSnap = await getDoc(systemRef);
-
-      if (!systemSnap.exists()) {
-        const studentsSnapshot = await getDocs(collection(db, COLLECTIONS.STUDENTS));
-        if (studentsSnapshot.empty) {
-          await commitBatchedWrites(
-            STUDENTS_XII_1.map((student) => ({
-              type: 'set',
-              ref: doc(db, COLLECTIONS.STUDENTS, student.id),
-              data: student,
-            }))
-          );
-        }
-
-        const categoriesSnapshot = await getDocs(collection(db, COLLECTIONS.CATEGORIES));
-        if (categoriesSnapshot.empty) {
-          await commitBatchedWrites(
-            DEFAULT_CATEGORIES.map((category) => ({
-              type: 'set',
-              ref: doc(db, COLLECTIONS.CATEGORIES, category.id),
-              data: category,
-            }))
-          );
-        }
-
-        const letterheadRef = doc(db, COLLECTIONS.SETTINGS, 'letterhead');
-        const letterheadSnap = await getDoc(letterheadRef);
-        if (!letterheadSnap.exists()) {
-          await setDoc(letterheadRef, stripUndefined(DEFAULT_LETTERHEAD));
-        }
-
-        await setDoc(systemRef, {
-          initialized: true,
-          seededAt: new Date().toISOString(),
-          school: 'SMA IT AL ITTIHAD',
-        });
+      if (studentsSnapshot.empty) {
+        await commitBatchedWrites(
+          STUDENTS_XII_1.map((student) => ({
+            type: 'set',
+            ref: doc(db, COLLECTIONS.STUDENTS, student.id),
+            data: student,
+          }))
+        );
       }
+
+      if (categoriesSnapshot.empty) {
+        await commitBatchedWrites(
+          DEFAULT_CATEGORIES.map((category) => ({
+            type: 'set',
+            ref: doc(db, COLLECTIONS.CATEGORIES, category.id),
+            data: category,
+          }))
+        );
+      }
+
+      if (!letterheadSnap.exists()) {
+        await setDoc(doc(db, COLLECTIONS.SETTINGS, 'letterhead'), stripUndefined(DEFAULT_LETTERHEAD));
+      }
+
+      await setDoc(systemRef, {
+        initialized: true,
+        seededAt: new Date().toISOString(),
+        school: 'SMA IT AL ITTIHAD',
+      });
     } catch (error) {
       console.warn('Initial Firestore seed note:', error);
     }
@@ -349,7 +399,9 @@ export const FirestoreService = {
         callback(students);
       },
       (error) => {
-        handleFirestoreError(error, OperationType.LIST, COLLECTIONS.STUDENTS);
+        handleFirestoreError(error, OperationType.LIST, COLLECTIONS.STUDENTS, {
+          suppressThrowOnQuota: true,
+        });
       }
     );
   },
@@ -374,7 +426,9 @@ export const FirestoreService = {
         callback(records);
       },
       (error) => {
-        handleFirestoreError(error, OperationType.LIST, COLLECTIONS.ATTENDANCE);
+        handleFirestoreError(error, OperationType.LIST, COLLECTIONS.ATTENDANCE, {
+          suppressThrowOnQuota: true,
+        });
       }
     );
   },
@@ -394,7 +448,9 @@ export const FirestoreService = {
         callback(categories);
       },
       (error) => {
-        handleFirestoreError(error, OperationType.LIST, COLLECTIONS.CATEGORIES);
+        handleFirestoreError(error, OperationType.LIST, COLLECTIONS.CATEGORIES, {
+          suppressThrowOnQuota: true,
+        });
       }
     );
   },
@@ -403,81 +459,60 @@ export const FirestoreService = {
    * Real-time listener for admin/operator accounts (stored in settings/usr-*)
    */
   subscribeUsers(callback: (users: User[]) => void): () => void {
-    const colRef = collection(db, COLLECTIONS.SETTINGS);
-    return onSnapshot(
-      colRef,
-      (snapshot) => {
-        const users: User[] = [];
-        snapshot.forEach((d) => {
-          if (d.id.startsWith(USER_DOC_PREFIX)) {
-            const raw = d.data() as User & { _kind?: string };
-            const { _kind, ...userObj } = raw;
-            void _kind;
-            users.push(userObj);
-          }
-        });
-        callback(users);
-      },
-      (error) => {
-        handleFirestoreError(error, OperationType.LIST, COLLECTIONS.SETTINGS);
-      }
-    );
+    return subscribeSharedSettings((docsMap) => {
+      const users: User[] = [];
+      docsMap.forEach((data, docId) => {
+        if (docId.startsWith(USER_DOC_PREFIX)) {
+          const raw = data as unknown as User & { _kind?: string };
+          const { _kind, ...userObj } = raw;
+          void _kind;
+          users.push(userObj);
+        }
+      });
+      callback(users);
+    });
   },
 
   /**
    * Real-time listener for shared uploads (stored in settings/upl-*)
    */
   subscribeUploads(callback: (uploads: SharedUploadBatch[]) => void): () => void {
-    const colRef = collection(db, COLLECTIONS.SETTINGS);
-    return onSnapshot(
-      colRef,
-      (snapshot) => {
-        const uploads: SharedUploadBatch[] = [];
-        snapshot.forEach((d) => {
-          if (d.id.startsWith(UPLOAD_DOC_PREFIX)) {
-            const raw = d.data() as SharedUploadBatch & { _kind?: string };
-            const { _kind, ...uploadObj } = raw;
-            void _kind;
-            uploads.push(uploadObj);
-          }
-        });
-        uploads.sort((a, b) => b.uploadedAt.localeCompare(a.uploadedAt));
-        callback(uploads);
-      },
-      (error) => {
-        handleFirestoreError(error, OperationType.LIST, COLLECTIONS.SETTINGS);
-      }
-    );
+    return subscribeSharedSettings((docsMap) => {
+      const uploads: SharedUploadBatch[] = [];
+      docsMap.forEach((data, docId) => {
+        if (docId.startsWith(UPLOAD_DOC_PREFIX)) {
+          const raw = data as unknown as SharedUploadBatch & { _kind?: string };
+          const { _kind, ...uploadObj } = raw;
+          void _kind;
+          uploads.push(uploadObj);
+        }
+      });
+      uploads.sort((a, b) => b.uploadedAt.localeCompare(a.uploadedAt));
+      callback(uploads);
+    });
   },
 
   /**
    * Real-time listener for student organizations (OSIS, etc., stored in settings/org-*)
    */
   subscribeOrganizations(callback: (orgs: StudentOrganization[]) => void): () => void {
-    const colRef = collection(db, COLLECTIONS.SETTINGS);
-    return onSnapshot(
-      colRef,
-      (snapshot) => {
-        const orgs: StudentOrganization[] = [];
-        snapshot.forEach((d) => {
-          if (d.id.startsWith(ORG_DOC_PREFIX)) {
-            const raw = d.data() as StudentOrganization & { _kind?: string };
-            const { _kind, ...orgObj } = raw;
-            void _kind;
-            orgs.push({
-              ...orgObj,
-              memberStudentIds: Array.isArray(orgObj.memberStudentIds) ? orgObj.memberStudentIds : [],
-              meetings: Array.isArray(orgObj.meetings) ? orgObj.meetings : [],
-            });
-          }
-        });
-        orgs.sort((a, b) => a.name.localeCompare(b.name));
-        callback(orgs);
-      },
-      (error) => {
-        handleFirestoreError(error, OperationType.LIST, COLLECTIONS.SETTINGS);
-      }
-    );
+    return subscribeSharedSettings((docsMap) => {
+      const orgs: StudentOrganization[] = [];
+      docsMap.forEach((data, docId) => {
+        if (docId.startsWith(ORG_DOC_PREFIX)) {
+          const raw = data as unknown as StudentOrganization & { _kind?: string };
+          const { _kind, ...orgObj } = raw;
+          void _kind;
+          orgs.push({
+            ...orgObj,
+            memberStudentIds: Array.isArray(orgObj.memberStudentIds) ? orgObj.memberStudentIds : [],
+            meetings: Array.isArray(orgObj.meetings) ? orgObj.meetings : [],
+          });
+        }
+      });
+      orgs.sort((a, b) => a.name.localeCompare(b.name));
+      callback(orgs);
+    });
   },
 
   /**
@@ -486,86 +521,61 @@ export const FirestoreService = {
   subscribeStudentAccounts(
     callback: (accounts: Record<string, StudentAccountRecord>) => void
   ): () => void {
-    const colRef = collection(db, COLLECTIONS.SETTINGS);
-    return onSnapshot(
-      colRef,
-      (snapshot) => {
-        const accounts: Record<string, StudentAccountRecord> = {};
-        snapshot.forEach((d) => {
-          if (d.id.startsWith(STU_ACC_DOC_PREFIX)) {
-            const raw = d.data() as StudentAccountRecord & { _kind?: string };
-            const { _kind, ...accObj } = raw;
-            void _kind;
-            const key = accObj.studentId || d.id.slice(STU_ACC_DOC_PREFIX.length);
-            accounts[key] = { ...accObj, id: key, studentId: key };
-          }
-        });
-        callback(accounts);
-      },
-      (error) => {
-        handleFirestoreError(error, OperationType.LIST, COLLECTIONS.SETTINGS);
-      }
-    );
+    return subscribeSharedSettings((docsMap) => {
+      const accounts: Record<string, StudentAccountRecord> = {};
+      docsMap.forEach((data, docId) => {
+        if (docId.startsWith(STU_ACC_DOC_PREFIX)) {
+          const raw = data as unknown as StudentAccountRecord & { _kind?: string };
+          const { _kind, ...accObj } = raw;
+          void _kind;
+          const key = accObj.studentId || docId.slice(STU_ACC_DOC_PREFIX.length);
+          accounts[key] = { ...accObj, id: key, studentId: key };
+        }
+      });
+      callback(accounts);
+    });
   },
 
   /**
    * Real-time listener for student portal config (settings/student_portal_config)
    */
   subscribeStudentPortalConfig(callback: (config: StudentPortalConfig) => void): () => void {
-    const docRef = doc(db, COLLECTIONS.SETTINGS, STU_PORTAL_CONFIG_DOC_ID);
-    return onSnapshot(
-      docRef,
-      (snapshot) => {
-        if (snapshot.exists()) {
-          const data = snapshot.data() as StudentPortalConfig;
-          callback({
-            ...data,
-            editableFields: Array.isArray(data.editableFields) ? data.editableFields : [],
-          });
-        } else {
-          callback({ editableFields: [] });
-        }
-      },
-      (error) => {
-        handleFirestoreError(
-          error,
-          OperationType.GET,
-          `${COLLECTIONS.SETTINGS}/${STU_PORTAL_CONFIG_DOC_ID}`
-        );
+    return subscribeSharedSettings((docsMap) => {
+      const data = docsMap.get(STU_PORTAL_CONFIG_DOC_ID) as StudentPortalConfig | undefined;
+      if (data) {
+        callback({
+          ...data,
+          editableFields: Array.isArray(data.editableFields) ? data.editableFields : [],
+        });
+      } else {
+        callback({ editableFields: [] });
       }
-    );
+    });
   },
 
   /**
    * Real-time listener for master Teachers (settings/tch-*)
    */
   subscribeTeachers(callback: (teachers: Teacher[]) => void): () => void {
-    const colRef = collection(db, COLLECTIONS.SETTINGS);
-    return onSnapshot(
-      colRef,
-      (snapshot) => {
-        const list: Teacher[] = [];
-        snapshot.forEach((d) => {
-          if (d.id.startsWith(TEACHER_DOC_PREFIX)) {
-            const raw = d.data() as Teacher & { _kind?: string };
-            const { _kind, ...teacherObj } = raw;
-            void _kind;
-            const cleanId = teacherObj.id || d.id.slice(TEACHER_DOC_PREFIX.length);
-            list.push({
-              ...teacherObj,
-              id: cleanId,
-              subjects: Array.isArray(teacherObj.subjects) ? teacherObj.subjects : [],
-              qrCodeData: (teacherObj.badgeNumber || teacherObj.qrCodeData || '').trim(),
-            });
-          }
-        });
-        list.sort((a, b) => a.name.localeCompare(b.name));
-        callback(list);
-      },
-      (error) => {
-        handleFirestoreError(error, OperationType.LIST, COLLECTIONS.SETTINGS);
-      }
-    );
+    return subscribeSharedSettings((docsMap) => {
+      const list: Teacher[] = [];
+      docsMap.forEach((data, docId) => {
+        if (docId.startsWith(TEACHER_DOC_PREFIX)) {
+          const raw = data as unknown as Teacher & { _kind?: string };
+          const { _kind, ...teacherObj } = raw;
+          void _kind;
+          const cleanId = teacherObj.id || docId.slice(TEACHER_DOC_PREFIX.length);
+          list.push({
+            ...teacherObj,
+            id: cleanId,
+            subjects: Array.isArray(teacherObj.subjects) ? teacherObj.subjects : [],
+            qrCodeData: (teacherObj.badgeNumber || teacherObj.qrCodeData || '').trim(),
+          });
+        }
+      });
+      list.sort((a, b) => a.name.localeCompare(b.name));
+      callback(list);
+    });
   },
 
   /**
@@ -574,83 +584,54 @@ export const FirestoreService = {
   subscribeTeacherAccounts(
     callback: (accounts: Record<string, TeacherAccountRecord>) => void
   ): () => void {
-    const colRef = collection(db, COLLECTIONS.SETTINGS);
-    return onSnapshot(
-      colRef,
-      (snapshot) => {
-        const accounts: Record<string, TeacherAccountRecord> = {};
-        snapshot.forEach((d) => {
-          if (d.id.startsWith(TEACHER_ACC_DOC_PREFIX)) {
-            const raw = d.data() as TeacherAccountRecord & { _kind?: string };
-            const { _kind, ...accObj } = raw;
-            void _kind;
-            const key = accObj.teacherId || d.id.slice(TEACHER_ACC_DOC_PREFIX.length);
-            accounts[key] = { ...accObj, id: key, teacherId: key };
-          }
-        });
-        callback(accounts);
-      },
-      (error) => {
-        handleFirestoreError(error, OperationType.LIST, COLLECTIONS.SETTINGS);
-      }
-    );
+    return subscribeSharedSettings((docsMap) => {
+      const accounts: Record<string, TeacherAccountRecord> = {};
+      docsMap.forEach((data, docId) => {
+        if (docId.startsWith(TEACHER_ACC_DOC_PREFIX)) {
+          const raw = data as unknown as TeacherAccountRecord & { _kind?: string };
+          const { _kind, ...accObj } = raw;
+          void _kind;
+          const key = accObj.teacherId || docId.slice(TEACHER_ACC_DOC_PREFIX.length);
+          accounts[key] = { ...accObj, id: key, teacherId: key };
+        }
+      });
+      callback(accounts);
+    });
   },
 
   /**
    * Real-time listener for teacher portal config (settings/teacher_portal_config)
    */
   subscribeTeacherPortalConfig(callback: (config: TeacherPortalConfig) => void): () => void {
-    const docRef = doc(db, COLLECTIONS.SETTINGS, TEACHER_PORTAL_CONFIG_DOC_ID);
-    return onSnapshot(
-      docRef,
-      (snapshot) => {
-        if (snapshot.exists()) {
-          const data = snapshot.data() as TeacherPortalConfig;
-          callback({
-            ...data,
-            editableFields: Array.isArray(data.editableFields) ? data.editableFields : [],
-          });
-        } else {
-          callback({ editableFields: [] });
-        }
-      },
-      (error) => {
-        handleFirestoreError(
-          error,
-          OperationType.GET,
-          `${COLLECTIONS.SETTINGS}/${TEACHER_PORTAL_CONFIG_DOC_ID}`
-        );
+    return subscribeSharedSettings((docsMap) => {
+      const data = docsMap.get(TEACHER_PORTAL_CONFIG_DOC_ID) as TeacherPortalConfig | undefined;
+      if (data) {
+        callback({
+          ...data,
+          editableFields: Array.isArray(data.editableFields) ? data.editableFields : [],
+        });
+      } else {
+        callback({ editableFields: [] });
       }
-    );
+    });
   },
 
   /**
    * Real-time listener for Super Admin custom sidebar menu order (settings/menu_order_config)
    */
   subscribeMenuOrderConfig(callback: (config: MenuOrderConfig) => void): () => void {
-    const docRef = doc(db, COLLECTIONS.SETTINGS, MENU_ORDER_CONFIG_DOC_ID);
-    return onSnapshot(
-      docRef,
-      (snapshot) => {
-        if (snapshot.exists()) {
-          const data = snapshot.data() as MenuOrderConfig & { _kind?: string };
-          callback({
-            menuOrder: Array.isArray(data.menuOrder) ? data.menuOrder : [],
-            updatedAt: data.updatedAt,
-            updatedBy: data.updatedBy,
-          });
-        } else {
-          callback({ menuOrder: [] });
-        }
-      },
-      (error) => {
-        handleFirestoreError(
-          error,
-          OperationType.GET,
-          `${COLLECTIONS.SETTINGS}/${MENU_ORDER_CONFIG_DOC_ID}`
-        );
+    return subscribeSharedSettings((docsMap) => {
+      const data = docsMap.get(MENU_ORDER_CONFIG_DOC_ID) as (MenuOrderConfig & { _kind?: string }) | undefined;
+      if (data) {
+        callback({
+          menuOrder: Array.isArray(data.menuOrder) ? data.menuOrder : [],
+          updatedAt: data.updatedAt,
+          updatedBy: data.updatedBy,
+        });
+      } else {
+        callback({ menuOrder: [] });
       }
-    );
+    });
   },
 
   /**
@@ -659,348 +640,263 @@ export const FirestoreService = {
   subscribeStudentPersonalAnnouncements(
     callback: (items: Record<string, StudentPersonalAnnouncement>) => void
   ): () => void {
-    const colRef = collection(db, COLLECTIONS.SETTINGS);
-    return onSnapshot(
-      colRef,
-      (snapshot) => {
-        const map: Record<string, StudentPersonalAnnouncement> = {};
-        snapshot.forEach((d) => {
-          if (d.id.startsWith(STU_ANN_DOC_PREFIX)) {
-            const raw = d.data() as StudentPersonalAnnouncement & { _kind?: string };
-            const { _kind, ...annObj } = raw;
-            void _kind;
-            const key = annObj.studentId || d.id.slice(STU_ANN_DOC_PREFIX.length);
-            map[key] = { ...annObj, id: key, studentId: key };
-          }
-        });
-        callback(map);
-      },
-      (error) => {
-        handleFirestoreError(error, OperationType.LIST, COLLECTIONS.SETTINGS);
-      }
-    );
+    return subscribeSharedSettings((docsMap) => {
+      const map: Record<string, StudentPersonalAnnouncement> = {};
+      docsMap.forEach((data, docId) => {
+        if (docId.startsWith(STU_ANN_DOC_PREFIX)) {
+          const raw = data as unknown as StudentPersonalAnnouncement & { _kind?: string };
+          const { _kind, ...annObj } = raw;
+          void _kind;
+          const key = annObj.studentId || docId.slice(STU_ANN_DOC_PREFIX.length);
+          map[key] = { ...annObj, id: key, studentId: key };
+        }
+      });
+      callback(map);
+    });
   },
 
   /**
    * Real-time listener for school classes & assigned homeroom teachers (settings/cls-*)
    */
   subscribeSchoolClasses(callback: (classes: SchoolClass[]) => void): () => void {
-    const colRef = collection(db, COLLECTIONS.SETTINGS);
-    return onSnapshot(
-      colRef,
-      (snapshot) => {
-        const list: SchoolClass[] = [];
-        snapshot.forEach((d) => {
-          if (d.id.startsWith(CLASS_DOC_PREFIX)) {
-            const raw = d.data() as SchoolClass & { _kind?: string };
-            const { _kind, ...clsObj } = raw;
-            void _kind;
-            list.push({
-              ...clsObj,
-              id: clsObj.id || d.id,
-            });
-          }
-        });
-        list.sort((a, b) => a.name.localeCompare(b.name));
-        callback(list);
-      },
-      (error) => {
-        handleFirestoreError(error, OperationType.LIST, COLLECTIONS.SETTINGS);
-      }
-    );
+    return subscribeSharedSettings((docsMap) => {
+      const list: SchoolClass[] = [];
+      docsMap.forEach((data, docId) => {
+        if (docId.startsWith(CLASS_DOC_PREFIX)) {
+          const raw = data as unknown as SchoolClass & { _kind?: string };
+          const { _kind, ...clsObj } = raw;
+          void _kind;
+          list.push({
+            ...clsObj,
+            id: clsObj.id || docId,
+          });
+        }
+      });
+      list.sort((a, b) => a.name.localeCompare(b.name));
+      callback(list);
+    });
   },
 
   /**
    * Real-time listener for shared announcements & notes (stored in settings/ann-*)
    */
   subscribeAnnouncements(callback: (items: SharedAnnouncement[]) => void): () => void {
-    const colRef = collection(db, COLLECTIONS.SETTINGS);
-    return onSnapshot(
-      colRef,
-      (snapshot) => {
-        const items: SharedAnnouncement[] = [];
-        snapshot.forEach((d) => {
-          if (d.id.startsWith(ANN_DOC_PREFIX)) {
-            const raw = d.data() as SharedAnnouncement & { _kind?: string };
-            const { _kind, ...annObj } = raw;
-            void _kind;
-            items.push(annObj);
-          }
-        });
-        items.sort((a, b) => {
-          if (a.isPinned !== b.isPinned) return a.isPinned ? -1 : 1;
-          return (b.createdAt || '').localeCompare(a.createdAt || '');
-        });
-        callback(items);
-      },
-      (error) => {
-        handleFirestoreError(error, OperationType.LIST, COLLECTIONS.SETTINGS);
-      }
-    );
+    return subscribeSharedSettings((docsMap) => {
+      const items: SharedAnnouncement[] = [];
+      docsMap.forEach((data, docId) => {
+        if (docId.startsWith(ANN_DOC_PREFIX)) {
+          const raw = data as unknown as SharedAnnouncement & { _kind?: string };
+          const { _kind, ...annObj } = raw;
+          void _kind;
+          items.push(annObj);
+        }
+      });
+      items.sort((a, b) => {
+        if (a.isPinned !== b.isPinned) return a.isPinned ? -1 : 1;
+        return (b.createdAt || '').localeCompare(a.createdAt || '');
+      });
+      callback(items);
+    });
   },
 
   /**
    * Real-time listener for admin supervision alerts (stored in settings/alt-*)
    */
   subscribePresenceAlerts(callback: (alerts: AdminPresenceAlert[]) => void): () => void {
-    const colRef = collection(db, COLLECTIONS.SETTINGS);
-    return onSnapshot(
-      colRef,
-      (snapshot) => {
-        const alerts: AdminPresenceAlert[] = [];
-        snapshot.forEach((d) => {
-          if (d.id.startsWith(ALERT_DOC_PREFIX)) {
-            const raw = d.data() as AdminPresenceAlert & { _kind?: string };
-            const { _kind, ...alertObj } = raw;
-            void _kind;
-            alerts.push(alertObj);
-          }
-        });
-        alerts.sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''));
-        callback(alerts.slice(0, 80));
-      },
-      (error) => {
-        handleFirestoreError(error, OperationType.LIST, COLLECTIONS.SETTINGS);
-      }
-    );
+    return subscribeSharedSettings((docsMap) => {
+      const alerts: AdminPresenceAlert[] = [];
+      docsMap.forEach((data, docId) => {
+        if (docId.startsWith(ALERT_DOC_PREFIX)) {
+          const raw = data as unknown as AdminPresenceAlert & { _kind?: string };
+          const { _kind, ...alertObj } = raw;
+          void _kind;
+          alerts.push(alertObj);
+        }
+      });
+      alerts.sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''));
+      callback(alerts.slice(0, 80));
+    });
   },
 
   /**
    * Real-time listener for exam subjects & teacher/class assignments (settings/sub-*)
    */
   subscribeExamSubjects(callback: (subjects: ExamSubject[]) => void): () => void {
-    const colRef = collection(db, COLLECTIONS.SETTINGS);
-    return onSnapshot(
-      colRef,
-      (snapshot) => {
-        const items: ExamSubject[] = [];
-        snapshot.forEach((d) => {
-          if (d.id.startsWith(EXAM_SUB_DOC_PREFIX)) {
-            const raw = d.data() as ExamSubject & { _kind?: string };
-            const { _kind, ...subObj } = raw;
-            void _kind;
-            items.push({
-              ...subObj,
-              id: subObj.id || d.id,
-              teacherUserIds: Array.isArray(subObj.teacherUserIds) ? subObj.teacherUserIds : [],
-              classIds: Array.isArray(subObj.classIds) ? subObj.classIds : [],
-            });
-          }
-        });
-        items.sort((a, b) => a.name.localeCompare(b.name));
-        callback(items);
-      },
-      (error) => {
-        handleFirestoreError(error, OperationType.LIST, COLLECTIONS.SETTINGS);
-      }
-    );
+    return subscribeSharedSettings((docsMap) => {
+      const items: ExamSubject[] = [];
+      docsMap.forEach((data, docId) => {
+        if (docId.startsWith(EXAM_SUB_DOC_PREFIX)) {
+          const raw = data as unknown as ExamSubject & { _kind?: string };
+          const { _kind, ...subObj } = raw;
+          void _kind;
+          items.push({
+            ...subObj,
+            id: subObj.id || docId,
+            teacherUserIds: Array.isArray(subObj.teacherUserIds) ? subObj.teacherUserIds : [],
+            classIds: Array.isArray(subObj.classIds) ? subObj.classIds : [],
+          });
+        }
+      });
+      items.sort((a, b) => a.name.localeCompare(b.name));
+      callback(items);
+    });
   },
 
   /**
    * Real-time listener for exam question bank (settings/exq-*)
    */
   subscribeExamQuestions(callback: (questions: ExamQuestion[]) => void): () => void {
-    const colRef = collection(db, COLLECTIONS.SETTINGS);
-    return onSnapshot(
-      colRef,
-      (snapshot) => {
-        const items: ExamQuestion[] = [];
-        snapshot.forEach((d) => {
-          if (d.id.startsWith(EXAM_Q_DOC_PREFIX)) {
-            const raw = d.data() as ExamQuestion & { _kind?: string };
-            const { _kind, ...qObj } = raw;
-            void _kind;
-            items.push({ ...qObj, id: qObj.id || d.id });
-          }
-        });
-        items.sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''));
-        callback(items);
-      },
-      (error) => {
-        handleFirestoreError(error, OperationType.LIST, COLLECTIONS.SETTINGS);
-      }
-    );
+    return subscribeSharedSettings((docsMap) => {
+      const items: ExamQuestion[] = [];
+      docsMap.forEach((data, docId) => {
+        if (docId.startsWith(EXAM_Q_DOC_PREFIX)) {
+          const raw = data as unknown as ExamQuestion & { _kind?: string };
+          const { _kind, ...qObj } = raw;
+          void _kind;
+          items.push({ ...qObj, id: qObj.id || docId });
+        }
+      });
+      items.sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''));
+      callback(items);
+    });
   },
 
   /**
    * Real-time listener for exams (settings/exm-*)
    */
   subscribeExams(callback: (exams: ExamConfig[]) => void): () => void {
-    const colRef = collection(db, COLLECTIONS.SETTINGS);
-    return onSnapshot(
-      colRef,
-      (snapshot) => {
-        const items: ExamConfig[] = [];
-        snapshot.forEach((d) => {
-          if (d.id.startsWith(EXAM_DOC_PREFIX)) {
-            const raw = d.data() as ExamConfig & { _kind?: string };
-            const { _kind, ...examObj } = raw;
-            void _kind;
-            items.push({
-              ...examObj,
-              id: examObj.id || d.id,
-              targetClassIds: Array.isArray(examObj.targetClassIds) ? examObj.targetClassIds : [],
-              questionIds: Array.isArray(examObj.questionIds) ? examObj.questionIds : [],
-            });
-          }
-        });
-        items.sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''));
-        callback(items);
-      },
-      (error) => {
-        handleFirestoreError(error, OperationType.LIST, COLLECTIONS.SETTINGS);
-      }
-    );
+    return subscribeSharedSettings((docsMap) => {
+      const items: ExamConfig[] = [];
+      docsMap.forEach((data, docId) => {
+        if (docId.startsWith(EXAM_DOC_PREFIX)) {
+          const raw = data as unknown as ExamConfig & { _kind?: string };
+          const { _kind, ...examObj } = raw;
+          void _kind;
+          items.push({
+            ...examObj,
+            id: examObj.id || docId,
+            targetClassIds: Array.isArray(examObj.targetClassIds) ? examObj.targetClassIds : [],
+            questionIds: Array.isArray(examObj.questionIds) ? examObj.questionIds : [],
+          });
+        }
+      });
+      items.sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''));
+      callback(items);
+    });
   },
 
   /**
    * Real-time listener for live exam attempts & monitoring logs (settings/exa-*)
    */
   subscribeExamAttempts(callback: (attempts: ExamAttempt[]) => void): () => void {
-    const colRef = collection(db, COLLECTIONS.SETTINGS);
-    return onSnapshot(
-      colRef,
-      (snapshot) => {
-        const items: ExamAttempt[] = [];
-        snapshot.forEach((d) => {
-          if (d.id.startsWith(EXAM_ATTEMPT_DOC_PREFIX)) {
-            const raw = d.data() as ExamAttempt & { _kind?: string };
-            const { _kind, ...attObj } = raw;
-            void _kind;
-            items.push({
-              ...attObj,
-              id: attObj.id || d.id,
-              answers: attObj.answers || {},
-              flaggedQuestionIds: Array.isArray(attObj.flaggedQuestionIds)
-                ? attObj.flaggedQuestionIds
-                : [],
-              manualScores: attObj.manualScores || {},
-              violations: Array.isArray(attObj.violations) ? attObj.violations : [],
-              activityLogs: Array.isArray(attObj.activityLogs) ? attObj.activityLogs : [],
-            });
-          }
-        });
-        items.sort((a, b) => (b.updatedAt || '').localeCompare(a.updatedAt || ''));
-        callback(items);
-      },
-      (error) => {
-        handleFirestoreError(error, OperationType.LIST, COLLECTIONS.SETTINGS);
-      }
-    );
+    return subscribeSharedSettings((docsMap) => {
+      const items: ExamAttempt[] = [];
+      docsMap.forEach((data, docId) => {
+        if (docId.startsWith(EXAM_ATTEMPT_DOC_PREFIX)) {
+          const raw = data as unknown as ExamAttempt & { _kind?: string };
+          const { _kind, ...attObj } = raw;
+          void _kind;
+          items.push({
+            ...attObj,
+            id: attObj.id || docId,
+            answers: attObj.answers || {},
+            flaggedQuestionIds: Array.isArray(attObj.flaggedQuestionIds)
+              ? attObj.flaggedQuestionIds
+              : [],
+            manualScores: attObj.manualScores || {},
+            violations: Array.isArray(attObj.violations) ? attObj.violations : [],
+            activityLogs: Array.isArray(attObj.activityLogs) ? attObj.activityLogs : [],
+          });
+        }
+      });
+      items.sort((a, b) => (b.updatedAt || '').localeCompare(a.updatedAt || ''));
+      callback(items);
+    });
   },
 
   /**
    * Real-time listener for semester exam rankings (settings/rnk-*)
    */
   subscribeSemesterRanks(callback: (ranks: SemesterRankRecord[]) => void): () => void {
-    const colRef = collection(db, COLLECTIONS.SETTINGS);
-    return onSnapshot(
-      colRef,
-      (snapshot) => {
-        const items: SemesterRankRecord[] = [];
-        snapshot.forEach((d) => {
-          if (d.id.startsWith(RANK_DOC_PREFIX)) {
-            const raw = d.data() as SemesterRankRecord & { _kind?: string };
-            const { _kind, ...rankObj } = raw;
-            void _kind;
-            items.push({
-              ...rankObj,
-              id: rankObj.id || d.id.slice(RANK_DOC_PREFIX.length),
-            });
-          }
-        });
-        items.sort((a, b) => (b.updatedAt || '').localeCompare(a.updatedAt || ''));
-        callback(items);
-      },
-      (error) => {
-        handleFirestoreError(error, OperationType.LIST, COLLECTIONS.SETTINGS);
-      }
-    );
+    return subscribeSharedSettings((docsMap) => {
+      const items: SemesterRankRecord[] = [];
+      docsMap.forEach((data, docId) => {
+        if (docId.startsWith(RANK_DOC_PREFIX)) {
+          const raw = data as unknown as SemesterRankRecord & { _kind?: string };
+          const { _kind, ...rankObj } = raw;
+          void _kind;
+          items.push({
+            ...rankObj,
+            id: rankObj.id || docId.slice(RANK_DOC_PREFIX.length),
+          });
+        }
+      });
+      items.sort((a, b) => (b.updatedAt || '').localeCompare(a.updatedAt || ''));
+      callback(items);
+    });
   },
 
   /**
    * Real-time listener for remedial & violation records (settings/rem-*)
    */
   subscribeRemedialRecords(callback: (records: RemedialRecord[]) => void): () => void {
-    const colRef = collection(db, COLLECTIONS.SETTINGS);
-    return onSnapshot(
-      colRef,
-      (snapshot) => {
-        const items: RemedialRecord[] = [];
-        snapshot.forEach((d) => {
-          if (d.id.startsWith(REM_DOC_PREFIX)) {
-            const raw = d.data() as RemedialRecord & { _kind?: string };
-            const { _kind, ...remObj } = raw;
-            void _kind;
-            items.push({
-              ...remObj,
-              id: remObj.id || d.id.slice(REM_DOC_PREFIX.length),
-              score: typeof remObj.score === 'number' ? remObj.score : Number(remObj.score || 0),
-              violation: remObj.violation ?? '-',
-            });
-          }
-        });
-        items.sort((a, b) => (b.updatedAt || b.createdAt || '').localeCompare(a.updatedAt || a.createdAt || ''));
-        callback(items);
-      },
-      (error) => {
-        handleFirestoreError(error, OperationType.LIST, COLLECTIONS.SETTINGS);
-      }
-    );
+    return subscribeSharedSettings((docsMap) => {
+      const items: RemedialRecord[] = [];
+      docsMap.forEach((data, docId) => {
+        if (docId.startsWith(REM_DOC_PREFIX)) {
+          const raw = data as unknown as RemedialRecord & { _kind?: string };
+          const { _kind, ...remObj } = raw;
+          void _kind;
+          items.push({
+            ...remObj,
+            id: remObj.id || docId.slice(REM_DOC_PREFIX.length),
+            score: typeof remObj.score === 'number' ? remObj.score : Number(remObj.score || 0),
+            violation: remObj.violation ?? '-',
+          });
+        }
+      });
+      items.sort((a, b) =>
+        (b.updatedAt || b.createdAt || '').localeCompare(a.updatedAt || a.createdAt || '')
+      );
+      callback(items);
+    });
   },
 
   /**
    * Real-time listener for remedial passing grade configuration (settings/remedial_config)
    */
   subscribeRemedialConfig(callback: (config: RemedialConfig) => void): () => void {
-    const docRef = doc(db, COLLECTIONS.SETTINGS, REMEDIAL_CONFIG_DOC_ID);
-    return onSnapshot(
-      docRef,
-      (snapshot) => {
-        if (snapshot.exists()) {
-          const data = snapshot.data() as RemedialConfig & { _kind?: string };
-          callback({
-            defaultPassingGrade:
-              typeof data.defaultPassingGrade === 'number' && !Number.isNaN(data.defaultPassingGrade)
-                ? data.defaultPassingGrade
-                : 75,
-            subjectPassingGrades:
-              data.subjectPassingGrades && typeof data.subjectPassingGrades === 'object'
-                ? data.subjectPassingGrades
-                : {},
-            updatedAt: data.updatedAt,
-            updatedBy: data.updatedBy,
-          });
-        } else {
-          callback({ defaultPassingGrade: 75, subjectPassingGrades: {} });
-        }
-      },
-      (error) => {
-        handleFirestoreError(
-          error,
-          OperationType.GET,
-          `${COLLECTIONS.SETTINGS}/${REMEDIAL_CONFIG_DOC_ID}`
-        );
+    return subscribeSharedSettings((docsMap) => {
+      const data = docsMap.get(REMEDIAL_CONFIG_DOC_ID) as (RemedialConfig & { _kind?: string }) | undefined;
+      if (data) {
+        callback({
+          defaultPassingGrade:
+            typeof data.defaultPassingGrade === 'number' && !Number.isNaN(data.defaultPassingGrade)
+              ? data.defaultPassingGrade
+              : 75,
+          subjectPassingGrades:
+            data.subjectPassingGrades && typeof data.subjectPassingGrades === 'object'
+              ? data.subjectPassingGrades
+              : {},
+          updatedAt: data.updatedAt,
+          updatedBy: data.updatedBy,
+        });
+      } else {
+        callback({ defaultPassingGrade: 75, subjectPassingGrades: {} });
       }
-    );
+    });
   },
 
   /**
    * Real-time listener for Letterhead
    */
   subscribeLetterhead(callback: (letterhead: LetterheadConfig) => void): () => void {
-    const docRef = doc(db, COLLECTIONS.SETTINGS, 'letterhead');
-    return onSnapshot(
-      docRef,
-      (snapshot) => {
-        if (snapshot.exists()) {
-          callback(snapshot.data() as LetterheadConfig);
-        }
-      },
-      (error) => {
-        handleFirestoreError(error, OperationType.GET, `${COLLECTIONS.SETTINGS}/letterhead`);
+    return subscribeSharedSettings((docsMap) => {
+      const data = docsMap.get('letterhead') as LetterheadConfig | undefined;
+      if (data) {
+        callback(data);
       }
-    );
+    });
   },
 
   /**
@@ -2297,6 +2193,182 @@ export const FirestoreService = {
       await commitBatchedWrites(ops);
     } catch (error) {
       handleFirestoreError(error, OperationType.WRITE, COLLECTIONS.SETTINGS);
+    }
+  },
+
+  /**
+   * Restore school collections from a Google Sheets / JSON backup snapshot
+   */
+  async restoreFromBackupPayload(payload: DatabaseBackupPayload): Promise<{ restoredDocs: number }> {
+    const ops: Array<
+      { type: 'set'; ref: ReturnType<typeof doc>; data: unknown }
+    > = [];
+    const d = payload.data;
+
+    (d.students || []).forEach((s) =>
+      ops.push({ type: 'set', ref: doc(db, COLLECTIONS.STUDENTS, s.id), data: s })
+    );
+    (d.attendanceRecords || []).forEach((r) =>
+      ops.push({ type: 'set', ref: doc(db, COLLECTIONS.ATTENDANCE, r.id), data: r })
+    );
+    (d.categories || []).forEach((c) =>
+      ops.push({ type: 'set', ref: doc(db, COLLECTIONS.CATEGORIES, c.id), data: c })
+    );
+    (d.teachers || []).forEach((t) =>
+      ops.push({
+        type: 'set',
+        ref: doc(db, COLLECTIONS.SETTINGS, toTeacherDocId(t.id)),
+        data: { ...t, _kind: 'teacher' },
+      })
+    );
+    (d.schoolClasses || []).forEach((cls) =>
+      ops.push({
+        type: 'set',
+        ref: doc(db, COLLECTIONS.SETTINGS, toClassDocId(cls.id)),
+        data: { ...cls, _kind: 'school_class' },
+      })
+    );
+    (d.examSubjects || []).forEach((sub) =>
+      ops.push({
+        type: 'set',
+        ref: doc(db, COLLECTIONS.SETTINGS, toExamSubjectDocId(sub.id)),
+        data: { ...sub, _kind: 'exam_subject' },
+      })
+    );
+    (d.examQuestions || []).forEach((q) =>
+      ops.push({
+        type: 'set',
+        ref: doc(db, COLLECTIONS.SETTINGS, toExamQuestionDocId(q.id)),
+        data: { ...q, _kind: 'exam_question' },
+      })
+    );
+    (d.exams || []).forEach((ex) =>
+      ops.push({
+        type: 'set',
+        ref: doc(db, COLLECTIONS.SETTINGS, toExamDocId(ex.id)),
+        data: { ...ex, _kind: 'exam_config' },
+      })
+    );
+    (d.examAttempts || []).forEach((att) =>
+      ops.push({
+        type: 'set',
+        ref: doc(db, COLLECTIONS.SETTINGS, toExamAttemptDocId(att.id)),
+        data: {
+          ...att,
+          violations: (att.violations || []).slice(-80),
+          activityLogs: (att.activityLogs || []).slice(-100),
+          _kind: 'exam_attempt',
+        },
+      })
+    );
+    (d.remedialRecords || []).forEach((rem) =>
+      ops.push({
+        type: 'set',
+        ref: doc(db, COLLECTIONS.SETTINGS, toRemedialDocId(rem.id)),
+        data: { ...rem, _kind: 'remedial_record' },
+      })
+    );
+    (d.announcements || []).forEach((ann) =>
+      ops.push({
+        type: 'set',
+        ref: doc(db, COLLECTIONS.SETTINGS, toAnnouncementDocId(ann.id)),
+        data: { ...ann, _kind: 'announcement' },
+      })
+    );
+    (d.organizations || []).forEach((org) =>
+      ops.push({
+        type: 'set',
+        ref: doc(db, COLLECTIONS.SETTINGS, toOrgDocId(org.id)),
+        data: { ...org, _kind: 'organization' },
+      })
+    );
+    (d.semesterRanks || []).forEach((rnk) =>
+      ops.push({
+        type: 'set',
+        ref: doc(db, COLLECTIONS.SETTINGS, toSemesterRankDocId(rnk.id)),
+        data: { ...rnk, _kind: 'semester_rank' },
+      })
+    );
+    Object.values(d.studentAccounts || {}).forEach((acc) =>
+      ops.push({
+        type: 'set',
+        ref: doc(db, COLLECTIONS.SETTINGS, toStudentAccountDocId(acc.studentId)),
+        data: { ...acc, _kind: 'student_account' },
+      })
+    );
+    Object.values(d.teacherAccounts || {}).forEach((acc) =>
+      ops.push({
+        type: 'set',
+        ref: doc(db, COLLECTIONS.SETTINGS, toTeacherAccountDocId(acc.teacherId)),
+        data: { ...acc, _kind: 'teacher_account' },
+      })
+    );
+
+    if (d.remedialConfig) {
+      ops.push({
+        type: 'set',
+        ref: doc(db, COLLECTIONS.SETTINGS, REMEDIAL_CONFIG_DOC_ID),
+        data: { ...d.remedialConfig, _kind: 'remedial_config' },
+      });
+    }
+    if (d.letterhead) {
+      ops.push({
+        type: 'set',
+        ref: doc(db, COLLECTIONS.SETTINGS, 'letterhead'),
+        data: d.letterhead,
+      });
+    }
+    if (d.studentPortalConfig) {
+      ops.push({
+        type: 'set',
+        ref: doc(db, COLLECTIONS.SETTINGS, STU_PORTAL_CONFIG_DOC_ID),
+        data: { ...d.studentPortalConfig, _kind: 'student_portal_config' },
+      });
+    }
+    if (d.teacherPortalConfig) {
+      ops.push({
+        type: 'set',
+        ref: doc(db, COLLECTIONS.SETTINGS, TEACHER_PORTAL_CONFIG_DOC_ID),
+        data: { ...d.teacherPortalConfig, _kind: 'teacher_portal_config' },
+      });
+    }
+
+    try {
+      await commitBatchedWrites(ops);
+      return { restoredDocs: ops.length };
+    } catch (error) {
+      handleFirestoreError(error, OperationType.WRITE, COLLECTIONS.SETTINGS);
+      return { restoredDocs: 0 };
+    }
+  },
+
+  /**
+   * Remove heavy webcam base64 snapshots from finished exam attempts to reduce Firestore payload & quota usage
+   */
+  async pruneExamWebcamSnapshots(attempts: ExamAttempt[]): Promise<number> {
+    const targets = attempts.filter(
+      (a) =>
+        a.status === 'selesai' &&
+        Boolean(a.lastWebcamSnapshotDataUrl && a.lastWebcamSnapshotDataUrl.startsWith('data:image'))
+    );
+    if (targets.length === 0) return 0;
+
+    try {
+      await commitBatchedWrites(
+        targets.map((a) => {
+          const cleaned: ExamAttempt = { ...a };
+          delete cleaned.lastWebcamSnapshotDataUrl;
+          return {
+            type: 'set',
+            ref: doc(db, COLLECTIONS.SETTINGS, toExamAttemptDocId(a.id)),
+            data: { ...cleaned, _kind: 'exam_attempt' },
+          };
+        })
+      );
+      return targets.length;
+    } catch (error) {
+      handleFirestoreError(error, OperationType.WRITE, COLLECTIONS.SETTINGS);
+      return 0;
     }
   },
 };

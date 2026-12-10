@@ -8,6 +8,11 @@ import {
 } from '../../types';
 import { BulkImportModal } from '../Students/BulkImportModal';
 import { BulkAttendanceImportModal } from '../Attendance/BulkAttendanceImportModal';
+import { GoogleSheetsBackupPanel } from './GoogleSheetsBackupPanel';
+import type {
+  DatabaseBackupPayload,
+  GoogleSheetsSyncConfig,
+} from '../../services/googleSheetsService';
 import {
   Database,
   UploadCloud,
@@ -33,6 +38,13 @@ interface DatabaseManagerViewProps {
   onBulkImportAttendance: (rows: Omit<AttendanceRecord, 'id'>[], fileName?: string) => void;
   onCreateSharedNote: (title: string, notes: string) => void;
   onDeleteUploadBatch: (batch: SharedUploadBatch, removeLinkedRecords: boolean) => Promise<void> | void;
+  schoolName?: string;
+  backupData: DatabaseBackupPayload['data'];
+  remedialDefaultKkm: number;
+  gsheetsConfig: GoogleSheetsSyncConfig;
+  onUpdateGsheetsConfig: (next: GoogleSheetsSyncConfig) => void;
+  onRestoreBackup: (payload: DatabaseBackupPayload) => Promise<void>;
+  onPruneWebcamSnapshots: () => Promise<number>;
 }
 
 export function DatabaseManagerView({
@@ -46,6 +58,13 @@ export function DatabaseManagerView({
   onBulkImportAttendance,
   onCreateSharedNote,
   onDeleteUploadBatch,
+  schoolName = 'SMA IT AL ITTIHAD',
+  backupData,
+  remedialDefaultKkm,
+  gsheetsConfig,
+  onUpdateGsheetsConfig,
+  onRestoreBackup,
+  onPruneWebcamSnapshots,
 }: DatabaseManagerViewProps) {
   const isSuperAdmin = currentUser.role === 'super_admin';
   const [isStudentImportOpen, setIsStudentImportOpen] = useState(false);
@@ -168,6 +187,19 @@ export function DatabaseManagerView({
           <p className="text-[11px] text-slate-400 mt-0.5">Batch / catatan</p>
         </div>
       </div>
+
+      {/* Google Sheets Backup, Report Export & Quota Audit */}
+      <GoogleSheetsBackupPanel
+        schoolName={schoolName}
+        currentUserName={currentUser.name}
+        isSuperAdmin={isSuperAdmin}
+        backupData={backupData}
+        remedialDefaultKkm={remedialDefaultKkm}
+        gsheetsConfig={gsheetsConfig}
+        onUpdateConfig={onUpdateGsheetsConfig}
+        onRestoreBackup={onRestoreBackup}
+        onPruneWebcamSnapshots={onPruneWebcamSnapshots}
+      />
 
       {/* Upload / Add Shared Data Note */}
       <div className="bg-white p-5 rounded-2xl border border-slate-200 shadow-sm space-y-4">

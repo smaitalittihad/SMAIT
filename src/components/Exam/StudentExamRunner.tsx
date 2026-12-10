@@ -534,7 +534,7 @@ export function StudentExamRunner({
     return () => clearInterval(timer);
   }, [phase, selectedExam, localAttempt?.startedAt, localAttempt?.extraTimeMinutes, localAttempt?.status, handleFinalSubmit]);
 
-  // 5-Second Real-Time Heartbeat + Optional Webcam Snapshot (every ~45s)
+  // 20-Second Real-Time Heartbeat + Optional Webcam Snapshot (every ~60s)
   useEffect(() => {
     if (phase !== 'active' || !selectedExam || !localAttempt) return;
     if (localAttempt.status === 'terkunci' || localAttempt.status === 'selesai') return;
@@ -555,7 +555,7 @@ export function StudentExamRunner({
         selectedExam.enableWebcamSnapshot &&
         webcamStreamRef.current &&
         videoRef.current &&
-        tickCount % 9 === 0
+        tickCount % 3 === 0
       ) {
         try {
           const canvas = document.createElement('canvas');
@@ -598,7 +598,7 @@ export function StudentExamRunner({
       onSaveAttempt(next).catch(() => {
         pendingFlushRef.current = true;
       });
-    }, 5000);
+    }, 20000);
 
     return () => clearInterval(hb);
   }, [phase, selectedExam, localAttempt?.id, localAttempt?.status, examQuestionsMap, onSaveAttempt]);
