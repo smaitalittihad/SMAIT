@@ -25,6 +25,7 @@ import {
   Clock,
   ShieldCheck,
   FileText,
+  RefreshCw,
 } from 'lucide-react';
 
 interface DatabaseManagerViewProps {
@@ -45,6 +46,7 @@ interface DatabaseManagerViewProps {
   onUpdateGsheetsConfig: (next: GoogleSheetsSyncConfig) => void;
   onRestoreBackup: (payload: DatabaseBackupPayload) => Promise<void>;
   onPruneWebcamSnapshots: () => Promise<number>;
+  onRefreshPermanentData?: () => Promise<void>;
 }
 
 export function DatabaseManagerView({
@@ -65,6 +67,7 @@ export function DatabaseManagerView({
   onUpdateGsheetsConfig,
   onRestoreBackup,
   onPruneWebcamSnapshots,
+  onRefreshPermanentData,
 }: DatabaseManagerViewProps) {
   const isSuperAdmin = currentUser.role === 'super_admin';
   const [isStudentImportOpen, setIsStudentImportOpen] = useState(false);
@@ -72,6 +75,7 @@ export function DatabaseManagerView({
   const [noteTitle, setNoteTitle] = useState('');
   const [noteBody, setNoteBody] = useState('');
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
+  const [isRefreshingData, setIsRefreshingData] = useState(false);
 
   const classes = useMemo(() => {
     return Array.from(new Set(students.map((s) => s.classId))).sort();
@@ -102,18 +106,37 @@ export function DatabaseManagerView({
             </span>
             <span className="inline-flex items-center gap-1.5 text-[11px] font-bold text-emerald-700 bg-emerald-100/80 px-2.5 py-0.5 rounded-full">
               <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse" />
-              Sinkron Real-Time
+              Pemantauan Langsung Aktif
             </span>
           </div>
           <h2 className="text-xl font-bold text-slate-900 mt-1.5">
-            Upload &amp; Sinkronisasi Data Bersama
+            Data Permanen, Backup Google Sheets &amp; Sinkronisasi
           </h2>
           <p className="text-slate-500 text-xs mt-0.5">
-            Seluruh data yang diunggah di sini tersimpan di database cloud dan langsung sinkron ke semua sesi Admin. Pengaturan penghapusan database tersedia di menu Pengaturan &amp; Kelola Admin.
+            Data permanen &amp; besar (siswa, guru, kelas, bank soal, remedial, peringkat, riwayat presensi, kategori) dimuat sekali secara efisien &amp; di-backup ke Google Sheets/JSON, sementara pemantauan langsung (kehadiran hari ini, ujian aktif, status online, alert admin) berjalan real-time.
           </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          {onRefreshPermanentData && (
+            <button
+              type="button"
+              disabled={isRefreshingData}
+              onClick={async () => {
+                setIsRefreshingData(true);
+                try {
+                  await onRefreshPermanentData();
+                  showNotice('Data permanen terbaru berhasil dimuat ulang dari server.');
+                } finally {
+                  setIsRefreshingData(false);
+                }
+              }}
+              className="flex items-center gap-1.5 px-3.5 py-2 bg-slate-100 hover:bg-slate-200 disabled:opacity-50 text-slate-800 font-bold text-xs rounded-xl transition cursor-pointer"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 text-emerald-700 ${isRefreshingData ? 'animate-spin' : ''}`} />
+              <span>{isRefreshingData ? 'Memuat...' : 'Muat Ulang Data Permanen'}</span>
+            </button>
+          )}
           {isSuperAdmin && (
             <button
               onClick={() => setIsStudentImportOpen(true)}

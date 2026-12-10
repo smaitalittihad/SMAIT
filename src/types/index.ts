@@ -255,11 +255,14 @@ export interface ExportCustomOptions {
 
 export type StudentEditableField =
   | 'name'
+  | 'nis'
+  | 'classId'
   | 'nisn'
   | 'gender'
   | 'parentName'
   | 'parentPhone'
-  | 'address';
+  | 'address'
+  | 'photoUrl';
 
 export interface StudentAccountRecord {
   id: string; // same as studentId
@@ -321,7 +324,8 @@ export type TeacherEditableField =
   | 'position'
   | 'phone'
   | 'email'
-  | 'address';
+  | 'address'
+  | 'photoUrl';
 
 export interface TeacherAccountRecord {
   id: string; // same as teacherId

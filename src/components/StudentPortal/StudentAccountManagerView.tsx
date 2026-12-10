@@ -36,12 +36,15 @@ interface StudentAccountManagerViewProps {
 }
 
 const EDITABLE_FIELD_OPTIONS: { key: StudentEditableField; label: string; desc: string }[] = [
-  { key: 'name', label: 'Nama Lengkap', desc: 'Izinkan siswa memperbaiki penulisan namanya' },
+  { key: 'name', label: 'Nama Lengkap', desc: 'Izinkan siswa mengubah nama lengkapnya' },
+  { key: 'classId', label: 'Kelas', desc: 'Izinkan siswa mengubah/memilih kelasnya' },
+  { key: 'nis', label: 'NIS (Username Login)', desc: 'Izinkan siswa mengubah nomor NIS' },
   { key: 'nisn', label: 'NISN', desc: 'Izinkan siswa memperbarui nomor NISN' },
   { key: 'gender', label: 'Jenis Kelamin', desc: 'Izinkan ubah L / P' },
   { key: 'parentName', label: 'Nama Orang Tua / Wali', desc: 'Izinkan ubah nama wali murid' },
   { key: 'parentPhone', label: 'No. WhatsApp Wali', desc: 'Izinkan siswa memperbarui nomor WA aktif' },
   { key: 'address', label: 'Alamat Rumah', desc: 'Izinkan siswa memperbarui alamat tempat tinggal' },
+  { key: 'photoUrl', label: 'Upload Foto Profil', desc: 'Izinkan siswa mengunggah atau mengubah foto profil sendiri' },
 ];
 
 export function isStudentAccountOnline(
@@ -228,7 +231,6 @@ export function StudentAccountManagerView({
   };
 
   const handleToggleEditableField = async (field: StudentEditableField) => {
-    if (!isSuperAdmin) return;
     const current = portalConfig.editableFields || [];
     const next = current.includes(field)
       ? current.filter((f) => f !== field)
@@ -237,7 +239,7 @@ export function StudentAccountManagerView({
       ...portalConfig,
       editableFields: next,
     });
-    showToast('Izin edit profil pada Dashboard Siswa diperbarui.');
+    showToast('Izin edit profil pada menu Edit Profil Siswa diperbarui.');
   };
 
   const handleSetCustomPassword = async (student: Student) => {
@@ -391,7 +393,7 @@ export function StudentAccountManagerView({
         </div>
       </div>
 
-      {/* Super Admin Checkboxes: Profile Fields Students Can Self-Edit */}
+      {/* Admin Checkboxes: Profile Fields Students Can Self-Edit */}
       <div className="bg-white p-5 rounded-2xl border border-slate-200 shadow-xs space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div>
@@ -400,30 +402,27 @@ export function StudentAccountManagerView({
               <span>Data Profil yang Diizinkan Diubah oleh Siswa</span>
             </h3>
             <p className="text-xs text-slate-500">
-              Ceklis kolom data di bawah ini agar siswa dapat memperbaruinya sendiri pada menu Dashboard Siswa.
+              Secara default nama, kelas, NIS, dan upload foto terkunci. Ceklis kolom di bawah ini jika ingin mengizinkan siswa mengubah atau mengunggah foto pada menu Edit Profil Siswa.
             </p>
           </div>
-          {!isSuperAdmin && (
-            <span className="text-[11px] font-bold text-amber-700 bg-amber-50 px-2.5 py-1 rounded-lg border border-amber-200">
-              Hanya Super Admin yang dapat mengubah ceklis profil
-            </span>
-          )}
+          <span className="text-[11px] font-bold text-emerald-700 bg-emerald-50 px-2.5 py-1 rounded-lg border border-emerald-200">
+            {(portalConfig.editableFields || []).length} kolom aktif
+          </span>
         </div>
 
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
           {EDITABLE_FIELD_OPTIONS.map((opt) => {
             const checked = (portalConfig.editableFields || []).includes(opt.key);
             return (
               <button
                 key={opt.key}
                 type="button"
-                disabled={!isSuperAdmin}
                 onClick={() => handleToggleEditableField(opt.key)}
-                className={`p-3 rounded-xl border text-left transition flex items-start gap-2.5 ${
+                className={`p-3 rounded-xl border text-left transition flex items-start gap-2.5 cursor-pointer hover:border-emerald-400 ${
                   checked
                     ? 'bg-emerald-50 border-emerald-300 text-emerald-950'
                     : 'bg-slate-50 border-slate-200 text-slate-700'
-                } ${isSuperAdmin ? 'cursor-pointer hover:border-emerald-400' : 'opacity-80 cursor-default'}`}
+                }`}
               >
                 {checked ? (
                   <CheckSquare className="w-4 h-4 text-emerald-600 mt-0.5 shrink-0" />

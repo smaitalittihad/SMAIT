@@ -80,6 +80,7 @@ const TEACHER_EDITABLE_FIELD_OPTIONS: {
   { key: 'phone', label: 'No. HP / WhatsApp', desc: 'Izinkan perbarui nomor telepon aktif' },
   { key: 'email', label: 'Email', desc: 'Izinkan perbarui alamat email' },
   { key: 'address', label: 'Alamat Rumah', desc: 'Izinkan perbarui alamat rumah' },
+  { key: 'photoUrl', label: 'Upload Foto Profil', desc: 'Izinkan guru mengunggah atau mengubah foto profil sendiri' },
 ];
 
 export function isTeacherAccountOnline(

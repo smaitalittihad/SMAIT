@@ -53,6 +53,7 @@ const FIELD_LABELS: Record<TeacherEditableField, string> = {
   phone: 'No. HP / WhatsApp',
   email: 'Email',
   address: 'Alamat Rumah',
+  photoUrl: 'Foto Profil',
 };
 
 export function TeacherDashboardView({
@@ -105,6 +106,10 @@ export function TeacherDashboardView({
   const editableSet = useMemo(
     () => new Set<TeacherEditableField>(portalConfig.editableFields || []),
     [portalConfig.editableFields]
+  );
+  const editableTextFields = useMemo(
+    () => Array.from(editableSet).filter((f) => f !== 'photoUrl'),
+    [editableSet]
   );
 
   const isApprovedAdmin =
@@ -174,7 +179,7 @@ export function TeacherDashboardView({
 
   const handleProfileSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!teacher || editableSet.size === 0) return;
+    if (!teacher || editableTextFields.length === 0) return;
     setProfileMsg(null);
     setIsSavingProfile(true);
     try {
@@ -484,15 +489,20 @@ export function TeacherDashboardView({
         </div>
       </div>
 
-      {/* Foto Profil Guru (Upload Mandiri) */}
+      {/* Foto Profil Guru (Sesuai Izin Admin) */}
       <div className="bg-white p-5 rounded-2xl border border-slate-200/80 shadow-sm space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2">
             <Camera className="w-4 h-4 text-emerald-700" />
             <h3 className="text-sm font-extrabold text-slate-900">Foto Profil Guru</h3>
           </div>
-          <span className="text-[11px] font-semibold text-slate-500">
-            {hasUploadedPhoto(teacher.photoUrl) ? 'Foto terpasang' : 'Belum ada foto'}
+          <span className="text-[11px] font-semibold text-slate-500 flex items-center gap-1">
+            {!editableSet.has('photoUrl') && <Lock className="w-3 h-3 text-amber-600" />}
+            {editableSet.has('photoUrl')
+              ? hasUploadedPhoto(teacher.photoUrl)
+                ? 'Foto terpasang (Upload diizinkan)'
+                : 'Belum ada foto (Upload diizinkan)'
+              : 'Upload foto dikunci Admin'}
           </span>
         </div>
 
@@ -509,28 +519,53 @@ export function TeacherDashboardView({
           </div>
         )}
 
-        <ProfilePhotoControl
-          photoUrl={teacher.photoUrl}
-          alt={teacher.name}
-          helperText="Unggah atau ganti foto profil Anda sendiri (JPG/PNG/WEBP). Jika belum diunggah, tampilan foto dibiarkan kosong."
-          onChangePhoto={async (nextPhotoUrl) => {
-            setPhotoMsg(null);
-            try {
-              await onUpdateOwnProfile(teacher.id, { photoUrl: nextPhotoUrl });
-              setPhotoMsg({
-                type: 'ok',
-                text: nextPhotoUrl
-                  ? 'Foto profil guru berhasil disimpan.'
-                  : 'Foto profil guru berhasil dihapus.',
-              });
-            } catch {
-              setPhotoMsg({
-                type: 'err',
-                text: 'Gagal memperbarui foto profil guru.',
-              });
-            }
-          }}
-        />
+        {editableSet.has('photoUrl') ? (
+          <ProfilePhotoControl
+            photoUrl={teacher.photoUrl}
+            alt={teacher.name}
+            helperText="Unggah atau ganti foto profil Anda sendiri (JPG/PNG/WEBP). Jika belum diunggah, tampilan foto dibiarkan kosong."
+            onChangePhoto={async (nextPhotoUrl) => {
+              setPhotoMsg(null);
+              try {
+                await onUpdateOwnProfile(teacher.id, { photoUrl: nextPhotoUrl });
+                setPhotoMsg({
+                  type: 'ok',
+                  text: nextPhotoUrl
+                    ? 'Foto profil guru berhasil disimpan.'
+                    : 'Foto profil guru berhasil dihapus.',
+                });
+              } catch (err) {
+                setPhotoMsg({
+                  type: 'err',
+                  text: err instanceof Error ? err.message : 'Gagal memperbarui foto profil guru.',
+                });
+              }
+            }}
+          />
+        ) : (
+          <div className="flex flex-col sm:flex-row items-start sm:items-center gap-4 p-3.5 rounded-xl bg-slate-50 border border-slate-200">
+            <div className="w-16 h-16 rounded-2xl overflow-hidden bg-slate-200/70 border border-slate-300 flex items-center justify-center shrink-0">
+              {hasUploadedPhoto(teacher.photoUrl) ? (
+                <img
+                  src={teacher.photoUrl}
+                  alt={teacher.name}
+                  className="w-full h-full object-cover"
+                />
+              ) : (
+                <Camera className="w-6 h-6 text-slate-400" />
+              )}
+            </div>
+            <div className="space-y-1 text-xs">
+              <p className="font-bold text-slate-800 flex items-center gap-1.5">
+                <Lock className="w-3.5 h-3.5 text-amber-600" />
+                <span>Upload Foto Profil Belum Diizinkan Admin</span>
+              </p>
+              <p className="text-[11px] text-slate-500">
+                Saat ini guru belum diizinkan mengunggah atau mengubah foto profil sendiri. Hubungi Super Admin untuk mengaktifkan izin &ldquo;Upload Foto Profil&rdquo; di menu Data Guru.
+              </p>
+            </div>
+          </div>
+        )}
       </div>
 
       {/* Biodata Pribadi Guru */}
@@ -543,15 +578,15 @@ export function TeacherDashboardView({
                 Biodata Guru &amp; Penugasan
               </h3>
               <p className="text-[11px] text-slate-500">
-                {editableSet.size > 0
-                  ? `Kolom yang diizinkan diubah: ${Array.from(editableSet)
+                {editableTextFields.length > 0
+                  ? `Kolom yang diizinkan diubah: ${editableTextFields
                       .map((f) => FIELD_LABELS[f])
                       .join(', ')}`
                   : 'Pengubahan biodata dikunci oleh Super Admin. Hubungi admin untuk perubahan data.'}
               </p>
             </div>
           </div>
-          {editableSet.size === 0 && (
+          {editableTextFields.length === 0 && (
             <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-100 text-slate-600 text-[11px] font-bold">
               <Lock className="w-3.5 h-3.5" />
               Terkunci Admin
@@ -675,7 +710,7 @@ export function TeacherDashboardView({
             />
           </div>
 
-          {editableSet.size > 0 && (
+          {editableTextFields.length > 0 && (
             <div className="sm:col-span-2 lg:col-span-3 flex justify-end pt-1">
               <button
                 type="submit"

@@ -251,6 +251,29 @@ export function auditPayloadFootprint(data: DatabaseBackupPayload['data']): Payl
       heavyImagesCount: letterheadHasLogo ? 1 : 0,
       heavyImagesKb: letterheadHasLogo ? byteSizeKb(data.letterhead.customLogoUrl || '') : 0,
     },
+    {
+      key: 'masterOthers',
+      label: 'Kelas, Mapel, Jadwal Ujian, Pengumuman & Peringkat',
+      count:
+        data.schoolClasses.length +
+        data.examSubjects.length +
+        data.exams.length +
+        data.announcements.length +
+        data.organizations.length +
+        data.semesterRanks.length,
+      totalKb: byteSizeKb({
+        schoolClasses: data.schoolClasses,
+        examSubjects: data.examSubjects,
+        exams: data.exams,
+        remedialConfig: data.remedialConfig,
+        announcements: data.announcements,
+        organizations: data.organizations,
+        semesterRanks: data.semesterRanks,
+        categories: data.categories,
+      }),
+      heavyImagesCount: 0,
+      heavyImagesKb: 0,
+    },
   ];
 
   return {

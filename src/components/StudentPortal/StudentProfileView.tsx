@@ -23,23 +23,28 @@ interface StudentProfileViewProps {
   student: Student | null;
   studentAccount?: StudentAccountRecord;
   portalConfig: StudentPortalConfig;
+  availableClasses?: string[];
   onChangePassword: (studentId: string, newPasswordHash: string) => Promise<void>;
   onUpdateOwnProfile: (studentId: string, updates: Partial<Student>) => Promise<void>;
 }
 
 const EDITABLE_FIELD_LABELS: Record<StudentEditableField, string> = {
   name: 'Nama Lengkap',
+  nis: 'NIS (Username Login)',
+  classId: 'Kelas',
   nisn: 'NISN',
   gender: 'Jenis Kelamin (L/P)',
   parentName: 'Nama Orang Tua / Wali',
   parentPhone: 'No. WhatsApp Wali',
   address: 'Alamat Rumah',
+  photoUrl: 'Foto Profil',
 };
 
 export function StudentProfileView({
   student,
   studentAccount,
   portalConfig,
+  availableClasses = [],
   onChangePassword,
   onUpdateOwnProfile,
 }: StudentProfileViewProps) {
@@ -50,14 +55,26 @@ export function StudentProfileView({
   const [pwFeedback, setPwFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
   const [isSavingPw, setIsSavingPw] = useState(false);
 
-  // Editable profile state (strictly limited to super-admin checked fields)
+  // Editable profile state (strictly limited to admin-enabled fields)
   const allowedFields = useMemo(
     () => new Set<StudentEditableField>(portalConfig.editableFields || []),
     [portalConfig.editableFields]
   );
+  const allowedTextFieldsCount = useMemo(
+    () => Array.from(allowedFields).filter((f) => f !== 'photoUrl').length,
+    [allowedFields]
+  );
+
+  const classOptions = useMemo(() => {
+    const set = new Set<string>(availableClasses.filter(Boolean));
+    if (student?.classId) set.add(student.classId);
+    return Array.from(set).sort();
+  }, [availableClasses, student?.classId]);
 
   const [profileForm, setProfileForm] = useState({
     name: student?.name || '',
+    nis: student?.nis || '',
+    classId: student?.classId || '',
     nisn: student?.nisn || '',
     gender: (student?.gender || 'L') as 'L' | 'P',
     parentName: student?.parentName || '',
@@ -76,6 +93,8 @@ export function StudentProfileView({
     if (student) {
       setProfileForm({
         name: student.name || '',
+        nis: student.nis || '',
+        classId: student.classId || '',
         nisn: student.nisn || '',
         gender: student.gender || 'L',
         parentName: student.parentName || '',
@@ -136,13 +155,39 @@ export function StudentProfileView({
 
   const handleProfileSave = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!student || allowedFields.size === 0) return;
+    if (!student || allowedTextFieldsCount === 0) return;
     setProfileFeedback(null);
     setIsSavingProfile(true);
 
     try {
       const updates: Partial<Student> = {};
-      if (allowedFields.has('name') && profileForm.name.trim()) updates.name = profileForm.name.trim();
+      if (allowedFields.has('name')) {
+        const trimmedName = profileForm.name.trim();
+        if (!trimmedName) {
+          setProfileFeedback({ type: 'err', text: 'Nama lengkap tidak boleh kosong.' });
+          setIsSavingProfile(false);
+          return;
+        }
+        updates.name = trimmedName;
+      }
+      if (allowedFields.has('nis')) {
+        const trimmedNis = profileForm.nis.trim();
+        if (!trimmedNis) {
+          setProfileFeedback({ type: 'err', text: 'NIS tidak boleh kosong.' });
+          setIsSavingProfile(false);
+          return;
+        }
+        updates.nis = trimmedNis;
+      }
+      if (allowedFields.has('classId')) {
+        const trimmedClass = profileForm.classId.trim();
+        if (!trimmedClass) {
+          setProfileFeedback({ type: 'err', text: 'Kelas tidak boleh kosong.' });
+          setIsSavingProfile(false);
+          return;
+        }
+        updates.classId = trimmedClass;
+      }
       if (allowedFields.has('nisn')) updates.nisn = profileForm.nisn.trim();
       if (allowedFields.has('gender')) updates.gender = profileForm.gender;
       if (allowedFields.has('parentName')) updates.parentName = profileForm.parentName.trim();
@@ -154,8 +199,11 @@ export function StudentProfileView({
         type: 'ok',
         text: 'Perubahan data profil Anda berhasil disimpan.',
       });
-    } catch {
-      setProfileFeedback({ type: 'err', text: 'Gagal menyimpan perubahan data.' });
+    } catch (err) {
+      setProfileFeedback({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'Gagal menyimpan perubahan data.',
+      });
     } finally {
       setIsSavingProfile(false);
     }
@@ -214,20 +262,25 @@ export function StudentProfileView({
           <span className="text-emerald-100 font-semibold">
             {allowedFields.size > 0
               ? `${allowedFields.size} kolom profil diizinkan diubah`
-              : 'Kolom profil dikunci Super Admin'}
+              : 'Kolom profil dikunci Admin'}
           </span>
         </div>
       </div>
 
-      {/* Photo Upload Card (always self-service) */}
+      {/* Photo Upload Card (controlled by Admin permission) */}
       <div className="bg-white p-5 rounded-2xl border border-slate-200 shadow-xs space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2">
             <Camera className="w-4 h-4 text-emerald-700" />
             <h3 className="text-sm font-bold text-slate-900">Foto Profil Siswa</h3>
           </div>
-          <span className="text-[11px] font-semibold text-slate-500">
-            {hasUploadedPhoto(student.photoUrl) ? 'Foto terpasang' : 'Belum ada foto'}
+          <span className="text-[11px] font-semibold text-slate-500 flex items-center gap-1">
+            {!allowedFields.has('photoUrl') && <Lock className="w-3 h-3 text-amber-600" />}
+            {allowedFields.has('photoUrl')
+              ? hasUploadedPhoto(student.photoUrl)
+                ? 'Foto terpasang (Upload diizinkan)'
+                : 'Belum ada foto (Upload diizinkan)'
+              : 'Upload foto dikunci Admin'}
           </span>
         </div>
 
@@ -244,28 +297,53 @@ export function StudentProfileView({
           </div>
         )}
 
-        <ProfilePhotoControl
-          photoUrl={student.photoUrl}
-          alt={student.name}
-          helperText="Unggah foto profil Anda sendiri (JPG/PNG/WEBP). Jika belum diunggah, tampilan foto dibiarkan kosong."
-          onChangePhoto={async (nextPhotoUrl) => {
-            setPhotoFeedback(null);
-            try {
-              await onUpdateOwnProfile(student.id, { photoUrl: nextPhotoUrl });
-              setPhotoFeedback({
-                type: 'ok',
-                text: nextPhotoUrl
-                  ? 'Foto profil Anda berhasil disimpan.'
-                  : 'Foto profil Anda berhasil dihapus.',
-              });
-            } catch {
-              setPhotoFeedback({
-                type: 'err',
-                text: 'Gagal memperbarui foto profil.',
-              });
-            }
-          }}
-        />
+        {allowedFields.has('photoUrl') ? (
+          <ProfilePhotoControl
+            photoUrl={student.photoUrl}
+            alt={student.name}
+            helperText="Unggah foto profil Anda sendiri (JPG/PNG/WEBP). Jika belum diunggah, tampilan foto dibiarkan kosong."
+            onChangePhoto={async (nextPhotoUrl) => {
+              setPhotoFeedback(null);
+              try {
+                await onUpdateOwnProfile(student.id, { photoUrl: nextPhotoUrl });
+                setPhotoFeedback({
+                  type: 'ok',
+                  text: nextPhotoUrl
+                    ? 'Foto profil Anda berhasil disimpan.'
+                    : 'Foto profil Anda berhasil dihapus.',
+                });
+              } catch (err) {
+                setPhotoFeedback({
+                  type: 'err',
+                  text: err instanceof Error ? err.message : 'Gagal memperbarui foto profil.',
+                });
+              }
+            }}
+          />
+        ) : (
+          <div className="flex flex-col sm:flex-row items-start sm:items-center gap-4 p-3.5 rounded-xl bg-slate-50 border border-slate-200">
+            <div className="w-16 h-16 rounded-2xl overflow-hidden bg-slate-200/70 border border-slate-300 flex items-center justify-center shrink-0">
+              {hasUploadedPhoto(student.photoUrl) ? (
+                <img
+                  src={student.photoUrl}
+                  alt={student.name}
+                  className="w-full h-full object-cover"
+                />
+              ) : (
+                <Camera className="w-6 h-6 text-slate-400" />
+              )}
+            </div>
+            <div className="space-y-1 text-xs">
+              <p className="font-bold text-slate-800 flex items-center gap-1.5">
+                <Lock className="w-3.5 h-3.5 text-amber-600" />
+                <span>Upload Foto Profil Belum Diizinkan Admin</span>
+              </p>
+              <p className="text-[11px] text-slate-500">
+                Saat ini siswa tidak dapat mengunggah atau mengubah foto profil sendiri. Hubungi Admin untuk mengaktifkan izin &ldquo;Upload Foto Profil&rdquo; pada pengaturan Akun Siswa.
+              </p>
+            </div>
+          </div>
+        )}
       </div>
 
       {/* Main Grid: Edit Profile + Change Password */}
@@ -282,9 +360,9 @@ export function StudentProfileView({
             </div>
             <span className="text-[11px] font-semibold text-slate-500 flex items-center gap-1">
               <Lock className="w-3 h-3" />
-              {allowedFields.size > 0
-                ? `${allowedFields.size} kolom aktif`
-                : 'Terkunci oleh Super Admin'}
+              {allowedTextFieldsCount > 0
+                ? `${allowedTextFieldsCount} kolom aktif`
+                : 'Terkunci oleh Admin'}
             </span>
           </div>
 
@@ -303,23 +381,53 @@ export function StudentProfileView({
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
             <div>
-              <label className="block font-bold text-slate-600 mb-1">NIS (Username Login)</label>
+              <label className="block font-bold text-slate-700 mb-1">
+                {EDITABLE_FIELD_LABELS.nis}
+                {!allowedFields.has('nis') && ' (Terkunci)'}
+              </label>
               <input
                 type="text"
-                value={student.nis}
-                disabled
-                className="w-full px-3 py-2 bg-slate-100 border border-slate-200 rounded-xl font-mono text-slate-500"
+                value={profileForm.nis}
+                disabled={!allowedFields.has('nis')}
+                onChange={(e) => setProfileForm({ ...profileForm, nis: e.target.value })}
+                className={`w-full px-3 py-2 border rounded-xl font-mono ${
+                  allowedFields.has('nis')
+                    ? 'bg-white border-emerald-300 text-slate-900'
+                    : 'bg-slate-100 border-slate-200 text-slate-500'
+                }`}
               />
             </div>
 
             <div>
-              <label className="block font-bold text-slate-600 mb-1">Kelas</label>
-              <input
-                type="text"
-                value={student.classId}
-                disabled
-                className="w-full px-3 py-2 bg-slate-100 border border-slate-200 rounded-xl font-bold text-slate-500"
-              />
+              <label className="block font-bold text-slate-700 mb-1">
+                {EDITABLE_FIELD_LABELS.classId}
+                {!allowedFields.has('classId') && ' (Terkunci)'}
+              </label>
+              {allowedFields.has('classId') && classOptions.length > 0 ? (
+                <select
+                  value={profileForm.classId}
+                  onChange={(e) => setProfileForm({ ...profileForm, classId: e.target.value })}
+                  className="w-full px-3 py-2 border rounded-xl font-bold bg-white border-emerald-300 text-slate-900"
+                >
+                  {classOptions.map((cls) => (
+                    <option key={cls} value={cls}>
+                      {cls}
+                    </option>
+                  ))}
+                </select>
+              ) : (
+                <input
+                  type="text"
+                  value={profileForm.classId}
+                  disabled={!allowedFields.has('classId')}
+                  onChange={(e) => setProfileForm({ ...profileForm, classId: e.target.value })}
+                  className={`w-full px-3 py-2 border rounded-xl font-bold ${
+                    allowedFields.has('classId')
+                      ? 'bg-white border-emerald-300 text-slate-900'
+                      : 'bg-slate-100 border-slate-200 text-slate-500'
+                  }`}
+                />
+              )}
             </div>
 
             <div>
@@ -435,7 +543,7 @@ export function StudentProfileView({
             </div>
           </div>
 
-          {allowedFields.size > 0 && (
+          {allowedTextFieldsCount > 0 && (
             <button
               type="submit"
               disabled={isSavingProfile}

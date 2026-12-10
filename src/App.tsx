@@ -250,6 +250,10 @@ export default function App() {
   const lastAlertSentAtRef = useRef<Record<string, number>>({});
   const effectiveTabRef = useRef<string>('dashboard');
   const lastRecordedTabRef = useRef<string>('');
+  const todayAttendanceLoadedRef = useRef<boolean>(false);
+  const latestTodayRecordsRef = useRef<AttendanceRecord[]>([]);
+  const todayStrRef = useRef<string>(todayStr);
+  todayStrRef.current = todayStr;
 
   const emitPresenceAlert = useCallback(
     (
@@ -915,140 +919,70 @@ export default function App() {
     };
   }, [currentUser?.id]);
 
-  // Real-time Firestore sync (single shared source of truth across all Admin sessions)
-  useEffect(() => {
-    let active = true;
-    const unsubQuota = subscribeFirestoreQuotaExceeded((info) => {
-      if (active) {
-        setQuotaExceededInfo(info);
-      }
-    });
-    testFirestoreConnection().catch(console.warn);
-    FirestoreService.initializeDatabaseIfEmpty()
-      .catch(console.warn)
-      .finally(() => {
-        if (active) setIsDbSyncing(false);
-      });
-
-    const unsubUsers = FirestoreService.subscribeUsers((remoteUsers) => {
-      if (remoteUsers && remoteUsers.length > 0) {
-        setUsers(remoteUsers);
-        // Keep currentUser metadata in sync if updated by another admin
+  const applyPermanentCollections = useCallback(
+    (fetched: Awaited<ReturnType<typeof FirestoreService.fetchPermanentCollections>>) => {
+      if (fetched.students.length > 0) {
+        setStudents(fetched.students);
         setCurrentUser((prev) => {
-          if (!prev) return null;
-          if (prev.role === 'siswa' || prev.teacherId) return prev;
-          const updated = remoteUsers.find((u) => u.id === prev.id);
-          if (!updated) return null;
+          if (!prev || prev.role !== 'siswa' || !prev.studentId) return prev;
+          const matched = fetched.students.find((s) => s.id === prev.studentId);
+          if (!matched || matched.status !== 'aktif') return null;
           if (
-            updated.role !== 'super_admin' &&
-            (updated.isAdmin !== true ||
-              updated.approvalStatus === 'pending' ||
-              updated.approvalStatus === 'rejected')
+            matched.name !== prev.name ||
+            matched.classId !== prev.assignedClassId ||
+            matched.nis !== prev.username
           ) {
-            return null;
+            return {
+              ...prev,
+              name: matched.name,
+              username: matched.nis,
+              assignedClassId: matched.classId,
+            };
           }
-          return updated;
+          return prev;
         });
       }
-    });
 
-    const unsubStudents = FirestoreService.subscribeStudents((remoteStudents) => {
-      setStudents(remoteStudents);
-      setCurrentUser((prev) => {
-        if (!prev || prev.role !== 'siswa' || !prev.studentId) return prev;
-        const matched = remoteStudents.find((s) => s.id === prev.studentId);
-        if (!matched || matched.status !== 'aktif') return null;
-        if (
-          matched.name !== prev.name ||
-          matched.classId !== prev.assignedClassId ||
-          matched.nis !== prev.username
-        ) {
-          return {
-            ...prev,
-            name: matched.name,
-            username: matched.nis,
-            assignedClassId: matched.classId,
-          };
-        }
-        return prev;
-      });
-    });
-
-    const unsubAttendance = FirestoreService.subscribeAttendance((remoteAttendance) => {
-      setAttendanceRecords(remoteAttendance);
-    });
-
-    const unsubCategories = FirestoreService.subscribeCategories((remoteCategories) => {
-      setCategories(remoteCategories);
-    });
-
-    const unsubUploads = FirestoreService.subscribeUploads((remoteUploads) => {
-      setUploads(remoteUploads);
-    });
-
-    const unsubOrganizations = FirestoreService.subscribeOrganizations((remoteOrgs) => {
-      if (remoteOrgs && remoteOrgs.length > 0) {
-        setOrganizations(remoteOrgs);
+      if (fetched.categories.length > 0) {
+        setCategories(fetched.categories);
       }
-    });
 
-    const unsubAnnouncements = FirestoreService.subscribeAnnouncements((remoteAnnouncements) => {
-      setAnnouncements(remoteAnnouncements);
-    });
-
-    const unsubPresenceAlerts = FirestoreService.subscribePresenceAlerts((remoteAlerts) => {
-      setPresenceAlerts(remoteAlerts);
-    });
-
-    const unsubLetterhead = FirestoreService.subscribeLetterhead((remoteLetterhead) => {
-      if (remoteLetterhead && remoteLetterhead.schoolName) {
-        setLetterhead(remoteLetterhead);
+      if (fetched.attendance.length > 0 || todayAttendanceLoadedRef.current) {
+        const activeToday = todayStrRef.current;
+        const historical = fetched.attendance.filter((r) => r.date !== activeToday);
+        const todayPart = todayAttendanceLoadedRef.current
+          ? latestTodayRecordsRef.current
+          : fetched.attendance.filter((r) => r.date === activeToday);
+        const merged = [...todayPart, ...historical];
+        merged.sort((a, b) => {
+          const dtA = `${a.date} ${a.time}`;
+          const dtB = `${b.date} ${b.time}`;
+          return dtB < dtA ? -1 : dtB > dtA ? 1 : 0;
+        });
+        setAttendanceRecords(merged);
       }
-    });
 
-    const unsubStudentAccounts = FirestoreService.subscribeStudentAccounts((remoteAccs) => {
-      setStudentAccounts(remoteAccs);
-    });
-
-    const unsubStudentPortalConfig = FirestoreService.subscribeStudentPortalConfig((remoteCfg) => {
-      setStudentPortalConfig(remoteCfg);
-    });
-
-    const unsubStudentPersonalAnnouncements = FirestoreService.subscribeStudentPersonalAnnouncements(
-      (remoteAnns) => {
-        setStudentPersonalAnnouncements(remoteAnns);
+      if (fetched.users.length > 0) {
+        setUsers((prev) => (prev.length > 0 ? prev : fetched.users));
       }
-    );
-
-    const unsubSchoolClasses = FirestoreService.subscribeSchoolClasses((remoteClasses) => {
-      setSchoolClasses(remoteClasses);
-    });
-
-    const unsubExamSubjects = FirestoreService.subscribeExamSubjects((remoteSubs) => {
-      setExamSubjects(remoteSubs);
-    });
-
-    const unsubExamQuestions = FirestoreService.subscribeExamQuestions((remoteQs) => {
-      setExamQuestions(remoteQs);
-    });
-
-    const unsubExams = FirestoreService.subscribeExams((remoteExams) => {
-      setExams(remoteExams);
-    });
-
-    const unsubExamAttempts = FirestoreService.subscribeExamAttempts((remoteAttempts) => {
-      setExamAttempts(remoteAttempts);
-    });
-
-    const unsubSemesterRanks = FirestoreService.subscribeSemesterRanks((remoteRanks) => {
-      setSemesterRanks(remoteRanks);
-    });
-
-    const unsubTeachers = FirestoreService.subscribeTeachers((remoteTeachers) => {
-      setTeachers(remoteTeachers);
+      setUploads(fetched.uploads);
+      if (fetched.organizations.length > 0) {
+        setOrganizations(fetched.organizations);
+      }
+      setAnnouncements(fetched.announcements);
+      if (fetched.letterhead && fetched.letterhead.schoolName) {
+        setLetterhead(fetched.letterhead);
+      }
+      setStudentPersonalAnnouncements(fetched.studentPersonalAnnouncements);
+      setSchoolClasses(fetched.schoolClasses);
+      setExamSubjects(fetched.examSubjects);
+      setExamQuestions(fetched.examQuestions);
+      setSemesterRanks(fetched.semesterRanks);
+      setRemedialRecords(fetched.remedialRecords);
+      setTeachers(fetched.teachers);
       setCurrentUser((prev) => {
         if (!prev || !prev.teacherId) return prev;
-        const matched = remoteTeachers.find((t) => t.id === prev.teacherId);
+        const matched = fetched.teachers.find((t) => t.id === prev.teacherId);
         if (!matched || matched.status !== 'aktif') return null;
         const isApprovedAdmin =
           matched.isAdmin === true &&
@@ -1083,6 +1017,92 @@ export default function App() {
         }
         return prev;
       });
+    },
+    []
+  );
+
+  // Firestore sync: permanent/large datasets loaded once + targeted real-time listeners for live monitoring only
+  useEffect(() => {
+    let active = true;
+    const unsubQuota = subscribeFirestoreQuotaExceeded((info) => {
+      if (active) {
+        setQuotaExceededInfo(info);
+      }
+    });
+    testFirestoreConnection().catch(console.warn);
+
+    FirestoreService.initializeDatabaseIfEmpty()
+      .then(() => FirestoreService.fetchPermanentCollections())
+      .then((fetched) => {
+        if (active) {
+          applyPermanentCollections(fetched);
+        }
+      })
+      .catch(console.warn)
+      .finally(() => {
+        if (active) setIsDbSyncing(false);
+      });
+
+    const unsubUsers = FirestoreService.subscribeUsers((remoteUsers) => {
+      if (remoteUsers && remoteUsers.length > 0) {
+        setUsers(remoteUsers);
+        // Keep currentUser metadata in sync if updated by another admin
+        setCurrentUser((prev) => {
+          if (!prev) return null;
+          if (prev.role === 'siswa' || prev.teacherId) return prev;
+          const updated = remoteUsers.find((u) => u.id === prev.id);
+          if (!updated) return null;
+          if (
+            updated.role !== 'super_admin' &&
+            (updated.isAdmin !== true ||
+              updated.approvalStatus === 'pending' ||
+              updated.approvalStatus === 'rejected')
+          ) {
+            return null;
+          }
+          return updated;
+        });
+      }
+    });
+
+    // Live monitoring listener ONLY for today's attendance (saves read/realtime quota on history)
+    const unsubTodayAttendance = FirestoreService.subscribeTodayAttendance(
+      todayStrRef.current,
+      (todayRecords) => {
+        todayAttendanceLoadedRef.current = true;
+        latestTodayRecordsRef.current = todayRecords;
+        const activeToday = todayStrRef.current;
+        setAttendanceRecords((prev) => {
+          const historical = prev.filter((r) => r.date !== activeToday);
+          const merged = [...todayRecords, ...historical];
+          merged.sort((a, b) => {
+            const dtA = `${a.date} ${a.time}`;
+            const dtB = `${b.date} ${b.time}`;
+            return dtB < dtA ? -1 : dtB > dtA ? 1 : 0;
+          });
+          return merged;
+        });
+      }
+    );
+
+    const unsubPresenceAlerts = FirestoreService.subscribePresenceAlerts((remoteAlerts) => {
+      setPresenceAlerts(remoteAlerts);
+    });
+
+    const unsubStudentAccounts = FirestoreService.subscribeStudentAccounts((remoteAccs) => {
+      setStudentAccounts(remoteAccs);
+    });
+
+    const unsubStudentPortalConfig = FirestoreService.subscribeStudentPortalConfig((remoteCfg) => {
+      setStudentPortalConfig(remoteCfg);
+    });
+
+    const unsubExams = FirestoreService.subscribeExams((remoteExams) => {
+      setExams(remoteExams);
+    });
+
+    const unsubExamAttempts = FirestoreService.subscribeExamAttempts((remoteAttempts) => {
+      setExamAttempts(remoteAttempts);
     });
 
     const unsubTeacherAccounts = FirestoreService.subscribeTeacherAccounts((remoteAccs) => {
@@ -1112,10 +1132,6 @@ export default function App() {
       }
     });
 
-    const unsubRemedialRecords = FirestoreService.subscribeRemedialRecords((remoteRemedial) => {
-      setRemedialRecords(remoteRemedial);
-    });
-
     const unsubRemedialConfig = FirestoreService.subscribeRemedialConfig((remoteCfg) => {
       setRemedialConfig(remoteCfg);
     });
@@ -1123,32 +1139,19 @@ export default function App() {
     return () => {
       active = false;
       unsubUsers();
-      unsubStudents();
-      unsubAttendance();
-      unsubCategories();
-      unsubUploads();
-      unsubOrganizations();
-      unsubAnnouncements();
+      unsubTodayAttendance();
       unsubPresenceAlerts();
-      unsubLetterhead();
       unsubStudentAccounts();
       unsubStudentPortalConfig();
-      unsubStudentPersonalAnnouncements();
-      unsubSchoolClasses();
-      unsubExamSubjects();
-      unsubExamQuestions();
       unsubExams();
       unsubExamAttempts();
-      unsubSemesterRanks();
-      unsubTeachers();
       unsubTeacherAccounts();
       unsubTeacherPortalConfig();
       unsubMenuOrderConfig();
-      unsubRemedialRecords();
       unsubRemedialConfig();
       unsubQuota();
     };
-  }, []);
+  }, [applyPermanentCollections]);
 
   // Save offline mirrors to localStorage
   useEffect(() => {
@@ -1431,6 +1434,7 @@ export default function App() {
         uploadedAt: new Date().toISOString(),
         notes: `Import massal ${newRecords.length} catatan kehadiran ke database bersama.`,
       };
+      setUploads((prev) => [batchLog, ...prev]);
       await FirestoreService.saveUploadBatch(batchLog).catch(console.warn);
     },
     [currentUser]
@@ -1609,6 +1613,7 @@ export default function App() {
         uploadedAt: new Date().toISOString(),
         notes: `Sinkronisasi massal ${upserted.length} data siswa ke database bersama.`,
       };
+      setUploads((prev) => [batchLog, ...prev]);
       await FirestoreService.saveUploadBatch(batchLog).catch(console.warn);
     },
     [currentUser, students]
@@ -1630,6 +1635,7 @@ export default function App() {
         uploadedAt: new Date().toISOString(),
         notes,
       };
+      setUploads((prev) => [noteBatch, ...prev]);
       await FirestoreService.saveUploadBatch(noteBatch).catch(console.warn);
     },
     [currentUser]
@@ -1637,6 +1643,16 @@ export default function App() {
 
   const handleDeleteUploadBatch = useCallback(
     async (batch: SharedUploadBatch, removeLinkedRecords: boolean) => {
+      setUploads((prev) => prev.filter((u) => u.id !== batch.id));
+      if (removeLinkedRecords && batch.targetIds && batch.targetIds.length > 0) {
+        const targetSet = new Set(batch.targetIds);
+        if (batch.dataType === 'students') {
+          setStudents((prev) => prev.filter((s) => !targetSet.has(s.id)));
+          setAttendanceRecords((prev) => prev.filter((r) => !targetSet.has(r.studentId)));
+        } else if (batch.dataType === 'attendance') {
+          setAttendanceRecords((prev) => prev.filter((r) => !targetSet.has(r.id)));
+        }
+      }
       await FirestoreService.deleteUploadBatch(batch, removeLinkedRecords).catch(console.warn);
     },
     []
@@ -2068,6 +2084,7 @@ export default function App() {
         uploadedAt: new Date().toISOString(),
         notes: `Sinkronisasi massal ${upserted.length} data guru ke database bersama.`,
       };
+      setUploads((prev) => [batchLog, ...prev]);
       await FirestoreService.saveUploadBatch(batchLog).catch(console.warn);
     },
     [currentUser, teachers]
@@ -2123,7 +2140,7 @@ export default function App() {
       if (allowedSet.has('address') && updates.address !== undefined) {
         safeUpdates.address = updates.address;
       }
-      if (updates.photoUrl !== undefined) {
+      if (allowedSet.has('photoUrl') && updates.photoUrl !== undefined) {
         safeUpdates.photoUrl = updates.photoUrl;
       }
       if (Object.keys(safeUpdates).length === 0) return;
@@ -2245,7 +2262,27 @@ export default function App() {
     async (studentId: string, updates: Partial<Student>) => {
       const allowedSet = new Set<StudentEditableField>(studentPortalConfig.editableFields || []);
       const safeUpdates: Partial<Student> = {};
-      if (allowedSet.has('name') && updates.name !== undefined) safeUpdates.name = updates.name;
+      if (allowedSet.has('name') && updates.name !== undefined) {
+        const trimmedName = updates.name.trim();
+        if (!trimmedName) throw new Error('Nama lengkap tidak boleh kosong.');
+        safeUpdates.name = trimmedName;
+      }
+      if (allowedSet.has('nis') && updates.nis !== undefined) {
+        const trimmedNis = updates.nis.trim();
+        if (!trimmedNis) throw new Error('NIS tidak boleh kosong.');
+        const duplicate = studentsRef.current.some(
+          (s) => s.id !== studentId && s.nis.trim().toLowerCase() === trimmedNis.toLowerCase()
+        );
+        if (duplicate) {
+          throw new Error('NIS tersebut sudah digunakan oleh siswa lain.');
+        }
+        safeUpdates.nis = trimmedNis;
+      }
+      if (allowedSet.has('classId') && updates.classId !== undefined) {
+        const trimmedClass = updates.classId.trim();
+        if (!trimmedClass) throw new Error('Kelas tidak boleh kosong.');
+        safeUpdates.classId = trimmedClass;
+      }
       if (allowedSet.has('nisn') && updates.nisn !== undefined) safeUpdates.nisn = updates.nisn;
       if (allowedSet.has('gender') && updates.gender !== undefined) safeUpdates.gender = updates.gender;
       if (allowedSet.has('parentName') && updates.parentName !== undefined) {
@@ -2257,15 +2294,20 @@ export default function App() {
       if (allowedSet.has('address') && updates.address !== undefined) {
         safeUpdates.address = updates.address;
       }
-      if (updates.photoUrl !== undefined) {
+      if (allowedSet.has('photoUrl') && updates.photoUrl !== undefined) {
         safeUpdates.photoUrl = updates.photoUrl;
       }
       if (Object.keys(safeUpdates).length === 0) return;
       handleUpdateStudent(studentId, safeUpdates);
-      if (safeUpdates.name) {
+      if (safeUpdates.name || safeUpdates.nis || safeUpdates.classId) {
         setCurrentUser((prev) =>
           prev && prev.role === 'siswa' && prev.studentId === studentId
-            ? { ...prev, name: safeUpdates.name || prev.name }
+            ? {
+                ...prev,
+                name: safeUpdates.name || prev.name,
+                username: safeUpdates.nis || prev.username,
+                assignedClassId: safeUpdates.classId || prev.assignedClassId,
+              }
             : prev
         );
       }
@@ -2784,6 +2826,11 @@ export default function App() {
     }
     return count;
   }, [examAttempts]);
+
+  const handleRefreshPermanentData = useCallback(async () => {
+    const fetched = await FirestoreService.fetchPermanentCollections();
+    applyPermanentCollections(fetched);
+  }, [applyPermanentCollections]);
 
   const handleLogout = useCallback(() => {
     if (currentUser?.id) {
@@ -3836,6 +3883,7 @@ export default function App() {
                 currentUser.studentId ? studentAccounts[currentUser.studentId] : undefined
               }
               portalConfig={studentPortalConfig}
+              availableClasses={availableClasses}
               onChangePassword={handleStudentChangePassword}
               onUpdateOwnProfile={handleStudentUpdateOwnProfile}
             />
@@ -4194,6 +4242,7 @@ export default function App() {
               onUpdateGsheetsConfig={setGsheetsConfig}
               onRestoreBackup={handleRestoreBackupPayload}
               onPruneWebcamSnapshots={handlePruneWebcamSnapshots}
+              onRefreshPermanentData={handleRefreshPermanentData}
             />
           )}
 

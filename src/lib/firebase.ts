@@ -2,6 +2,10 @@ import { initializeApp } from 'firebase/app';
 import { getAuth } from 'firebase/auth';
 import { getFirestore, doc, getDocFromServer } from 'firebase/firestore';
 import firebaseConfig from '../../firebase-applet-config.json';
+import {
+  markFirestoreQuotaExceededHit,
+  recordFirestoreReadDocs,
+} from '../services/firestoreQuotaTracker';
 
 // Initialize Firebase App
 const app = initializeApp(firebaseConfig);
@@ -106,6 +110,7 @@ export function handleFirestoreError(
     if (!lastQuotaErrorInfo) {
       console.warn('Firestore Quota Exceeded:', JSON.stringify(errInfo));
     }
+    markFirestoreQuotaExceededHit(path);
     notifyFirestoreQuotaExceeded(errInfo);
     if (options?.suppressThrowOnQuota) {
       return;
@@ -119,7 +124,8 @@ export function handleFirestoreError(
 // Initial connection test as instructed by skill
 export async function testFirestoreConnection(): Promise<boolean> {
   try {
-    await getDocFromServer(doc(db, 'test', 'connection'));
+    const snap = await getDocFromServer(doc(db, 'test', 'connection'));
+    recordFirestoreReadDocs(snap.exists() ? [snap.data()] : []);
     return true;
   } catch (error) {
     if (isQuotaExceededError(error)) {

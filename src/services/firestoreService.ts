@@ -1,17 +1,26 @@
 import {
   collection,
   doc,
-  setDoc,
-  deleteDoc,
+  setDoc as rawSetDoc,
+  deleteDoc as rawDeleteDoc,
   onSnapshot,
-  getDocs,
-  getDoc,
+  getDocs as rawGetDocs,
+  getDoc as rawGetDoc,
   writeBatch,
   query,
   where,
   limit,
+  type DocumentReference,
+  type Query,
+  type SetOptions,
 } from 'firebase/firestore';
 import { db, handleFirestoreError, OperationType } from '../lib/firebase';
+import {
+  recordFirestoreDeleteDocs,
+  recordFirestoreReadDocs,
+  recordFirestoreRealtimeChanges,
+  recordFirestoreWriteDocs,
+} from './firestoreQuotaTracker';
 import type { DatabaseBackupPayload } from './googleSheetsService';
 import firebaseConfig from '../../firebase-applet-config.json';
 import {
@@ -176,6 +185,32 @@ function stripUndefined<T>(obj: T): T {
   return result as T;
 }
 
+async function getDoc(ref: DocumentReference) {
+  const snap = await rawGetDoc(ref);
+  recordFirestoreReadDocs(snap.exists() ? [snap.data()] : []);
+  return snap;
+}
+
+async function getDocs(q: Query) {
+  const snap = await rawGetDocs(q);
+  const docsData: unknown[] = [];
+  snap.forEach((d) => docsData.push(d.data()));
+  recordFirestoreReadDocs(docsData);
+  return snap;
+}
+
+async function setDoc(ref: DocumentReference, data: object, options?: SetOptions) {
+  recordFirestoreWriteDocs([data]);
+  return options
+    ? rawSetDoc(ref, data as Record<string, unknown>, options)
+    : rawSetDoc(ref, data as Record<string, unknown>);
+}
+
+async function deleteDoc(ref: DocumentReference) {
+  recordFirestoreDeleteDocs(1);
+  return rawDeleteDoc(ref);
+}
+
 async function commitBatchedWrites(
   operations: Array<{ type: 'set'; ref: ReturnType<typeof doc>; data: unknown } | { type: 'delete'; ref: ReturnType<typeof doc> }>
 ): Promise<void> {
@@ -183,13 +218,20 @@ async function commitBatchedWrites(
   for (let i = 0; i < operations.length; i += CHUNK_SIZE) {
     const chunk = operations.slice(i, i + CHUNK_SIZE);
     const batch = writeBatch(db);
+    const writePayloads: unknown[] = [];
+    let deleteCount = 0;
     for (const op of chunk) {
       if (op.type === 'set') {
-        batch.set(op.ref, stripUndefined(op.data));
+        const cleanData = stripUndefined(op.data);
+        writePayloads.push(cleanData);
+        batch.set(op.ref, cleanData);
       } else {
+        deleteCount += 1;
         batch.delete(op.ref);
       }
     }
+    if (writePayloads.length > 0) recordFirestoreWriteDocs(writePayloads);
+    if (deleteCount > 0) recordFirestoreDeleteDocs(deleteCount);
     await batch.commit();
   }
 }
@@ -261,6 +303,19 @@ function buildSettingsRestUrl(docId: string, fieldMasks?: string[]): string {
 type SettingsDocMap = Map<string, Record<string, unknown>>;
 type SettingsStreamListener = (docs: SettingsDocMap) => void;
 
+const LIVE_SETTINGS_KINDS = [
+  'user',
+  'alert',
+  'exam_config',
+  'exam_attempt',
+  'student_account',
+  'teacher_account',
+  'student_portal_config',
+  'teacher_portal_config',
+  'menu_order_config',
+  'remedial_config',
+];
+
 const settingsStreamListeners = new Set<SettingsStreamListener>();
 let latestSettingsDocMap: SettingsDocMap | null = null;
 let sharedSettingsUnsub: (() => void) | null = null;
@@ -271,10 +326,23 @@ function subscribeSharedSettings(listener: SettingsStreamListener): () => void {
     listener(latestSettingsDocMap);
   }
   if (!sharedSettingsUnsub) {
-    const colRef = collection(db, COLLECTIONS.SETTINGS);
+    const liveQuery = query(
+      collection(db, COLLECTIONS.SETTINGS),
+      where('_kind', 'in', LIVE_SETTINGS_KINDS)
+    );
+    let isInitialLiveSnapshot = true;
     sharedSettingsUnsub = onSnapshot(
-      colRef,
+      liveQuery,
       (snapshot) => {
+        if (isInitialLiveSnapshot) {
+          const allDocs: unknown[] = [];
+          snapshot.forEach((d) => allDocs.push(d.data()));
+          recordFirestoreRealtimeChanges(allDocs, true);
+          isInitialLiveSnapshot = false;
+        } else {
+          const changedDocs = snapshot.docChanges().map((chg) => chg.doc.data());
+          recordFirestoreRealtimeChanges(changedDocs, false);
+        }
         const nextMap: SettingsDocMap = new Map();
         snapshot.forEach((d) => {
           nextMap.set(d.id, d.data() as Record<string, unknown>);
@@ -301,6 +369,147 @@ function subscribeSharedSettings(listener: SettingsStreamListener): () => void {
       sharedSettingsUnsub();
       sharedSettingsUnsub = null;
     }
+  };
+}
+
+function parseSettingsSnapshot(docsMap: SettingsDocMap) {
+  const users: User[] = [];
+  const uploads: SharedUploadBatch[] = [];
+  const organizations: StudentOrganization[] = [];
+  const announcements: SharedAnnouncement[] = [];
+  const teachers: Teacher[] = [];
+  const schoolClasses: SchoolClass[] = [];
+  const examSubjects: ExamSubject[] = [];
+  const examQuestions: ExamQuestion[] = [];
+  const semesterRanks: SemesterRankRecord[] = [];
+  const remedialRecords: RemedialRecord[] = [];
+  const studentPersonalAnnouncements: Record<string, StudentPersonalAnnouncement> = {};
+  let letterhead: LetterheadConfig | null = null;
+
+  docsMap.forEach((data, docId) => {
+    if (docId === 'letterhead') {
+      const raw = data as unknown as LetterheadConfig & { _kind?: string };
+      const { _kind, ...lhObj } = raw;
+      void _kind;
+      if (lhObj.schoolName) {
+        letterhead = lhObj;
+      }
+      return;
+    }
+
+    if (docId.startsWith(USER_DOC_PREFIX)) {
+      const raw = data as unknown as User & { _kind?: string };
+      const { _kind, ...userObj } = raw;
+      void _kind;
+      users.push(userObj);
+    } else if (docId.startsWith(UPLOAD_DOC_PREFIX)) {
+      const raw = data as unknown as SharedUploadBatch & { _kind?: string };
+      const { _kind, ...uploadObj } = raw;
+      void _kind;
+      uploads.push(uploadObj);
+    } else if (docId.startsWith(ORG_DOC_PREFIX)) {
+      const raw = data as unknown as StudentOrganization & { _kind?: string };
+      const { _kind, ...orgObj } = raw;
+      void _kind;
+      organizations.push({
+        ...orgObj,
+        memberStudentIds: Array.isArray(orgObj.memberStudentIds) ? orgObj.memberStudentIds : [],
+        meetings: Array.isArray(orgObj.meetings) ? orgObj.meetings : [],
+      });
+    } else if (docId.startsWith(ANN_DOC_PREFIX)) {
+      const raw = data as unknown as SharedAnnouncement & { _kind?: string };
+      const { _kind, ...annObj } = raw;
+      void _kind;
+      announcements.push(annObj);
+    } else if (docId.startsWith(TEACHER_DOC_PREFIX)) {
+      const raw = data as unknown as Teacher & { _kind?: string };
+      const { _kind, ...teacherObj } = raw;
+      void _kind;
+      const cleanId = teacherObj.id || docId.slice(TEACHER_DOC_PREFIX.length);
+      teachers.push({
+        ...teacherObj,
+        id: cleanId,
+        subjects: Array.isArray(teacherObj.subjects) ? teacherObj.subjects : [],
+        qrCodeData: (teacherObj.badgeNumber || teacherObj.qrCodeData || '').trim(),
+      });
+    } else if (docId.startsWith(CLASS_DOC_PREFIX)) {
+      const raw = data as unknown as SchoolClass & { _kind?: string };
+      const { _kind, ...clsObj } = raw;
+      void _kind;
+      schoolClasses.push({
+        ...clsObj,
+        id: clsObj.id || docId,
+      });
+    } else if (docId.startsWith(EXAM_SUB_DOC_PREFIX)) {
+      const raw = data as unknown as ExamSubject & { _kind?: string };
+      const { _kind, ...subObj } = raw;
+      void _kind;
+      examSubjects.push({
+        ...subObj,
+        id: subObj.id || docId,
+        teacherUserIds: Array.isArray(subObj.teacherUserIds) ? subObj.teacherUserIds : [],
+        classIds: Array.isArray(subObj.classIds) ? subObj.classIds : [],
+      });
+    } else if (docId.startsWith(EXAM_Q_DOC_PREFIX)) {
+      const raw = data as unknown as ExamQuestion & { _kind?: string };
+      const { _kind, ...qObj } = raw;
+      void _kind;
+      examQuestions.push({ ...qObj, id: qObj.id || docId });
+    } else if (docId.startsWith(RANK_DOC_PREFIX)) {
+      const raw = data as unknown as SemesterRankRecord & { _kind?: string };
+      const { _kind, ...rankObj } = raw;
+      void _kind;
+      semesterRanks.push({
+        ...rankObj,
+        id: rankObj.id || docId.slice(RANK_DOC_PREFIX.length),
+      });
+    } else if (docId.startsWith(REM_DOC_PREFIX)) {
+      const raw = data as unknown as RemedialRecord & { _kind?: string };
+      const { _kind, ...remObj } = raw;
+      void _kind;
+      remedialRecords.push({
+        ...remObj,
+        id: remObj.id || docId.slice(REM_DOC_PREFIX.length),
+        score: typeof remObj.score === 'number' ? remObj.score : Number(remObj.score || 0),
+        violation: remObj.violation ?? '-',
+      });
+    } else if (docId.startsWith(STU_ANN_DOC_PREFIX)) {
+      const raw = data as unknown as StudentPersonalAnnouncement & { _kind?: string };
+      const { _kind, ...annObj } = raw;
+      void _kind;
+      const key = annObj.studentId || docId.slice(STU_ANN_DOC_PREFIX.length);
+      studentPersonalAnnouncements[key] = { ...annObj, id: key, studentId: key };
+    }
+  });
+
+  uploads.sort((a, b) => (b.uploadedAt || '').localeCompare(a.uploadedAt || ''));
+  organizations.sort((a, b) => a.name.localeCompare(b.name));
+  announcements.sort((a, b) => {
+    if (a.isPinned !== b.isPinned) return a.isPinned ? -1 : 1;
+    return (b.createdAt || '').localeCompare(a.createdAt || '');
+  });
+  teachers.sort((a, b) => a.name.localeCompare(b.name));
+  schoolClasses.sort((a, b) => a.name.localeCompare(b.name));
+  examSubjects.sort((a, b) => a.name.localeCompare(b.name));
+  examQuestions.sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''));
+  semesterRanks.sort((a, b) => (b.updatedAt || '').localeCompare(a.updatedAt || ''));
+  remedialRecords.sort((a, b) =>
+    (b.updatedAt || b.createdAt || '').localeCompare(a.updatedAt || a.createdAt || '')
+  );
+
+  return {
+    users,
+    uploads,
+    organizations,
+    announcements,
+    teachers,
+    schoolClasses,
+    examSubjects,
+    examQuestions,
+    semesterRanks,
+    remedialRecords,
+    studentPersonalAnnouncements,
+    letterhead,
   };
 }
 
@@ -381,6 +590,133 @@ export const FirestoreService = {
     } catch (error) {
       console.warn('Initial Firestore seed note:', error);
     }
+  },
+
+  /**
+   * One-time fetch of permanent/master collections (students, historical attendance, categories,
+   * master teachers, classes, bank soal, remedial, semester ranks, uploads, announcements, letterhead)
+   * so client sessions do not hold continuous real-time listeners on large static/historical data.
+   */
+  async fetchPermanentCollections(): Promise<{
+    students: Student[];
+    attendance: AttendanceRecord[];
+    categories: AttendanceCategory[];
+    users: User[];
+    uploads: SharedUploadBatch[];
+    organizations: StudentOrganization[];
+    announcements: SharedAnnouncement[];
+    teachers: Teacher[];
+    schoolClasses: SchoolClass[];
+    examSubjects: ExamSubject[];
+    examQuestions: ExamQuestion[];
+    semesterRanks: SemesterRankRecord[];
+    remedialRecords: RemedialRecord[];
+    studentPersonalAnnouncements: Record<string, StudentPersonalAnnouncement>;
+    letterhead: LetterheadConfig | null;
+  }> {
+    const students: Student[] = [];
+    const attendance: AttendanceRecord[] = [];
+    const categories: AttendanceCategory[] = [];
+    const settingsMap: SettingsDocMap = new Map();
+
+    const [studentsRes, attendanceRes, categoriesRes, settingsRes] = await Promise.allSettled([
+      getDocs(collection(db, COLLECTIONS.STUDENTS)),
+      getDocs(collection(db, COLLECTIONS.ATTENDANCE)),
+      getDocs(collection(db, COLLECTIONS.CATEGORIES)),
+      getDocs(collection(db, COLLECTIONS.SETTINGS)),
+    ]);
+
+    if (studentsRes.status === 'fulfilled') {
+      studentsRes.value.forEach((d) => students.push(d.data() as Student));
+      students.sort((a, b) => (a.nis < b.nis ? -1 : a.nis > b.nis ? 1 : 0));
+    } else {
+      handleFirestoreError(studentsRes.reason, OperationType.LIST, COLLECTIONS.STUDENTS, {
+        suppressThrowOnQuota: true,
+      });
+    }
+
+    if (attendanceRes.status === 'fulfilled') {
+      attendanceRes.value.forEach((d) => attendance.push(d.data() as AttendanceRecord));
+      attendance.sort((a, b) => {
+        const dtA = `${a.date} ${a.time}`;
+        const dtB = `${b.date} ${b.time}`;
+        return dtB < dtA ? -1 : dtB > dtA ? 1 : 0;
+      });
+    } else {
+      handleFirestoreError(attendanceRes.reason, OperationType.LIST, COLLECTIONS.ATTENDANCE, {
+        suppressThrowOnQuota: true,
+      });
+    }
+
+    if (categoriesRes.status === 'fulfilled') {
+      categoriesRes.value.forEach((d) => categories.push(d.data() as AttendanceCategory));
+    } else {
+      handleFirestoreError(categoriesRes.reason, OperationType.LIST, COLLECTIONS.CATEGORIES, {
+        suppressThrowOnQuota: true,
+      });
+    }
+
+    if (settingsRes.status === 'fulfilled') {
+      settingsRes.value.forEach((d) => {
+        settingsMap.set(d.id, d.data() as Record<string, unknown>);
+      });
+    } else {
+      handleFirestoreError(settingsRes.reason, OperationType.LIST, COLLECTIONS.SETTINGS, {
+        suppressThrowOnQuota: true,
+      });
+    }
+
+    const parsedSettings = parseSettingsSnapshot(settingsMap);
+
+    return {
+      students,
+      attendance,
+      categories,
+      ...parsedSettings,
+    };
+  },
+
+  /**
+   * Real-time listener ONLY for today's attendance records (live monitoring & QR scanner)
+   */
+  subscribeTodayAttendance(
+    todayDateStr: string,
+    callback: (records: AttendanceRecord[]) => void
+  ): () => void {
+    const q = query(
+      collection(db, COLLECTIONS.ATTENDANCE),
+      where('date', '==', todayDateStr)
+    );
+    let isInitialTodaySnapshot = true;
+    return onSnapshot(
+      q,
+      (snapshot) => {
+        if (isInitialTodaySnapshot) {
+          const allDocs: unknown[] = [];
+          snapshot.forEach((d) => allDocs.push(d.data()));
+          recordFirestoreRealtimeChanges(allDocs, true);
+          isInitialTodaySnapshot = false;
+        } else {
+          const changedDocs = snapshot.docChanges().map((chg) => chg.doc.data());
+          recordFirestoreRealtimeChanges(changedDocs, false);
+        }
+        const records: AttendanceRecord[] = [];
+        snapshot.forEach((d) => {
+          records.push(d.data() as AttendanceRecord);
+        });
+        records.sort((a, b) => {
+          const dtA = `${a.date} ${a.time}`;
+          const dtB = `${b.date} ${b.time}`;
+          return dtB < dtA ? -1 : dtB > dtA ? 1 : 0;
+        });
+        callback(records);
+      },
+      (error) => {
+        handleFirestoreError(error, OperationType.LIST, COLLECTIONS.ATTENDANCE, {
+          suppressThrowOnQuota: true,
+        });
+      }
+    );
   },
 
   /**
@@ -1245,7 +1581,9 @@ export const FirestoreService = {
    */
   async clearPresenceAlerts(): Promise<void> {
     try {
-      const snap = await getDocs(collection(db, COLLECTIONS.SETTINGS));
+      const snap = await getDocs(
+        query(collection(db, COLLECTIONS.SETTINGS), where('_kind', '==', 'alert'))
+      );
       const ops: Array<{ type: 'delete'; ref: ReturnType<typeof doc> }> = [];
       snap.forEach((d) => {
         if (d.id.startsWith(ALERT_DOC_PREFIX)) {
@@ -1920,7 +2258,9 @@ export const FirestoreService = {
   async deleteExam(examId: string): Promise<void> {
     const docId = toExamDocId(examId);
     try {
-      const snap = await getDocs(collection(db, COLLECTIONS.SETTINGS));
+      const snap = await getDocs(
+        query(collection(db, COLLECTIONS.SETTINGS), where('_kind', '==', 'exam_attempt'))
+      );
       const ops: Array<{ type: 'delete'; ref: ReturnType<typeof doc> }> = [
         { type: 'delete', ref: doc(db, COLLECTIONS.SETTINGS, docId) },
       ];

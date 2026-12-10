@@ -43,6 +43,15 @@ import {
   saveGoogleSheetsConfig,
   SheetBackupEntry,
 } from '../../services/googleSheetsService';
+import {
+  FIRESTORE_DAILY_LIMITS,
+  getFirestoreQuotaStats,
+  getPacificResetCountdown,
+  resetLocalFirestoreQuotaStats,
+  subscribeFirestoreQuotaStats,
+  type FirestoreDailyQuotaStats,
+} from '../../services/firestoreQuotaTracker';
+import { FIRESTORE_UPGRADE_URL } from '../../lib/firebase';
 
 interface GoogleSheetsBackupPanelProps {
   schoolName: string;
@@ -102,6 +111,16 @@ export function GoogleSheetsBackupPanel({
   });
 
   const [pendingConfirm, setPendingConfirm] = useState<PendingConfirmState | null>(null);
+  const [quotaStats, setQuotaStats] = useState<FirestoreDailyQuotaStats>(() =>
+    getFirestoreQuotaStats()
+  );
+
+  useEffect(() => {
+    const unsubQuota = subscribeFirestoreQuotaStats((nextStats) => {
+      setQuotaStats(nextStats);
+    });
+    return unsubQuota;
+  }, []);
 
   useEffect(() => {
     const unsub = initWorkspaceAuth(
@@ -121,6 +140,96 @@ export function GoogleSheetsBackupPanel({
   }, [gsheetsConfig.spreadsheetId]);
 
   const footprint = useMemo(() => auditPayloadFootprint(backupData), [backupData]);
+  const quotaBreakdown = useMemo(() => {
+    const resetInfo = getPacificResetCountdown();
+    const isExhausted = quotaStats.quotaExceededOnServer;
+
+    const buildMetric = (
+      key: string,
+      label: string,
+      used: number,
+      limit: number,
+      unitSuffix: string,
+      subDetail: string,
+      colorClass: string,
+      barClass: string
+    ) => {
+      const clampedUsed = isExhausted ? Math.max(used, limit) : used;
+      const remaining = isExhausted ? 0 : Math.max(0, limit - used);
+      const pct = Math.min(100, Math.round((clampedUsed / limit) * 1000) / 10);
+      return {
+        key,
+        label,
+        used: clampedUsed,
+        remaining,
+        limit,
+        pct,
+        unitSuffix,
+        subDetail,
+        colorClass,
+        barClass,
+      };
+    };
+
+    const storageRemainingKb = Math.max(
+      0,
+      Math.round((FIRESTORE_DAILY_LIMITS.STORAGE_KB - footprint.totalKb) * 10) / 10
+    );
+    const storagePct =
+      Math.min(
+        100,
+        Math.round((footprint.totalKb / FIRESTORE_DAILY_LIMITS.STORAGE_KB) * 10000) / 100
+      );
+
+    return {
+      resetInfo,
+      isExhausted,
+      metrics: [
+        buildMetric(
+          'read',
+          'Kuota Baca (Read)',
+          quotaStats.readUnits,
+          FIRESTORE_DAILY_LIMITS.READ_UNITS,
+          'unit',
+          `${quotaStats.readOps.toLocaleString('id-ID')} dok dibaca • ${(
+            quotaStats.bytesRead / 1024
+          ).toFixed(1)} KB`,
+          'text-blue-700',
+          'bg-blue-600'
+        ),
+        buildMetric(
+          'write',
+          'Kuota Tulis (Write/Hapus)',
+          quotaStats.writeUnits,
+          FIRESTORE_DAILY_LIMITS.WRITE_UNITS,
+          'unit',
+          `${quotaStats.writeOps.toLocaleString('id-ID')} operasi • ${(
+            quotaStats.bytesWritten / 1024
+          ).toFixed(1)} KB`,
+          'text-emerald-700',
+          'bg-emerald-600'
+        ),
+        buildMetric(
+          'realtime',
+          'Pembaruan Real-Time',
+          quotaStats.realtimeUnits,
+          FIRESTORE_DAILY_LIMITS.REALTIME_UNITS,
+          'unit',
+          `${quotaStats.realtimeEvents.toLocaleString('id-ID')} push sinkronisasi langsung`,
+          'text-purple-700',
+          'bg-purple-600'
+        ),
+      ],
+      storage: {
+        usedKb: footprint.totalKb,
+        remainingKb: storageRemainingKb,
+        limitKb: FIRESTORE_DAILY_LIMITS.STORAGE_KB,
+        usedMb: (footprint.totalKb / 1024).toFixed(2),
+        remainingMb: (storageRemainingKb / 1024).toFixed(1),
+        pct: storagePct,
+      },
+    };
+  }, [quotaStats, footprint.totalKb]);
 
   const showSuccess = (message: string) => {
     setStatusBanner({ type: 'success', message });
@@ -853,23 +962,161 @@ export function GoogleSheetsBackupPanel({
 
       {/* Firestore Quota & Payload Size Optimizer Card */}
       <div className="bg-white p-5 rounded-2xl border border-slate-200 shadow-sm space-y-4">
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b border-slate-100">
+        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3 pb-3 border-b border-slate-100">
           <div>
             <h3 className="text-sm font-bold text-slate-900 flex items-center gap-2">
               <HardDrive className="w-4 h-4 text-amber-600" />
               <span>Audit Ukuran Data &amp; Penghemat Kuota Firestore</span>
             </h3>
             <p className="text-xs text-slate-500 mt-0.5">
-              Kuota gratis Firestore dihitung per ukuran data (4 KiB read / 1 KiB write). Gambar
-              base64 berukuran besar paling cepat menghabiskan unit kuota harian.
+              Batas harian gratis Spark (Enterprise): 50.000 Read (4 KiB), 40.000 Write (1 KiB),
+              50.000 Real-Time (4 KiB), &amp; 1 GiB Storage. Reset otomatis 00:00 Pasifik (~
+              {quotaBreakdown.resetInfo.resetLabelWib}, sisa {quotaBreakdown.resetInfo.hoursLeft}j{' '}
+              {quotaBreakdown.resetInfo.minutesLeft}m lagi).
             </p>
           </div>
-          <div className="flex items-center gap-2 shrink-0">
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
             <span className="px-3 py-1.5 rounded-xl bg-slate-100 text-slate-800 text-xs font-bold">
               Total Payload: {footprint.totalKb} KB ({footprint.totalHeavyImagesKb} KB Gambar)
             </span>
+            <a
+              href={FIRESTORE_UPGRADE_URL}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 text-emerald-800 text-xs font-bold transition"
+            >
+              <span>Grafik Resmi Console</span>
+              <ExternalLink className="w-3 h-3" />
+            </a>
+            <button
+              type="button"
+              onClick={() => {
+                resetLocalFirestoreQuotaStats();
+                showSuccess('Counter pemakaian lokal perangkat ini di-reset ke 0.');
+              }}
+              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-[11px] font-semibold transition cursor-pointer"
+            >
+              <RotateCcw className="w-3 h-3" />
+              <span>Reset Counter Lokal</span>
+            </button>
           </div>
         </div>
+
+        {quotaBreakdown.isExhausted && (
+          <div className="p-3.5 rounded-xl bg-rose-50 border border-rose-200 text-rose-900 text-xs flex items-start gap-2.5">
+            <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
+            <div className="space-y-0.5">
+              <p className="font-bold">
+                Kuota Harian Proyek Firestore Habis (Sisa 0 Unit di Server)
+              </p>
+              <p className="text-[11px] text-rose-800">
+                Server Firestore mengembalikan error batas kuota harian pada{' '}
+                {quotaStats.quotaExceededAt
+                  ? new Date(quotaStats.quotaExceededAt).toLocaleString('id-ID')
+                  : 'hari ini'}
+                . Kuota proyek merupakan gabungan seluruh siswa, guru, dan admin yang aktif.
+                Otomatis pulih pukul {quotaBreakdown.resetInfo.resetLabelWib}.
+              </p>
+            </div>
+          </div>
+        )}
+
+        {/* Quota Used vs Remaining Summary Grid */}
+        <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-3">
+          {quotaBreakdown.metrics.map((m) => (
+            <div
+              key={m.key}
+              className="p-3.5 rounded-xl bg-slate-50 border border-slate-200/80 space-y-2"
+            >
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs font-bold text-slate-800">{m.label}</span>
+                <span className={`text-[11px] font-extrabold ${m.colorClass}`}>{m.pct}%</span>
+              </div>
+
+              <div className="w-full h-2 bg-slate-200 rounded-full overflow-hidden">
+                <div
+                  className={`h-full rounded-full transition-all ${
+                    m.remaining === 0 ? 'bg-rose-600' : m.barClass
+                  }`}
+                  style={{ width: `${Math.max(m.used > 0 ? 2 : 0, m.pct)}%` }}
+                />
+              </div>
+
+              <div className="grid grid-cols-2 gap-2 pt-0.5 text-[11px]">
+                <div className="bg-white px-2.5 py-1.5 rounded-lg border border-slate-200/70">
+                  <p className="text-[10px] text-slate-500 font-semibold">Terpakai</p>
+                  <p className="font-extrabold text-slate-900 font-mono">
+                    {m.used.toLocaleString('id-ID')} {m.unitSuffix}
+                  </p>
+                </div>
+                <div
+                  className={`px-2.5 py-1.5 rounded-lg border ${
+                    m.remaining === 0
+                      ? 'bg-rose-50 border-rose-200'
+                      : 'bg-emerald-50/70 border-emerald-200/80'
+                  }`}
+                >
+                  <p className="text-[10px] text-slate-500 font-semibold">Sisa Kuota</p>
+                  <p
+                    className={`font-extrabold font-mono ${
+                      m.remaining === 0 ? 'text-rose-700' : 'text-emerald-800'
+                    }`}
+                  >
+                    {m.remaining.toLocaleString('id-ID')} {m.unitSuffix}
+                  </p>
+                </div>
+              </div>
+
+              <p className="text-[10px] text-slate-500">
+                Batas {m.limit.toLocaleString('id-ID')} {m.unitSuffix}/hari • {m.subDetail}
+              </p>
+            </div>
+          ))}
+
+          {/* Storage Card */}
+          <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200/80 space-y-2">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-xs font-bold text-slate-800">Penyimpanan (Storage)</span>
+              <span className="text-[11px] font-extrabold text-amber-700">
+                {quotaBreakdown.storage.pct}%
+              </span>
+            </div>
+
+            <div className="w-full h-2 bg-slate-200 rounded-full overflow-hidden">
+              <div
+                className="h-full rounded-full bg-amber-500 transition-all"
+                style={{ width: `${Math.max(quotaBreakdown.storage.usedKb > 0 ? 2 : 0, quotaBreakdown.storage.pct)}%` }}
+              />
+            </div>
+
+            <div className="grid grid-cols-2 gap-2 pt-0.5 text-[11px]">
+              <div className="bg-white px-2.5 py-1.5 rounded-lg border border-slate-200/70">
+                <p className="text-[10px] text-slate-500 font-semibold">Terpakai</p>
+                <p className="font-extrabold text-slate-900 font-mono">
+                  {quotaBreakdown.storage.usedMb} MB
+                </p>
+              </div>
+              <div className="bg-emerald-50/70 px-2.5 py-1.5 rounded-lg border border-emerald-200/80">
+                <p className="text-[10px] text-slate-500 font-semibold">Sisa Ruang</p>
+                <p className="font-extrabold text-emerald-800 font-mono">
+                  {quotaBreakdown.storage.remainingMb} MB
+                </p>
+              </div>
+            </div>
+
+            <p className="text-[10px] text-slate-500">
+              Batas 1 GiB (1.024 MB) • {quotaBreakdown.storage.usedKb.toLocaleString('id-ID')} KB
+              data terukur
+            </p>
+          </div>
+        </div>
+
+        <p className="text-[11px] text-slate-500 bg-slate-50 px-3 py-2 rounded-xl border border-slate-200/70">
+          Catatan: Penghitung Read/Write/Real-Time di atas melacak pemakaian perangkat ini sejak
+          reset {quotaStats.pacificDate} (waktu Pasifik). Karena kuota gratis Spark dipakai bersama
+          oleh seluruh akun siswa, guru, dan admin yang online, pantau total akumulasi proyek di{' '}
+          <span className="font-semibold text-slate-700">Grafik Resmi Console</span>.
+        </p>
 
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-2.5">
           {footprint.items.map((item) => (
