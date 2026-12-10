@@ -244,6 +244,13 @@ export function Sidebar({
       superAdminOnly: false,
     },
     {
+      id: 'mata_pelajaran',
+      label: 'Mata Pelajaran',
+      icon: <BookOpen className="w-4 h-4 text-emerald-400" />,
+      badge: undefined,
+      superAdminOnly: false,
+    },
+    {
       id: 'kategori',
       label: 'Kategori & Jadwal Sesi',
       icon: <Clock className="w-4 h-4" />,

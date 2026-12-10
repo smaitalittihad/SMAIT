@@ -5,12 +5,16 @@ import {
   AttendanceCategory,
   LetterheadConfig,
   ExportCustomOptions,
+  ExamSubject,
+  SchoolClass,
 } from '../../types';
 import {
   ExportService,
   MONTH_NAMES_ID,
   computeStudentMonthMatrix,
 } from '../../services/exportService';
+import { normalizeSubjectKey } from '../../utils/subjectAttendance';
+import { doesClassMatchExamSubject } from '../Exam/examUtils';
 import { LetterheadEditorModal } from './LetterheadEditorModal';
 import { StudentAnnualRecapModal } from './StudentAnnualRecapModal';
 import {
@@ -43,6 +47,8 @@ interface MonthlyRecapMatrixProps {
   subjectMode?: boolean;
   subjectOwnerName?: string;
   assignedSubjectNames?: string[];
+  examSubjects?: ExamSubject[];
+  schoolClasses?: SchoolClass[];
 }
 
 type RecapViewMode = 'bulanan' | 'persiswa' | 'periode';
@@ -59,6 +65,8 @@ export function MonthlyRecapMatrix({
   subjectMode = false,
   subjectOwnerName,
   assignedSubjectNames = [],
+  examSubjects = [],
+  schoolClasses = [],
 }: MonthlyRecapMatrixProps) {
   const isSuperAdmin = userRole === 'super_admin';
   const now = new Date();
@@ -91,8 +99,6 @@ export function MonthlyRecapMatrix({
   );
   const [activePeriodTabIdx, setActivePeriodTabIdx] = useState<number>(0);
 
-  const effectiveClass = lockedClassId || selectedClass;
-
   const [isLetterheadModalOpen, setIsLetterheadModalOpen] = useState(false);
   const [selectedStudentForYear, setSelectedStudentForYear] = useState<Student | null>(null);
 
@@ -113,17 +119,6 @@ export function MonthlyRecapMatrix({
     periodLabel: '',
   });
 
-  const classes = useMemo(() => {
-    const set = new Set(students.map((s) => s.classId));
-    return Array.from(set).sort();
-  }, [students]);
-
-  const filteredStudents = useMemo(() => {
-    return effectiveClass === 'all'
-      ? students
-      : students.filter((s) => s.classId === effectiveClass);
-  }, [students, effectiveClass]);
-
   const effectiveSelectedCategory = useMemo(() => {
     if (!subjectMode) return selectedCategory;
     if (selectedCategory === 'all') return 'all';
@@ -133,6 +128,44 @@ export function MonthlyRecapMatrix({
       ? categories[0].id
       : 'all';
   }, [subjectMode, selectedCategory, categories]);
+
+  const scopedStudents = useMemo(() => {
+    if (!subjectMode || examSubjects.length === 0) return students;
+    const examMap = new Map<string, ExamSubject>();
+    examSubjects.forEach((es) => {
+      const k = normalizeSubjectKey(es.name);
+      if (k && !examMap.has(k)) examMap.set(k, es);
+    });
+
+    const targetCategories =
+      effectiveSelectedCategory === 'all'
+        ? categories
+        : categories.filter((c) => c.id === effectiveSelectedCategory);
+
+    if (targetCategories.length === 0) return students;
+
+    return students.filter((s) =>
+      targetCategories.some((cat) => {
+        const es = examMap.get(normalizeSubjectKey(cat.name));
+        return doesClassMatchExamSubject(s.classId, es, schoolClasses);
+      })
+    );
+  }, [subjectMode, examSubjects, schoolClasses, students, categories, effectiveSelectedCategory]);
+
+  const classes = useMemo(() => {
+    const set = new Set(scopedStudents.map((s) => s.classId));
+    return Array.from(set).sort();
+  }, [scopedStudents]);
+
+  const effectiveClass =
+    lockedClassId ||
+    (selectedClass === 'all' || classes.includes(selectedClass) ? selectedClass : 'all');
+
+  const filteredStudents = useMemo(() => {
+    return effectiveClass === 'all'
+      ? scopedStudents
+      : scopedStudents.filter((s) => s.classId === effectiveClass);
+  }, [scopedStudents, effectiveClass]);
 
   const allowedCategoryIdSet = useMemo(
     () => new Set(categories.map((c) => c.id)),
@@ -162,9 +195,9 @@ export function MonthlyRecapMatrix({
   }, [filteredStudents, rangeStudentId]);
 
   const eligibleAllStudents = useMemo(() => {
-    const base = lockedClassId ? filteredStudents : students;
+    const base = lockedClassId ? filteredStudents : scopedStudents;
     return [...base].sort((a, b) => a.classId.localeCompare(b.classId) || a.name.localeCompare(b.name));
-  }, [lockedClassId, filteredStudents, students]);
+  }, [lockedClassId, filteredStudents, scopedStudents]);
 
   const effectivePerSiswaClass = useMemo(() => {
     if (lockedClassId) return lockedClassId;

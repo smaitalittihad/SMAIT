@@ -4,6 +4,7 @@ import {
   ExamSubject,
   RemedialConfig,
   RemedialRecord,
+  SchoolClass,
   Student,
   Teacher,
 } from '../../types';
@@ -22,6 +23,7 @@ import {
   groupStudentRemedialBySubject,
   hasRemedialViolation,
 } from '../../utils/remedial';
+import { doesClassMatchExamSubject } from '../Exam/examUtils';
 import {
   BookMarked,
   ChevronRight,
@@ -41,6 +43,7 @@ interface StudentSubjectRecapViewProps {
   subjectRecords: AttendanceRecord[];
   teachers?: Teacher[];
   examSubjects?: ExamSubject[];
+  schoolClasses?: SchoolClass[];
   remedialRecords?: RemedialRecord[];
   remedialConfig?: RemedialConfig;
 }
@@ -50,6 +53,7 @@ export function StudentSubjectRecapView({
   subjectRecords,
   teachers = [],
   examSubjects = [],
+  schoolClasses = [],
   remedialRecords = [],
   remedialConfig = { defaultPassingGrade: 75, subjectPassingGrades: {} },
 }: StudentSubjectRecapViewProps) {
@@ -93,19 +97,29 @@ export function StudentSubjectRecapView({
     remedialBySubjectKey.forEach((g) => addSubject(g.subjectName));
 
     if (student) {
+      const configuredMap = new Map<string, ExamSubject>();
       examSubjects.forEach((es) => {
-        if (!es.classIds || es.classIds.length === 0 || es.classIds.includes(student.classId)) {
+        const key = normalizeSubjectKey(es.name);
+        if (key && !configuredMap.has(key)) configuredMap.set(key, es);
+        if (doesClassMatchExamSubject(student.classId, es, schoolClasses)) {
           addSubject(es.name);
         }
       });
+
+      teachers
+        .filter((t) => t.status === 'aktif')
+        .forEach((t) =>
+          (t.subjects || []).forEach((s) => {
+            const configured = configuredMap.get(normalizeSubjectKey(s));
+            if (doesClassMatchExamSubject(student.classId, configured, schoolClasses)) {
+              addSubject(s);
+            }
+          })
+        );
     }
 
-    teachers
-      .filter((t) => t.status === 'aktif')
-      .forEach((t) => (t.subjects || []).forEach((s) => addSubject(s)));
-
     return Array.from(map.values()).sort((a, b) => a.localeCompare(b));
-  }, [mySubjectRecords, remedialBySubjectKey, examSubjects, teachers, student]);
+  }, [mySubjectRecords, remedialBySubjectKey, examSubjects, schoolClasses, teachers, student]);
 
   const filteredSubjectList = useMemo(() => {
     const q = subjectSearch.trim().toLowerCase();

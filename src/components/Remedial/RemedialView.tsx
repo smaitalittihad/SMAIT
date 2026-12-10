@@ -5,10 +5,12 @@ import {
   RemedialConfig,
   RemedialInputMethod,
   RemedialRecord,
+  SchoolClass,
   Student,
   User,
 } from '../../types';
 import { normalizeSubjectKey } from '../../utils/subjectAttendance';
+import { doesClassMatchExamSubject } from '../Exam/examUtils';
 import {
   AlertTriangle,
   BookOpen,
@@ -36,6 +38,7 @@ interface RemedialViewProps {
   assignedSubjects: string[];
   examSubjects: ExamSubject[];
   students: Student[];
+  schoolClasses?: SchoolClass[];
   records: RemedialRecord[];
   config: RemedialConfig;
   isSuperAdmin: boolean;
@@ -134,6 +137,7 @@ export function RemedialView({
   assignedSubjects,
   examSubjects,
   students,
+  schoolClasses = [],
   records,
   config,
   isSuperAdmin,
@@ -382,16 +386,41 @@ export function RemedialView({
     return records.filter((r) => teacherSubjectKeySet.has(normalizeSubjectKey(r.subject)));
   }, [records, isSuperAdmin, teacherSubjectKeySet]);
 
+  const matchedInputExamSubject = useMemo(() => {
+    if (!effectiveInputSubject) return undefined;
+    const key = normalizeSubjectKey(effectiveInputSubject);
+    return examSubjects.find((es) => normalizeSubjectKey(es.name) === key);
+  }, [examSubjects, effectiveInputSubject]);
+
+  const eligibleInputStudents = useMemo(
+    () =>
+      activeStudents.filter((s) =>
+        doesClassMatchExamSubject(s.classId, matchedInputExamSubject, schoolClasses)
+      ),
+    [activeStudents, matchedInputExamSubject, schoolClasses]
+  );
+
   const classOptions = useMemo(() => {
     const set = new Set<string>();
+    const matchedFilterSub =
+      effectiveFilterSubject !== 'all'
+        ? examSubjects.find(
+            (es) => normalizeSubjectKey(es.name) === normalizeSubjectKey(effectiveFilterSubject)
+          )
+        : undefined;
     scopedRecords.forEach((r) => {
       if (r.classId?.trim()) set.add(r.classId.trim());
     });
     activeStudents.forEach((s) => {
-      if (s.classId?.trim()) set.add(s.classId.trim());
+      if (
+        s.classId?.trim() &&
+        doesClassMatchExamSubject(s.classId, matchedFilterSub, schoolClasses)
+      ) {
+        set.add(s.classId.trim());
+      }
     });
     return Array.from(set).sort();
-  }, [scopedRecords, activeStudents]);
+  }, [scopedRecords, activeStudents, effectiveFilterSubject, examSubjects, schoolClasses]);
 
   const subjectFilteredRecords = useMemo(() => {
     if (effectiveFilterSubject === 'all') return scopedRecords;
@@ -1348,7 +1377,7 @@ export function RemedialView({
                     className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-emerald-500"
                   />
                   <datalist id="remedial-students-datalist">
-                    {activeStudents.map((s) => (
+                    {eligibleInputStudents.map((s) => (
                       <option key={s.id} value={s.name}>
                         {s.classId} ({s.nis})
                       </option>

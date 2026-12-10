@@ -3,6 +3,7 @@ import {
   ExamSubject,
   RemedialConfig,
   RemedialRecord,
+  SchoolClass,
   Student,
   Teacher,
 } from '../../types';
@@ -12,6 +13,7 @@ import {
   hasRemedialViolation,
 } from '../../utils/remedial';
 import { normalizeSubjectKey } from '../../utils/subjectAttendance';
+import { doesClassMatchExamSubject } from '../Exam/examUtils';
 import {
   AlertCircle,
   AlertTriangle,
@@ -28,6 +30,7 @@ interface StudentRemedialViewProps {
   records: RemedialRecord[];
   config: RemedialConfig;
   examSubjects?: ExamSubject[];
+  schoolClasses?: SchoolClass[];
   teachers?: Teacher[];
 }
 
@@ -38,6 +41,7 @@ export function StudentRemedialView({
   records,
   config,
   examSubjects = [],
+  schoolClasses = [],
   teachers = [],
 }: StudentRemedialViewProps) {
   const [selectedSubject, setSelectedSubject] = useState<string>('all');
@@ -63,17 +67,27 @@ export function StudentRemedialView({
       }
     };
 
+    const configuredMap = new Map<string, ExamSubject>();
     examSubjects.forEach((es) => {
-      if (!es.classIds || es.classIds.length === 0 || es.classIds.includes(student.classId)) {
+      const key = normalizeSubjectKey(es.name);
+      if (key && !configuredMap.has(key)) configuredMap.set(key, es);
+      if (doesClassMatchExamSubject(student.classId, es, schoolClasses)) {
         add(es.name);
       }
     });
     teachers
       .filter((t) => t.status === 'aktif')
-      .forEach((t) => (t.subjects || []).forEach(add));
+      .forEach((t) =>
+        (t.subjects || []).forEach((s) => {
+          const configured = configuredMap.get(normalizeSubjectKey(s));
+          if (doesClassMatchExamSubject(student.classId, configured, schoolClasses)) {
+            add(s);
+          }
+        })
+      );
 
     return Array.from(map.values()).sort((a, b) => a.localeCompare(b));
-  }, [student, subjectGroups, examSubjects, teachers]);
+  }, [student, subjectGroups, examSubjects, schoolClasses, teachers]);
 
   const kpis = useMemo(() => {
     let remedialCount = 0;

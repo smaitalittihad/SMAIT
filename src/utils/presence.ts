@@ -23,6 +23,7 @@ export const TAB_DISPLAY_LABELS: Record<string, string> = {
   siswa: 'Pengelolaan Siswa',
   guru: 'Kelola Guru',
   kelas: 'Kelola Kelas & Wali Kelas',
+  mata_pelajaran: 'Kelola Mata Pelajaran',
   kategori: 'Kategori & Jadwal Sesi',
   notifikasi: 'Notifikasi Orang Tua',
   ujian: 'Ujian Online & Jadwal',

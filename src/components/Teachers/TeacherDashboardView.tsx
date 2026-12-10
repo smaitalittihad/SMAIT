@@ -41,6 +41,7 @@ interface TeacherDashboardViewProps {
   onOpenPresensiMapel?: () => void;
   onOpenRekapMapel?: () => void;
   onOpenAdminDashboard?: () => void;
+  assignedSubjects?: string[];
 }
 
 const FIELD_LABELS: Record<TeacherEditableField, string> = {
@@ -66,6 +67,7 @@ export function TeacherDashboardView({
   onOpenPresensiMapel,
   onOpenRekapMapel,
   onOpenAdminDashboard,
+  assignedSubjects,
 }: TeacherDashboardViewProps) {
   const [currentPassword, setCurrentPassword] = useState('');
   const [newPassword, setNewPassword] = useState('');
@@ -112,7 +114,10 @@ export function TeacherDashboardView({
   const isPendingAdmin =
     (teacher?.adminApprovalStatus ?? currentUser.approvalStatus) === 'pending';
 
-  const mySubjects = useMemo(() => teacher?.subjects || [], [teacher?.subjects]);
+  const mySubjects = useMemo(
+    () => (assignedSubjects !== undefined ? assignedSubjects : teacher?.subjects || []),
+    [assignedSubjects, teacher?.subjects]
+  );
 
   const mySubjectRecordsCount = useMemo(() => {
     if (mySubjects.length === 0) return 0;

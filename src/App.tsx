@@ -105,6 +105,7 @@ import { StudentSubjectRecapView } from './components/StudentPortal/StudentSubje
 import { StudentProfileView } from './components/StudentPortal/StudentProfileView';
 import { RemedialView } from './components/Remedial/RemedialView';
 import { StudentRemedialView } from './components/StudentPortal/StudentRemedialView';
+import { SubjectManagerView } from './components/Subjects/SubjectManagerView';
 
 const DEFAULT_ORGANIZATIONS: StudentOrganization[] = [
   {
@@ -2191,7 +2192,13 @@ export default function App() {
   examQuestionsRef.current = examQuestions;
 
   const handleSaveExamSubject = useCallback(async (subject: ExamSubject) => {
-    if (currentUserRef.current?.role !== 'super_admin') return;
+    const actor = currentUserRef.current;
+    const isAuthorized =
+      actor?.role === 'super_admin' ||
+      (actor?.isAdmin === true &&
+        actor?.approvalStatus !== 'pending' &&
+        actor?.approvalStatus !== 'rejected');
+    if (!isAuthorized) return;
     setExamSubjects((prev) => {
       const exists = prev.some((s) => s.id === subject.id);
       return exists ? prev.map((s) => (s.id === subject.id ? subject : s)) : [subject, ...prev];
@@ -2200,7 +2207,13 @@ export default function App() {
   }, []);
 
   const handleDeleteExamSubject = useCallback(async (subjectId: string) => {
-    if (currentUserRef.current?.role !== 'super_admin') return;
+    const actor = currentUserRef.current;
+    const isAuthorized =
+      actor?.role === 'super_admin' ||
+      (actor?.isAdmin === true &&
+        actor?.approvalStatus !== 'pending' &&
+        actor?.approvalStatus !== 'rejected');
+    if (!isAuthorized) return;
     setExamSubjects((prev) => prev.filter((s) => s.id !== subjectId));
     await FirestoreService.deleteExamSubject(subjectId).catch(console.warn);
   }, []);
@@ -3519,6 +3532,7 @@ export default function App() {
               teacherAccount={currentTeacherAccount}
               portalConfig={teacherPortalConfig}
               subjectRecords={subjectAttendanceRecords}
+              assignedSubjects={assignedTeacherSubjects}
               onChangePassword={handleTeacherChangePassword}
               onUpdateOwnProfile={handleTeacherUpdateOwnProfile}
               onRequestAdminAccess={handleRequestTeacherAdminAccess}
@@ -3543,6 +3557,8 @@ export default function App() {
               subjectRecords={subjectAttendanceRecords}
               currentUserName={currentUser.name}
               isSuperAdmin={isSuperAdmin}
+              examSubjects={examSubjects}
+              schoolClasses={schoolClasses}
               onAddAttendance={handleAddAttendance}
               onBatchAddAttendance={handleBatchAddAttendance}
               onDeleteRecord={handleDeleteRecord}
@@ -3559,6 +3575,7 @@ export default function App() {
                 subjectRecords={subjectAttendanceRecords}
                 teachers={teachers}
                 examSubjects={examSubjects}
+                schoolClasses={schoolClasses}
                 remedialRecords={remedialRecords}
                 remedialConfig={remedialConfig}
               />
@@ -3573,6 +3590,8 @@ export default function App() {
                 subjectMode
                 subjectOwnerName={currentTeacher?.name || currentUser.name}
                 assignedSubjectNames={assignedTeacherSubjects}
+                examSubjects={examSubjects}
+                schoolClasses={schoolClasses}
               />
             )
           )}
@@ -3584,6 +3603,7 @@ export default function App() {
                 records={remedialRecords}
                 config={remedialConfig}
                 examSubjects={examSubjects}
+                schoolClasses={schoolClasses}
                 teachers={teachers}
               />
             ) : (
@@ -3592,6 +3612,7 @@ export default function App() {
                 assignedSubjects={assignedTeacherSubjects}
                 examSubjects={examSubjects}
                 students={students}
+                schoolClasses={schoolClasses}
                 records={remedialRecords}
                 config={remedialConfig}
                 isSuperAdmin={isSuperAdmin}
@@ -3856,6 +3877,19 @@ export default function App() {
               onChangeClassWalas={handleChangeClassWalas}
               onGraduateStudents={handleGraduateStudents}
               onPromoteStudentsToClass={handlePromoteStudentsToClass}
+            />
+          )}
+
+          {effectiveTab === 'mata_pelajaran' && canAccessTab('mata_pelajaran') && (
+            <SubjectManagerView
+              examSubjects={examSubjects}
+              teachers={teachers}
+              users={users}
+              availableClasses={availableClasses}
+              schoolClasses={schoolClasses}
+              currentUser={currentUser}
+              onSaveSubject={handleSaveExamSubject}
+              onDeleteSubject={handleDeleteExamSubject}
             />
           )}
 

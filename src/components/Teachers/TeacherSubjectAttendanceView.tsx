@@ -3,11 +3,14 @@ import { Html5Qrcode, Html5QrcodeSupportedFormats } from 'html5-qrcode';
 import {
   AttendanceRecord,
   AttendanceStatus,
+  ExamSubject,
+  SchoolClass,
   Student,
 } from '../../types';
 import { getLocalDateStr } from '../../utils/dateUtils';
 import { soundFx } from '../../services/audioService';
-import { toSubjectCategoryId } from '../../utils/subjectAttendance';
+import { normalizeSubjectKey, toSubjectCategoryId } from '../../utils/subjectAttendance';
+import { doesClassMatchExamSubject, formatSubjectTargetSummary } from '../Exam/examUtils';
 import {
   BookMarked,
   Camera,
@@ -57,6 +60,8 @@ interface TeacherSubjectAttendanceViewProps {
   subjectRecords: AttendanceRecord[];
   currentUserName: string;
   isSuperAdmin?: boolean;
+  examSubjects?: ExamSubject[];
+  schoolClasses?: SchoolClass[];
   onAddAttendance: (record: Omit<AttendanceRecord, 'id'>) => void;
   onBatchAddAttendance: (records: Omit<AttendanceRecord, 'id'>[]) => Promise<void>;
   onDeleteRecord: (recordId: string) => void;
@@ -69,6 +74,8 @@ export function TeacherSubjectAttendanceView({
   subjectRecords,
   currentUserName,
   isSuperAdmin = false,
+  examSubjects = [],
+  schoolClasses = [],
   onAddAttendance,
   onBatchAddAttendance,
   onDeleteRecord,
@@ -79,19 +86,35 @@ export function TeacherSubjectAttendanceView({
     [students]
   );
 
-  const classes = useMemo(() => {
-    const set = new Set(activeStudents.map((s) => s.classId).filter(Boolean));
-    return Array.from(set).sort();
-  }, [activeStudents]);
-
   const [selectedSubject, setSelectedSubject] = useState<string>(assignedSubjects[0] || '');
   const effectiveSubject = assignedSubjects.includes(selectedSubject)
     ? selectedSubject
     : assignedSubjects[0] || '';
   const effectiveCategoryId = effectiveSubject ? toSubjectCategoryId(effectiveSubject) : '';
 
+  const matchedExamSubject = useMemo(() => {
+    if (!effectiveSubject) return undefined;
+    const targetKey = normalizeSubjectKey(effectiveSubject);
+    return examSubjects.find((es) => normalizeSubjectKey(es.name) === targetKey);
+  }, [examSubjects, effectiveSubject]);
+
+  const eligibleStudents = useMemo(
+    () =>
+      activeStudents.filter((s) =>
+        doesClassMatchExamSubject(s.classId, matchedExamSubject, schoolClasses)
+      ),
+    [activeStudents, matchedExamSubject, schoolClasses]
+  );
+
+  const classes = useMemo(() => {
+    const set = new Set(eligibleStudents.map((s) => s.classId).filter(Boolean));
+    return Array.from(set).sort();
+  }, [eligibleStudents]);
+
   const [selectedDate, setSelectedDate] = useState<string>(() => getLocalDateStr());
   const [selectedClass, setSelectedClass] = useState<string>('all');
+  const effectiveSelectedClass =
+    selectedClass === 'all' || classes.includes(selectedClass) ? selectedClass : 'all';
   const [searchQuery, setSearchQuery] = useState('');
   const [sessionTopicNote, setSessionTopicNote] = useState('');
 
@@ -131,9 +154,9 @@ export function TeacherSubjectAttendanceView({
 
   const classFilteredStudents = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
-    return activeStudents
+    return eligibleStudents
       .filter((s) => {
-        if (selectedClass !== 'all' && s.classId !== selectedClass) return false;
+        if (effectiveSelectedClass !== 'all' && s.classId !== effectiveSelectedClass) return false;
         if (!q) return true;
         return (
           s.name.toLowerCase().includes(q) ||
@@ -142,7 +165,7 @@ export function TeacherSubjectAttendanceView({
         );
       })
       .sort((a, b) => a.classId.localeCompare(b.classId) || a.name.localeCompare(b.name));
-  }, [activeStudents, selectedClass, searchQuery]);
+  }, [eligibleStudents, effectiveSelectedClass, searchQuery]);
 
   const stats = useMemo(() => {
     let h = 0;
@@ -266,6 +289,17 @@ export function TeacherSubjectAttendanceView({
         return;
       }
 
+      if (!doesClassMatchExamSubject(matched.classId, matchedExamSubject, schoolClasses)) {
+        if (soundEnabled) soundFx.playError();
+        pushFloatingToast(
+          matched.name,
+          matched.classId,
+          `TIDAK TERDAFTAR DI ${effectiveSubject.toUpperCase()}`,
+          true
+        );
+        return;
+      }
+
       const key = `${matched.id}_${effectiveCategoryId}_${selectedDate}`;
       const existing = recordByStudentId.get(matched.id) || optimisticMarkedRef.current.has(key);
       if (existing) {
@@ -281,6 +315,8 @@ export function TeacherSubjectAttendanceView({
     },
     [
       activeStudents,
+      matchedExamSubject,
+      schoolClasses,
       effectiveSubject,
       effectiveCategoryId,
       selectedDate,
@@ -489,6 +525,11 @@ export function TeacherSubjectAttendanceView({
               </option>
             ))}
           </select>
+          {matchedExamSubject && (
+            <p className="text-[10px] font-semibold text-emerald-700 mt-1 truncate">
+              Peserta: {formatSubjectTargetSummary(matchedExamSubject, classes, schoolClasses)}
+            </p>
+          )}
         </div>
 
         <div>
@@ -504,11 +545,11 @@ export function TeacherSubjectAttendanceView({
         <div>
           <label className="block font-bold text-slate-600 mb-1">Filter Kelas / Rombel</label>
           <select
-            value={selectedClass}
+            value={effectiveSelectedClass}
             onChange={(e) => setSelectedClass(e.target.value)}
             className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl font-semibold text-slate-800"
           >
-            <option value="all">Semua Kelas ({activeStudents.length})</option>
+            <option value="all">Semua Kelas ({eligibleStudents.length})</option>
             {classes.map((cls) => (
               <option key={cls} value={cls}>
                 Kelas {cls}

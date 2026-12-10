@@ -126,6 +126,11 @@ export const TOGGLEABLE_ADMIN_MENUS: AdminMenuOption[] = [
     description: 'Tambah, edit kelas, serta atur atau ubah wali kelas binaan.',
   },
   {
+    id: 'mata_pelajaran',
+    label: 'Kelola Mata Pelajaran',
+    description: 'Tambah/edit mata pelajaran, pilih guru pengampu, dan tentukan kelas peserta mapel.',
+  },
+  {
     id: 'ujian',
     label: 'Daftar Jadwal Ujian (Lihat & Token)',
     description: 'Lihat daftar ujian mapel ampu & kontrol token (tambah/edit/hapus ujian khusus Super Admin).',
@@ -355,6 +360,7 @@ export const ALL_SIDEBAR_MENU_META: SidebarMenuMeta[] = [
   { id: 'siswa', label: 'Pengelolaan Siswa', group: 'Super Admin' },
   { id: 'guru', label: 'Kelola Guru', group: 'Super Admin' },
   { id: 'kelas', label: 'Kelola Kelas & Walas', group: 'Admin' },
+  { id: 'mata_pelajaran', label: 'Mata Pelajaran', group: 'Admin' },
   { id: 'kategori', label: 'Kategori & Jadwal Sesi', group: 'Admin' },
   { id: 'notifikasi', label: 'Notifikasi Orang Tua', group: 'Admin' },
   { id: 'pengaturan_ujian', label: 'Pengaturan Ujian', group: 'Super Admin' },

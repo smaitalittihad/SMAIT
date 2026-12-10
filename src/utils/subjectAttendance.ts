@@ -69,6 +69,15 @@ export function resolveTeacherAssignedSubjects(
 
   if (teacher && !isSuperAdmin) {
     (teacher.subjects || []).forEach(addSubject);
+    const teacherAccId = `tchacc-${teacher.id}`;
+    examSubjects.forEach((es) => {
+      if (
+        Array.isArray(es.teacherUserIds) &&
+        (es.teacherUserIds.includes(teacherAccId) || es.teacherUserIds.includes(teacher.id))
+      ) {
+        addSubject(es.name);
+      }
+    });
     return Array.from(uniqueMap.values()).sort((a, b) => a.localeCompare(b));
   }
 
