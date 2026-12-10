@@ -60,6 +60,7 @@ import {
   getDeviceLabel,
   getTabDisplayLabel,
 } from './utils/presence';
+import { doesQuestionMatchExamTarget } from './components/Exam/examUtils';
 import {
   ShieldAlert,
   MonitorSmartphone,
@@ -97,6 +98,8 @@ import { StudentAccountManagerView } from './components/StudentPortal/StudentAcc
 import { StudentAnnouncementManagerView } from './components/StudentPortal/StudentAnnouncementManagerView';
 import { ClassManagerView } from './components/Classes/ClassManagerView';
 import { ExamPortalView } from './components/Exam/ExamPortalView';
+import { RemedialExamView } from './components/Exam/RemedialExamView';
+import { StudentExamRunner } from './components/Exam/StudentExamRunner';
 import { SemesterRankingView } from './components/Ranking/SemesterRankingView';
 import { TeacherManagerView } from './components/Teachers/TeacherManagerView';
 import { TeacherDashboardView } from './components/Teachers/TeacherDashboardView';
@@ -2190,6 +2193,8 @@ export default function App() {
   examSubjectsRef.current = examSubjects;
   const examQuestionsRef = useRef<ExamQuestion[]>(examQuestions);
   examQuestionsRef.current = examQuestions;
+  const schoolClassesRef = useRef<SchoolClass[]>(schoolClasses);
+  schoolClassesRef.current = schoolClasses;
 
   const handleSaveExamSubject = useCallback(async (subject: ExamSubject) => {
     const actor = currentUserRef.current;
@@ -2223,50 +2228,113 @@ export default function App() {
       qs: ExamQuestion[],
       options?: {
         explicitExamIds?: string[];
-        removedFromSubjects?: Array<{ questionId: string; oldSubject: string; newSubject: string }>;
+        skipAutoSync?: boolean;
+        reconcileMismatchIds?: string[];
       }
     ) => {
+      if (options?.skipAutoSync) return;
+
       const actor = currentUserRef.current;
-      const assignedSubjectSet = new Set(
-        examSubjectsRef.current
+      const isActorApprovedAdmin =
+        actor?.role === 'super_admin' ||
+        (actor?.isAdmin === true &&
+          actor?.approvalStatus !== 'pending' &&
+          actor?.approvalStatus !== 'rejected') ||
+        (Boolean(actor) &&
+          !actor?.teacherId &&
+          actor?.role !== 'siswa' &&
+          actor?.approvalStatus !== 'pending' &&
+          actor?.approvalStatus !== 'rejected');
+      const actorTeacher = actor?.teacherId
+        ? teachersRef.current.find((t) => t.id === actor.teacherId) || null
+        : null;
+      const actorAssignedSubjects = actor
+        ? resolveTeacherAssignedSubjects(
+            actorTeacher,
+            teachersRef.current,
+            examSubjectsRef.current,
+            actor.role === 'super_admin'
+          )
+        : [];
+      const assignedSubjectSet = new Set([
+        ...examSubjectsRef.current
           .filter((sub) => actor && sub.teacherUserIds.includes(actor.id))
-          .map((sub) => (sub.name || '').trim().toLowerCase())
-      );
+          .map((sub) => (sub.name || '').trim().toLowerCase()),
+        ...actorAssignedSubjects.map((name) => (name || '').trim().toLowerCase()),
+      ]);
+      const allClassesList = Array.from(
+        new Set([
+          ...schoolClassesRef.current.map((c) => c.name),
+          ...studentsRef.current.map((s) => s.classId),
+          ...usersRef.current.map((u) => u.assignedClassId).filter((x): x is string => Boolean(x)),
+        ])
+      )
+        .filter(Boolean)
+        .sort();
       const explicitSet =
         options?.explicitExamIds !== undefined ? new Set(options.explicitExamIds) : null;
+      const reconcileSet = new Set(options?.reconcileMismatchIds || []);
+      const qById = new Map(qs.map((q) => [q.id, q]));
       const nowIso = new Date().toISOString();
       const updatedExams: ExamConfig[] = [];
 
       for (const existing of examsRef.current) {
+        const isAutoRemedial =
+          existing.examCategory === 'remedial' &&
+          existing.status !== 'selesai' &&
+          existing.autoSyncSubjectQuestions !== false;
+
         if (explicitSet) {
-          if (!explicitSet.has(existing.id)) continue;
-        } else if (existing.status === 'selesai') {
-          continue;
+          if (!explicitSet.has(existing.id) && !isAutoRemedial) continue;
+        } else {
+          if (existing.status === 'selesai') continue;
+          if (existing.examCategory === 'remedial' && existing.autoSyncSubjectQuestions === false) {
+            continue;
+          }
         }
 
         const normExamSubj = (existing.subject || '').trim().toLowerCase();
         const isAuthorized =
-          actor?.role === 'super_admin' || assignedSubjectSet.has(normExamSubj);
+          isActorApprovedAdmin || assignedSubjectSet.has(normExamSubj);
         if (!isAuthorized) continue;
+
+        const matchedSubObj = examSubjectsRef.current.find(
+          (sub) => (sub.name || '').trim().toLowerCase() === normExamSubj
+        );
 
         let nextQuestionIds = [...(existing.questionIds || [])];
         let changed = false;
 
-        if (options?.removedFromSubjects) {
-          for (const moved of options.removedFromSubjects) {
-            if (
-              moved.oldSubject === normExamSubj &&
-              moved.newSubject !== normExamSubj &&
-              nextQuestionIds.includes(moved.questionId)
-            ) {
-              nextQuestionIds = nextQuestionIds.filter((qid) => qid !== moved.questionId);
-              changed = true;
-            }
+        // Remove edited questions if their updated subject, category, or class no longer matches this exam
+        if (reconcileSet.size > 0) {
+          const filtered = nextQuestionIds.filter((qid) => {
+            if (!reconcileSet.has(qid)) return true;
+            const editedQ = qById.get(qid);
+            if (!editedQ) return true;
+            return doesQuestionMatchExamTarget(
+              editedQ,
+              existing,
+              matchedSubObj,
+              allClassesList,
+              schoolClassesRef.current
+            );
+          });
+          if (filtered.length !== nextQuestionIds.length) {
+            nextQuestionIds = filtered;
+            changed = true;
           }
         }
 
         const matchingNewIds = qs
-          .filter((q) => (q.subject || '').trim().toLowerCase() === normExamSubj)
+          .filter((q) =>
+            doesQuestionMatchExamTarget(
+              q,
+              existing,
+              matchedSubObj,
+              allClassesList,
+              schoolClassesRef.current
+            )
+          )
           .map((q) => q.id);
 
         if (matchingNewIds.length > 0) {
@@ -2307,6 +2375,13 @@ export default function App() {
       const oldSubNorm = (prevQuestion?.subject || '').trim().toLowerCase();
       const newSubNorm = (q.subject || '').trim().toLowerCase();
       const subjectChanged = Boolean(prevQuestion && oldSubNorm !== newSubNorm);
+      const categoryChanged = Boolean(
+        prevQuestion &&
+          (prevQuestion.questionCategory === 'remedial') !== (q.questionCategory === 'remedial')
+      );
+      const oldClassesKey = (prevQuestion?.targetClassIds || []).slice().sort().join('|');
+      const newClassesKey = (q.targetClassIds || []).slice().sort().join('|');
+      const classesChanged = Boolean(prevQuestion && oldClassesKey !== newClassesKey);
 
       setExamQuestions((prev) => {
         const exists = prev.some((item) => item.id === q.id);
@@ -2314,11 +2389,10 @@ export default function App() {
       });
       await FirestoreService.saveExamQuestion(q).catch(console.warn);
 
-      if (isNew || subjectChanged) {
+      if (isNew || subjectChanged || categoryChanged || classesChanged) {
         await syncQuestionsIntoExams([q], {
-          removedFromSubjects: subjectChanged
-            ? [{ questionId: q.id, oldSubject: oldSubNorm, newSubject: newSubNorm }]
-            : undefined,
+          reconcileMismatchIds:
+            subjectChanged || categoryChanged || classesChanged ? [q.id] : undefined,
         });
       }
     },
@@ -2332,10 +2406,14 @@ export default function App() {
       setExamQuestions((prev) => [...qs, ...prev.filter((item) => !idSet.has(item.id))]);
       await FirestoreService.batchSaveExamQuestions(qs).catch(console.warn);
 
-      // If syncExamIds is undefined, auto-sync into all active/draft exams of the matching subject
+      // If syncExamIds is empty array [], user opted out of immediate exam linking; if undefined, auto-sync all matching exams
       await syncQuestionsIntoExams(
         qs,
-        syncExamIds !== undefined ? { explicitExamIds: syncExamIds } : undefined
+        syncExamIds !== undefined
+          ? syncExamIds.length === 0
+            ? { skipAutoSync: true }
+            : { explicitExamIds: syncExamIds }
+          : undefined
       );
     },
     [syncQuestionsIntoExams]
@@ -2364,7 +2442,19 @@ export default function App() {
   const handleSaveExam = useCallback(async (exam: ExamConfig) => {
     const actor = currentUserRef.current;
     const existing = examsRef.current.find((e) => e.id === exam.id);
-    if (actor?.role !== 'super_admin') {
+    const isApprovedAdmin =
+      actor?.role === 'super_admin' ||
+      (actor?.isAdmin === true &&
+        actor?.approvalStatus !== 'pending' &&
+        actor?.approvalStatus !== 'rejected') ||
+      (Boolean(actor) &&
+        !actor?.teacherId &&
+        actor?.role !== 'siswa' &&
+        actor?.approvalStatus !== 'pending' &&
+        actor?.approvalStatus !== 'rejected');
+    const isRemedialExam = exam.examCategory === 'remedial' || existing?.examCategory === 'remedial';
+
+    if (actor?.role !== 'super_admin' && !(isApprovedAdmin && isRemedialExam)) {
       if (!existing) return;
       const tokenOnlyPatch: ExamConfig = {
         ...existing,
@@ -2384,7 +2474,20 @@ export default function App() {
   }, []);
 
   const handleDeleteExam = useCallback(async (examId: string) => {
-    if (currentUserRef.current?.role !== 'super_admin') return;
+    const actor = currentUserRef.current;
+    const existing = examsRef.current.find((e) => e.id === examId);
+    const isApprovedAdmin =
+      actor?.role === 'super_admin' ||
+      (actor?.isAdmin === true &&
+        actor?.approvalStatus !== 'pending' &&
+        actor?.approvalStatus !== 'rejected') ||
+      (Boolean(actor) &&
+        !actor?.teacherId &&
+        actor?.role !== 'siswa' &&
+        actor?.approvalStatus !== 'pending' &&
+        actor?.approvalStatus !== 'rejected');
+    const isRemedialExam = existing?.examCategory === 'remedial';
+    if (actor?.role !== 'super_admin' && !(isApprovedAdmin && isRemedialExam)) return;
     setExams((prev) => prev.filter((e) => e.id !== examId));
     setExamAttempts((prev) => prev.filter((a) => a.examId !== examId));
     await FirestoreService.deleteExam(examId).catch(console.warn);
@@ -2744,7 +2847,7 @@ export default function App() {
       );
     }
     lastRecordedTabRef.current = effectiveTab;
-    if (effectiveTab !== 'ujian') {
+    if (effectiveTab !== 'ujian' && effectiveTab !== 'ujian_remedial') {
       studentPageDetailRef.current = '';
     }
 
@@ -2892,7 +2995,8 @@ export default function App() {
     const userObj = currentUserRef.current;
     if (!userObj || userObj.role !== 'siswa' || !userObj.studentId) return;
     if (!studentMonitoringEnabledRef.current) return;
-    if (effectiveTabRef.current !== 'ujian') return;
+    const activeTabId = effectiveTabRef.current;
+    if (activeTabId !== 'ujian' && activeTabId !== 'ujian_remedial') return;
     if (studentPageDetailRef.current === detail) return;
     studentPageDetailRef.current = detail;
 
@@ -2912,8 +3016,8 @@ export default function App() {
       deviceLabel: deviceLabelRef.current,
       isActive: isVisible,
       isSplitScreen: isVisible ? splitRes.isSplit : false,
-      currentTab: 'ujian',
-      currentTabLabel: getTabDisplayLabel('ujian'),
+      currentTab: activeTabId,
+      currentTabLabel: getTabDisplayLabel(activeTabId),
       currentPageDetail: detail,
       lastSeenAt: nowIso,
       screenInfo: splitRes.screenInfo,
@@ -2930,7 +3034,7 @@ export default function App() {
         [studentId]: {
           ...prevAcc,
           isOnline: isVisible,
-          currentTab: 'ujian',
+          currentTab: activeTabId,
           currentTabLabel: sessionObj.currentTabLabel,
           currentPageDetail: detail,
           lastSeenAt: nowIso,
@@ -2946,7 +3050,7 @@ export default function App() {
     FirestoreService.updateStudentAccountPresence(studentId, {
       isOnline: isVisible,
       isSplitScreen: sessionObj.isSplitScreen,
-      currentTab: 'ujian',
+      currentTab: activeTabId,
       currentTabLabel: sessionObj.currentTabLabel,
       currentPageDetail: detail,
       lastSeenAt: nowIso,
@@ -3435,7 +3539,8 @@ export default function App() {
           pendingUsersCount={pendingUsersCount}
           unreadAlertsCount={unreadAlertsCount}
           pinnedAnnouncementsCount={announcements.filter((a) => a.isPinned).length}
-          activeExamsCount={exams.filter((e) => e.status === 'aktif').length}
+          activeExamsCount={exams.filter((e) => e.examCategory !== 'remedial' && e.status === 'aktif').length}
+          activeRemedialExamsCount={exams.filter((e) => e.examCategory === 'remedial' && e.status === 'aktif').length}
           liveExamAlertsCount={
             examAttempts.filter(
               (a) => a.status === 'terkunci' || (a.violationsCount || 0) > 0
@@ -3483,7 +3588,9 @@ export default function App() {
               schoolClasses={schoolClasses}
               remedialRecords={remedialRecords}
               remedialConfig={remedialConfig}
+              activeRemedialExamsCount={exams.filter((e) => e.examCategory === 'remedial' && e.status === 'aktif').length}
               onOpenExam={canAccessTab('ujian') ? () => setCurrentTab('ujian') : undefined}
+              onOpenRemedialExam={canAccessTab('ujian_remedial') ? () => setCurrentTab('ujian_remedial') : undefined}
               onOpenRanking={
                 canAccessTab('ranking_semester')
                   ? () => setCurrentTab('ranking_semester')
@@ -3667,6 +3774,47 @@ export default function App() {
                 onStudentActivityChange={handleStudentExamActivity}
               />
             )}
+
+          {effectiveTab === 'ujian_remedial' && canAccessTab('ujian_remedial') && (
+            currentUser.role === 'siswa' ? (
+              <StudentExamRunner
+                currentUser={currentUser}
+                student={students.find((s) => s.id === currentUser.studentId) || null}
+                exams={exams.filter((e) => e.examCategory === 'remedial')}
+                examSubjects={examSubjects}
+                schoolClasses={schoolClasses}
+                questions={examQuestions}
+                attempts={examAttempts}
+                examCategory="remedial"
+                onSaveAttempt={handleSaveExamAttempt}
+                onActivityChange={handleStudentExamActivity}
+              />
+            ) : (
+              <RemedialExamView
+                currentUser={currentUser}
+                teachers={teachers}
+                examSubjects={examSubjects}
+                schoolClasses={schoolClasses}
+                studentPortalConfig={studentPortalConfig}
+                questions={examQuestions}
+                exams={exams}
+                attempts={examAttempts}
+                students={students}
+                availableClasses={availableClasses}
+                letterhead={letterhead}
+                remedialRecords={remedialRecords}
+                remedialConfig={remedialConfig}
+                onSaveQuestion={handleSaveExamQuestion}
+                onBatchSaveQuestions={handleBatchSaveExamQuestions}
+                onDeleteQuestion={handleDeleteExamQuestion}
+                onSaveExam={handleSaveExam}
+                onDeleteExam={handleDeleteExam}
+                onSaveAttempt={handleSaveExamAttempt}
+                onDeleteAttempt={handleDeleteExamAttempt}
+                onSaveStudentPortalConfig={handleSaveStudentPortalConfig}
+              />
+            )
+          )}
 
           {effectiveTab === 'dashboard' && canAccessTab('dashboard') && (
             <DashboardView

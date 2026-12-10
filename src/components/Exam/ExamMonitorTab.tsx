@@ -345,7 +345,9 @@ export function ExamMonitorTab({
         ? examQuestions.filter((q) => Boolean((att.answers[q.id] || '').trim())).length
         : 0;
       const remainingSeconds =
-        effectiveStatus === 'selesai'
+        selectedExam.isUntimedDuration
+          ? Number.MAX_SAFE_INTEGER
+          : effectiveStatus === 'selesai'
           ? 0
           : att?.startedAt
           ? computeRemainingSeconds(selectedExam, att, nowMs)
@@ -864,7 +866,11 @@ export function ExamMonitorTab({
               </span>
             </div>
             <p className="text-[11px] text-slate-400">
-              {examQuestions.length} Soal · {selectedExam.durationMinutes} Menit · Kelas:{' '}
+              {examQuestions.length} Soal ·{' '}
+              {selectedExam.isUntimedDuration
+                ? 'Durasi Bebas'
+                : `${selectedExam.durationMinutes} Menit`}{' '}
+              · {selectedExam.isFlexibleSchedule ? 'Jadwal Kapan Saja · ' : ''}Kelas:{' '}
               {availableClasses.length > 0 ? availableClasses.join(', ') : 'Semua Kelas'}
             </p>
           </div>
@@ -1207,12 +1213,16 @@ export function ExamMonitorTab({
                           </span>
                           <span className="font-mono flex items-center gap-1 text-slate-400">
                             <Clock className="w-3 h-3" />
-                            {formatCountdown(r.remainingSeconds)}
-                            {r.attempt && r.attempt.extraTimeMinutes > 0 && (
-                              <span className="text-emerald-500">
-                                (+{r.attempt.extraTimeMinutes}m)
-                              </span>
-                            )}
+                            {selectedExam.isUntimedDuration
+                              ? 'Bebas'
+                              : formatCountdown(r.remainingSeconds)}
+                            {!selectedExam.isUntimedDuration &&
+                              r.attempt &&
+                              r.attempt.extraTimeMinutes > 0 && (
+                                <span className="text-emerald-500">
+                                  (+{r.attempt.extraTimeMinutes}m)
+                                </span>
+                              )}
                           </span>
                         </div>
                         <div className="w-full h-1.5 rounded-full bg-slate-500/20 overflow-hidden">

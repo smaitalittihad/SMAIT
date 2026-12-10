@@ -68,6 +68,7 @@ interface SidebarProps {
   unreadAlertsCount?: number;
   pinnedAnnouncementsCount?: number;
   activeExamsCount?: number;
+  activeRemedialExamsCount?: number;
   liveExamAlertsCount?: number;
   menuOrder?: string[];
   onSaveMenuOrder?: (nextOrder: string[]) => Promise<void> | void;
@@ -91,6 +92,7 @@ export function Sidebar({
   unreadAlertsCount = 0,
   pinnedAnnouncementsCount = 0,
   activeExamsCount = 0,
+  activeRemedialExamsCount = 0,
   liveExamAlertsCount = 0,
   menuOrder,
   onSaveMenuOrder,
@@ -305,6 +307,13 @@ export function Sidebar({
       superAdminOnly: false,
     },
     {
+      id: 'ujian_remedial',
+      label: 'Ujian Remedial',
+      icon: <ClipboardList className="w-4 h-4 text-rose-400" />,
+      badge: activeRemedialExamsCount > 0 ? `${activeRemedialExamsCount} Aktif` : undefined,
+      superAdminOnly: false,
+    },
+    {
       id: 'ranking_semester',
       label: currentUser.role === 'siswa' ? 'Cek Ranking Semester' : 'Cek & Input Ranking',
       icon: <Trophy className="w-4 h-4 text-amber-400" />,
@@ -352,6 +361,7 @@ export function Sidebar({
         (item.id === 'dashboard_siswa' ||
           item.id === 'profil_siswa' ||
           item.id === 'ujian' ||
+          item.id === 'ujian_remedial' ||
           item.id === 'ranking_semester' ||
           item.id === 'rekap_mapel' ||
           item.id === 'remedial') &&

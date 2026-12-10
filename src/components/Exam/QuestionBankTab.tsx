@@ -1,20 +1,26 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
+  ExamCategory,
   ExamConfig,
   ExamDifficulty,
   ExamQuestion,
   ExamQuestionType,
   ExamSubject,
+  SchoolClass,
 } from '../../types';
 import { sanitizeDocId } from '../../services/crypto';
 import { ExportService } from '../../services/exportService';
 import {
   compressQuestionImageFile,
+  doesQuestionMatchExamTarget,
   extractTextFromDocxBuffer,
+  getExamCategory,
+  getQuestionCategory,
   normalizeRawQuestionList,
   parseQuestionsFromExcelBuffer,
   parseQuestionsFromJson,
   parseQuestionsFromStructuredText,
+  resolveSubjectEffectiveClassIds,
 } from './examUtils';
 import {
   AlertTriangle,
@@ -47,6 +53,10 @@ interface QuestionBankTabProps {
   questions: ExamQuestion[];
   exams?: ExamConfig[];
   examSubjects?: ExamSubject[];
+  assignedSubjectNames?: string[];
+  questionCategory?: ExamCategory;
+  availableClasses?: string[];
+  schoolClasses?: SchoolClass[];
   isSuperAdmin?: boolean;
   currentUserId?: string;
   currentUserName: string;
@@ -97,6 +107,10 @@ export function QuestionBankTab({
   questions,
   exams = [],
   examSubjects = [],
+  assignedSubjectNames: propAssignedSubjectNames,
+  questionCategory = 'reguler',
+  availableClasses = [],
+  schoolClasses = [],
   isSuperAdmin = true,
   currentUserId = '',
   currentUserName,
@@ -107,17 +121,66 @@ export function QuestionBankTab({
 }: QuestionBankTabProps) {
   const [searchTerm, setSearchTerm] = useState('');
   const [filterSubject, setFilterSubject] = useState('all');
+  const [filterClass, setFilterClass] = useState('all');
   const [filterType, setFilterType] = useState<string>('all');
   const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set());
 
-  const assignedSubjects = useMemo(() => {
-    const list = isSuperAdmin
+  const categoryQuestions = useMemo(
+    () => questions.filter((q) => getQuestionCategory(q) === questionCategory),
+    [questions, questionCategory]
+  );
+
+  const categoryExams = useMemo(
+    () => exams.filter((ex) => getExamCategory(ex) === questionCategory),
+    [exams, questionCategory]
+  );
+
+  const allKnownClasses = useMemo(() => {
+    const set = new Set<string>();
+    availableClasses.forEach((cls) => {
+      if (cls.trim()) set.add(cls.trim());
+    });
+    schoolClasses.forEach((sc) => {
+      if (sc.name.trim()) set.add(sc.name.trim());
+    });
+    return Array.from(set).sort((a, b) => a.localeCompare(b));
+  }, [availableClasses, schoolClasses]);
+
+  const assignedSubjects = useMemo<ExamSubject[]>(() => {
+    const propNames = (propAssignedSubjectNames || []).map((n) => n.trim()).filter(Boolean);
+    const propNameSet = new Set(propNames.map((n) => normalizeSubjectName(n)));
+
+    const matchedFormal = isSuperAdmin
       ? examSubjects.filter((s) => Boolean(s.name))
       : examSubjects.filter(
-          (s) => Boolean(s.name) && s.teacherUserIds.includes(currentUserId)
+          (s) =>
+            Boolean(s.name) &&
+            (s.teacherUserIds.includes(currentUserId) ||
+              propNameSet.has(normalizeSubjectName(s.name)))
         );
-    return [...list].sort((a, b) => a.name.localeCompare(b.name));
-  }, [examSubjects, isSuperAdmin, currentUserId]);
+
+    const byNorm = new Map<string, ExamSubject>();
+    matchedFormal.forEach((s) => {
+      const k = normalizeSubjectName(s.name);
+      if (k && !byNorm.has(k)) byNorm.set(k, s);
+    });
+
+    propNames.forEach((name) => {
+      const k = normalizeSubjectName(name);
+      if (k && !byNorm.has(k)) {
+        byNorm.set(k, {
+          id: `sub-assigned-${k}`,
+          code: name.slice(0, 6).toUpperCase(),
+          name,
+          teacherUserIds: currentUserId ? [currentUserId] : [],
+          classIds: [],
+          createdAt: '',
+        });
+      }
+    });
+
+    return Array.from(byNorm.values()).sort((a, b) => a.name.localeCompare(b.name));
+  }, [examSubjects, propAssignedSubjectNames, isSuperAdmin, currentUserId]);
 
   const assignedSubjectNames = useMemo(
     () => assignedSubjects.map((s) => s.name),
@@ -129,8 +192,26 @@ export function QuestionBankTab({
     [assignedSubjectNames]
   );
 
+  const getClassChoicesForSubject = (subjName: string): string[] => {
+    if (!subjName.trim()) return [];
+    const matched = assignedSubjects.find(
+      (s) => normalizeSubjectName(s.name) === normalizeSubjectName(subjName)
+    );
+    if (matched) {
+      const effective = resolveSubjectEffectiveClassIds(
+        matched,
+        allKnownClasses,
+        schoolClasses
+      );
+      if (effective.length > 0) {
+        return Array.from(new Set(effective)).sort((a, b) => a.localeCompare(b));
+      }
+    }
+    return allKnownClasses;
+  };
+
   const canManageQuestions = assignedSubjectNames.length > 0;
-  const defaultSubject = assignedSubjectNames[0] || '';
+  const defaultSubject = '';
 
   // Unified multi-question preview modal state
   const [previewSuite, setPreviewSuite] = useState<{
@@ -161,6 +242,8 @@ export function QuestionBankTab({
   const [isFormOpen, setIsFormOpen] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [subject, setSubject] = useState(defaultSubject);
+  const [selectedClassIds, setSelectedClassIds] = useState<string[]>([]);
+  const [formError, setFormError] = useState('');
   const [topic, setTopic] = useState('');
   const [difficulty, setDifficulty] = useState<ExamDifficulty>('sedang');
   const [type, setType] = useState<ExamQuestionType>('pg');
@@ -177,6 +260,7 @@ export function QuestionBankTab({
   const [isImportOpen, setIsImportOpen] = useState(false);
   const [importMode, setImportMode] = useState<'excel' | 'word' | 'json' | 'ai'>('excel');
   const [importSubject, setImportSubject] = useState(defaultSubject);
+  const [importClassIds, setImportClassIds] = useState<string[]>([]);
   const [autoSyncToExams, setAutoSyncToExams] = useState(true);
   const [selectedSyncExamIds, setSelectedSyncExamIds] = useState<string[]>([]);
   const [importSuccessBanner, setImportSuccessBanner] = useState('');
@@ -189,23 +273,25 @@ export function QuestionBankTab({
   const [importError, setImportError] = useState('');
   const [isImporting, setIsImporting] = useState(false);
 
-  // Always keep subject & importSubject synced with Super Admin-assigned subjects (even after async load)
+  // Keep already-picked subject valid if assignedSubjects changes asynchronously
   useEffect(() => {
-    if (assignedSubjectNames.length === 0) return;
-    if (!importSubject || !assignedSubjectNameSet.has(normalizeSubjectName(importSubject))) {
-      setImportSubject(assignedSubjectNames[0]);
+    if (importSubject && !assignedSubjectNameSet.has(normalizeSubjectName(importSubject))) {
+      setImportSubject('');
+      setImportClassIds([]);
     }
-    if (!subject || !assignedSubjectNameSet.has(normalizeSubjectName(subject))) {
-      setSubject(assignedSubjectNames[0]);
+    if (subject && !assignedSubjectNameSet.has(normalizeSubjectName(subject))) {
+      setSubject('');
+      setSelectedClassIds([]);
     }
-  }, [assignedSubjectNames, assignedSubjectNameSet, importSubject, subject]);
+  }, [assignedSubjectNameSet, importSubject, subject]);
 
   const resolvedImportSubject = useMemo(() => {
+    if (!importSubject.trim()) return '';
     const matched = assignedSubjects.find(
       (s) => normalizeSubjectName(s.name) === normalizeSubjectName(importSubject)
     );
-    return matched?.name || defaultSubject;
-  }, [assignedSubjects, importSubject, defaultSubject]);
+    return matched?.name || '';
+  }, [assignedSubjects, importSubject]);
 
   const resolvedImportSubjectObj = useMemo(
     () =>
@@ -215,32 +301,110 @@ export function QuestionBankTab({
     [assignedSubjects, resolvedImportSubject]
   );
 
-  const syncCandidateExams = useMemo(() => {
-    const normSubj = normalizeSubjectName(resolvedImportSubject);
-    if (!normSubj) return [];
-    return exams.filter(
-      (ex) =>
-        normalizeSubjectName(ex.subject) === normSubj && ex.status !== 'selesai'
-    );
-  }, [exams, resolvedImportSubject]);
+  const importClassChoices = useMemo(
+    () => getClassChoicesForSubject(resolvedImportSubject),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [resolvedImportSubject, assignedSubjects, allKnownClasses, schoolClasses]
+  );
 
-  const handleChangeImportSubject = (nextSubj: string) => {
-    setImportSubject(nextSubj);
-    const normNext = normalizeSubjectName(nextSubj);
-    setImportPreview((prev) => prev.map((q) => ({ ...q, subject: nextSubj })));
-    setSelectedSyncExamIds(
-      exams
-        .filter(
-          (ex) => normalizeSubjectName(ex.subject) === normNext && ex.status !== 'selesai'
+  const isImportTargetReady =
+    Boolean(resolvedImportSubject) &&
+    (importClassChoices.length === 0 || importClassIds.length > 0);
+
+  const formClassChoices = useMemo(
+    () => getClassChoicesForSubject(subject),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [subject, assignedSubjects, allKnownClasses, schoolClasses]
+  );
+
+  const isFormTargetReady =
+    Boolean(subject.trim()) &&
+    (formClassChoices.length === 0 || selectedClassIds.length > 0);
+
+  const computeMatchingSyncExams = (subjName: string, classIds: string[]) => {
+    const normSubj = normalizeSubjectName(subjName);
+    if (!normSubj) return [];
+    const matchedSubjObj = assignedSubjects.find(
+      (s) => normalizeSubjectName(s.name) === normSubj
+    );
+    const probeQuestion: ExamQuestion = {
+      id: '__probe__',
+      subject: subjName,
+      questionCategory,
+      targetClassIds: classIds,
+      difficulty: 'sedang',
+      type: 'pg',
+      prompt: '',
+      points: 10,
+      createdBy: '',
+      createdAt: '',
+    };
+    return categoryExams.filter(
+      (ex) =>
+        ex.status !== 'selesai' &&
+        doesQuestionMatchExamTarget(
+          probeQuestion,
+          ex,
+          matchedSubjObj,
+          allKnownClasses,
+          schoolClasses
         )
-        .map((ex) => ex.id)
     );
   };
 
+  const syncCandidateExams = useMemo(
+    () => computeMatchingSyncExams(resolvedImportSubject, importClassIds),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [categoryExams, resolvedImportSubject, importClassIds, questionCategory, assignedSubjects, allKnownClasses, schoolClasses]
+  );
+
+  const formMatchingExams = useMemo(
+    () => computeMatchingSyncExams(subject, selectedClassIds),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [categoryExams, subject, selectedClassIds, questionCategory, assignedSubjects, allKnownClasses, schoolClasses]
+  );
+
+  const handleChangeImportSubject = (nextSubj: string) => {
+    setImportSubject(nextSubj);
+    const validChoices = getClassChoicesForSubject(nextSubj);
+    const validChoiceSet = new Set(validChoices);
+    const nextClasses = importClassIds.filter((c) => validChoiceSet.has(c));
+    setImportClassIds(nextClasses);
+    setImportPreview((prev) =>
+      prev.map((q) => ({
+        ...q,
+        subject: nextSubj,
+        questionCategory,
+        targetClassIds: nextClasses,
+      }))
+    );
+    setSelectedSyncExamIds(
+      computeMatchingSyncExams(nextSubj, nextClasses).map((ex) => ex.id)
+    );
+  };
+
+  const handleUpdateImportClasses = (nextClasses: string[]) => {
+    setImportClassIds(nextClasses);
+    setImportPreview((prev) =>
+      prev.map((q) => ({
+        ...q,
+        questionCategory,
+        targetClassIds: nextClasses,
+      }))
+    );
+    if (resolvedImportSubject) {
+      setSelectedSyncExamIds(
+        computeMatchingSyncExams(resolvedImportSubject, nextClasses).map((ex) => ex.id)
+      );
+    }
+  };
+
   const visibleQuestions = useMemo(() => {
-    if (isSuperAdmin) return questions;
-    return questions.filter((q) => assignedSubjectNameSet.has(normalizeSubjectName(q.subject)));
-  }, [questions, isSuperAdmin, assignedSubjectNameSet]);
+    if (isSuperAdmin) return categoryQuestions;
+    return categoryQuestions.filter((q) =>
+      assignedSubjectNameSet.has(normalizeSubjectName(q.subject))
+    );
+  }, [categoryQuestions, isSuperAdmin, assignedSubjectNameSet]);
 
   const subjects = useMemo(() => assignedSubjectNames, [assignedSubjectNames]);
 
@@ -249,6 +413,13 @@ export function QuestionBankTab({
     const filterNorm = normalizeSubjectName(filterSubject);
     return visibleQuestions.filter((q) => {
       if (filterSubject !== 'all' && normalizeSubjectName(q.subject) !== filterNorm) return false;
+      if (
+        filterClass !== 'all' &&
+        (q.targetClassIds || []).length > 0 &&
+        !q.targetClassIds!.includes(filterClass)
+      ) {
+        return false;
+      }
       if (filterType !== 'all' && q.type !== filterType) return false;
       if (
         kw &&
@@ -260,17 +431,17 @@ export function QuestionBankTab({
       }
       return true;
     });
-  }, [visibleQuestions, searchTerm, filterSubject, filterType]);
+  }, [visibleQuestions, searchTerm, filterSubject, filterClass, filterType]);
 
   const questionById = useMemo(() => {
     const map = new Map<string, ExamQuestion>();
-    questions.forEach((q) => map.set(q.id, q));
+    categoryQuestions.forEach((q) => map.set(q.id, q));
     return map;
-  }, [questions]);
+  }, [categoryQuestions]);
 
   const testedSubjectExams = useMemo(() => {
     const filterNorm = normalizeSubjectName(filterSubject);
-    return exams
+    return categoryExams
       .filter((ex) => {
         const normExamSubj = normalizeSubjectName(ex.subject);
         if (!isSuperAdmin && !assignedSubjectNameSet.has(normExamSubj)) {
@@ -291,15 +462,20 @@ export function QuestionBankTab({
           totalPoints: resolvedQuestions.reduce((acc, q) => acc + (q.points || 0), 0),
         };
       });
-  }, [exams, isSuperAdmin, assignedSubjectNameSet, filterSubject, questionById]);
+  }, [categoryExams, isSuperAdmin, assignedSubjectNameSet, filterSubject, questionById]);
 
   const openCreateModal = () => {
-    setEditingId(null);
-    setSubject(
+    const initialSubj =
       filterSubject !== 'all' && assignedSubjectNames.includes(filterSubject)
         ? filterSubject
-        : defaultSubject
-    );
+        : '';
+    const validForInitial = initialSubj ? getClassChoicesForSubject(initialSubj) : [];
+    const initialClasses =
+      filterClass !== 'all' && validForInitial.includes(filterClass) ? [filterClass] : [];
+    setEditingId(null);
+    setSubject(initialSubj);
+    setSelectedClassIds(initialClasses);
+    setFormError('');
     setTopic('');
     setDifficulty('sedang');
     setType('pg');
@@ -316,6 +492,12 @@ export function QuestionBankTab({
   const openEditModal = (q: ExamQuestion) => {
     setEditingId(q.id);
     setSubject(q.subject);
+    const validChoices = getClassChoicesForSubject(q.subject);
+    const existingClasses = (q.targetClassIds || []).filter((c) =>
+      validChoices.length === 0 ? true : validChoices.includes(c)
+    );
+    setSelectedClassIds(existingClasses);
+    setFormError('');
     setTopic(q.topic || '');
     setDifficulty(q.difficulty || 'sedang');
     setType(q.type);
@@ -346,11 +528,23 @@ export function QuestionBankTab({
 
   const handleSaveForm = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!prompt.trim() || !subject.trim()) return;
+    setFormError('');
+    if (!subject.trim()) {
+      setFormError('Wajib memilih Mata Pelajaran terlebih dahulu.');
+      return;
+    }
+    if (formClassChoices.length > 0 && selectedClassIds.length === 0) {
+      setFormError('Wajib memilih minimal 1 Kelas tujuan terlebih dahulu.');
+      return;
+    }
+    if (!prompt.trim()) {
+      setFormError('Teks pertanyaan wajib diisi.');
+      return;
+    }
     setIsSaving(true);
     try {
       const nowIso = new Date().toISOString();
-      const existing = editingId ? questions.find((q) => q.id === editingId) : undefined;
+      const existing = editingId ? categoryQuestions.find((q) => q.id === editingId) : undefined;
       const canonicalSub =
         assignedSubjects.find(
           (s) => normalizeSubjectName(s.name) === normalizeSubjectName(subject)
@@ -367,6 +561,8 @@ export function QuestionBankTab({
           editingId ||
           sanitizeDocId(`q-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`, 'exq'),
         subject: canonicalSub,
+        questionCategory,
+        targetClassIds: [...selectedClassIds],
         topic: topic.trim() || undefined,
         difficulty,
         type,
@@ -394,17 +590,16 @@ export function QuestionBankTab({
         updatedAt: nowIso,
       };
       await onSaveQuestion(payload);
-      const matchingExamCount = exams.filter(
-        (ex) =>
-          normalizeSubjectName(ex.subject) === normalizeSubjectName(canonicalSub) &&
-          ex.status !== 'selesai'
-      ).length;
+      const matchingExamCount = formMatchingExams.length;
+      const bankLabel = questionCategory === 'remedial' ? 'Ujian Remedial' : 'Ujian';
+      const classLabel =
+        selectedClassIds.length > 0 ? ` (Kelas: ${selectedClassIds.join(', ')})` : '';
       setImportSuccessBanner(
         editingId
-          ? `Perubahan soal pada mapel "${canonicalSub}" berhasil disimpan dan langsung tersinkron live ke ujian (termasuk siswa yang sedang mengerjakan).`
+          ? `Perubahan soal ${bankLabel} pada mapel "${canonicalSub}"${classLabel} berhasil disimpan dan langsung tersinkron live.`
           : matchingExamCount > 0
-          ? `Soal baru berhasil ditambahkan ke "${canonicalSub}" dan langsung masuk otomatis ke ${matchingExamCount} jadwal ujian aktif/draft tanpa perlu persetujuan Super Admin.`
-          : `Soal baru berhasil disimpan ke bank soal mapel "${canonicalSub}".`
+          ? `Soal ${bankLabel} baru berhasil ditambahkan ke "${canonicalSub}"${classLabel} dan otomatis masuk ke ${matchingExamCount} jadwal ${bankLabel} aktif/draft.`
+          : `Soal ${bankLabel} baru berhasil disimpan ke bank soal "${canonicalSub}"${classLabel}.`
       );
       setIsFormOpen(false);
     } finally {
@@ -412,22 +607,37 @@ export function QuestionBankTab({
     }
   };
 
+  const ensureImportTargetSelected = (): boolean => {
+    if (!resolvedImportSubject) {
+      setImportError('Wajib memilih Mata Pelajaran terlebih dahulu sebelum memproses soal.');
+      return false;
+    }
+    if (importClassChoices.length > 0 && importClassIds.length === 0) {
+      setImportError('Wajib memilih minimal 1 Kelas tujuan terlebih dahulu sebelum memproses soal.');
+      return false;
+    }
+    return true;
+  };
+
   const handleExcelFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
     setImportStatus('');
     setImportError('');
+    if (!ensureImportTargetSelected()) return;
     try {
       const targetSubject = resolvedImportSubject;
       const buf = await file.arrayBuffer();
       const parsed = parseQuestionsFromExcelBuffer(buf, targetSubject, currentUserName).map((q) => ({
         ...q,
         subject: targetSubject,
+        questionCategory,
+        targetClassIds: [...importClassIds],
       }));
       setImportPreview(parsed);
       setImportStatus(
         parsed.length > 0
-          ? `Berhasil membaca ${parsed.length} soal dan disinkronkan ke mapel "${targetSubject}". Periksa atau edit di preview sebelum menyimpan.`
+          ? `Berhasil membaca ${parsed.length} soal untuk mapel "${targetSubject}" (${importClassIds.join(', ') || 'Semua Kelas'}). Periksa atau edit di preview sebelum menyimpan.`
           : 'Tidak ada baris soal yang valid ditemukan di file Excel.'
       );
     } catch {
@@ -440,6 +650,7 @@ export function QuestionBankTab({
     if (!file) return;
     setImportStatus('');
     setImportError('');
+    if (!ensureImportTargetSelected()) return;
     try {
       const targetSubject = resolvedImportSubject;
       const lower = file.name.toLowerCase();
@@ -452,12 +663,17 @@ export function QuestionBankTab({
       }
       setWordText(extracted);
       const parsed = parseQuestionsFromStructuredText(extracted, targetSubject, currentUserName).map(
-        (q) => ({ ...q, subject: targetSubject })
+        (q) => ({
+          ...q,
+          subject: targetSubject,
+          questionCategory,
+          targetClassIds: [...importClassIds],
+        })
       );
       setImportPreview(parsed);
       setImportStatus(
         parsed.length > 0
-          ? `Berhasil mengekstrak ${parsed.length} soal untuk mapel "${targetSubject}". Anda bisa mengedit di preview di bawah.`
+          ? `Berhasil mengekstrak ${parsed.length} soal untuk mapel "${targetSubject}" (${importClassIds.join(', ') || 'Semua Kelas'}). Anda bisa mengedit di preview di bawah.`
           : 'Format soal tidak terdeteksi. Gunakan penomoran 1., opsi A. B. C. D., dan Kunci: A.'
       );
     } catch (err) {
@@ -471,14 +687,20 @@ export function QuestionBankTab({
 
   const handleParseWordText = () => {
     setImportError('');
+    if (!ensureImportTargetSelected()) return;
     const targetSubject = resolvedImportSubject;
     const parsed = parseQuestionsFromStructuredText(wordText, targetSubject, currentUserName).map(
-      (q) => ({ ...q, subject: targetSubject })
+      (q) => ({
+        ...q,
+        subject: targetSubject,
+        questionCategory,
+        targetClassIds: [...importClassIds],
+      })
     );
     setImportPreview(parsed);
     setImportStatus(
       parsed.length > 0
-        ? `Terdeteksi ${parsed.length} butir soal untuk mapel "${targetSubject}" siap ditinjau dan diedit.`
+        ? `Terdeteksi ${parsed.length} butir soal untuk mapel "${targetSubject}" (${importClassIds.join(', ') || 'Semua Kelas'}) siap ditinjau dan diedit.`
         : 'Belum ada butir soal terdeteksi. Awali setiap soal dengan nomor (contoh: 1. Pertanyaan...).'
     );
   };
@@ -488,6 +710,7 @@ export function QuestionBankTab({
     if (!file) return;
     setImportStatus('');
     setImportError('');
+    if (!ensureImportTargetSelected()) return;
     try {
       const targetSubject = resolvedImportSubject;
       const text = await file.text();
@@ -495,12 +718,14 @@ export function QuestionBankTab({
       const parsed = parseQuestionsFromJson(text, targetSubject, currentUserName).map((q) => ({
         ...q,
         subject: targetSubject,
+        questionCategory,
+        targetClassIds: [...importClassIds],
       }));
       setImportPreview(parsed);
       const pgCount = parsed.filter((q) => q.type === 'pg').length;
       const otherCount = parsed.length - pgCount;
       setImportStatus(
-        `Scan JSON berhasil (${targetSubject}): ${parsed.length} soal terdeteksi (${pgCount} Pilihan Ganda, ${otherCount} tipe lainnya).`
+        `Scan JSON berhasil (${targetSubject} · ${importClassIds.join(', ') || 'Semua Kelas'}): ${parsed.length} soal terdeteksi (${pgCount} Pilihan Ganda, ${otherCount} tipe lainnya).`
       );
     } catch (err) {
       setImportError(err instanceof Error ? err.message : 'Format JSON tidak valid.');
@@ -510,17 +735,20 @@ export function QuestionBankTab({
   const handleParseJsonText = () => {
     setImportStatus('');
     setImportError('');
+    if (!ensureImportTargetSelected()) return;
     try {
       const targetSubject = resolvedImportSubject;
       const parsed = parseQuestionsFromJson(jsonText, targetSubject, currentUserName).map((q) => ({
         ...q,
         subject: targetSubject,
+        questionCategory,
+        targetClassIds: [...importClassIds],
       }));
       setImportPreview(parsed);
       const pgCount = parsed.filter((q) => q.type === 'pg').length;
       const otherCount = parsed.length - pgCount;
       setImportStatus(
-        `Scan JSON berhasil (${targetSubject}): ${parsed.length} soal terdeteksi (${pgCount} Pilihan Ganda, ${otherCount} tipe lainnya).`
+        `Scan JSON berhasil (${targetSubject} · ${importClassIds.join(', ') || 'Semua Kelas'}): ${parsed.length} soal terdeteksi (${pgCount} Pilihan Ganda, ${otherCount} tipe lainnya).`
       );
     } catch (err) {
       setImportError(err instanceof Error ? err.message : 'Format JSON tidak valid.');
@@ -528,6 +756,7 @@ export function QuestionBankTab({
   };
 
   const handleAnalyzeWithAi = async () => {
+    if (!ensureImportTargetSelected()) return;
     if (!aiRawText.trim()) {
       setImportError('Tempel (paste) teks kumpulan soal terlebih dahulu sebelum analisis AI.');
       return;
@@ -553,7 +782,12 @@ export function QuestionBankTab({
         Array.isArray(data.questions) ? data.questions : [],
         targetSubject,
         currentUserName
-      ).map((q) => ({ ...q, subject: targetSubject }));
+      ).map((q) => ({
+        ...q,
+        subject: targetSubject,
+        questionCategory,
+        targetClassIds: [...importClassIds],
+      }));
       if (normalized.length === 0) {
         throw new Error('AI tidak menemukan butir soal yang dapat diparse dari teks yang ditempel.');
       }
@@ -561,7 +795,7 @@ export function QuestionBankTab({
       const pgCount = normalized.filter((q) => q.type === 'pg').length;
       const otherCount = normalized.length - pgCount;
       setImportStatus(
-        `Analisis AI selesai (${targetSubject}): ${normalized.length} soal (${pgCount} PG, ${otherCount} lainnya). Silakan periksa atau edit langsung di preview sebelum menyimpan.`
+        `Analisis AI selesai (${targetSubject} · ${importClassIds.join(', ') || 'Semua Kelas'}): ${normalized.length} soal (${pgCount} PG, ${otherCount} lainnya). Silakan periksa atau edit langsung di preview sebelum menyimpan.`
       );
     } catch (err) {
       setImportError(
@@ -575,7 +809,17 @@ export function QuestionBankTab({
   const updatePreviewItem = (idx: number, patch: Partial<ExamQuestion>) => {
     const targetSubject = resolvedImportSubject;
     setImportPreview((prev) =>
-      prev.map((item, i) => (i === idx ? { ...item, ...patch, subject: targetSubject } : item))
+      prev.map((item, i) =>
+        i === idx
+          ? {
+              ...item,
+              ...patch,
+              subject: targetSubject,
+              questionCategory,
+              targetClassIds: [...importClassIds],
+            }
+          : item
+      )
     );
   };
 
@@ -584,22 +828,35 @@ export function QuestionBankTab({
   };
 
   const handleCommitImport = async () => {
+    if (!ensureImportTargetSelected()) return;
     const targetSubject = resolvedImportSubject.trim();
     if (importPreview.length === 0 || !targetSubject) return;
     setIsImporting(true);
     try {
-      const synced = importPreview.map((q) => ({ ...q, subject: targetSubject }));
-      const syncExamIds =
-        autoSyncToExams && selectedSyncExamIds.length > 0 ? selectedSyncExamIds : undefined;
+      const synced = importPreview.map((q) => ({
+        ...q,
+        subject: targetSubject,
+        questionCategory,
+        targetClassIds: [...importClassIds],
+      }));
+      const syncExamIds = autoSyncToExams
+        ? selectedSyncExamIds.length > 0
+          ? selectedSyncExamIds
+          : undefined
+        : [];
       await onBatchSaveQuestions(synced, syncExamIds);
-      const syncedExamCount = syncExamIds
-        ? syncCandidateExams.filter((ex) => syncExamIds.includes(ex.id)).length
-        : 0;
+      const syncedExamCount =
+        autoSyncToExams && selectedSyncExamIds.length > 0
+          ? syncCandidateExams.filter((ex) => selectedSyncExamIds.includes(ex.id)).length
+          : 0;
       setFilterSubject(targetSubject);
+      const bankLabel = questionCategory === 'remedial' ? 'Ujian Remedial' : 'Ujian';
+      const classLabel =
+        importClassIds.length > 0 ? ` (${importClassIds.join(', ')})` : '';
       setImportSuccessBanner(
         syncedExamCount > 0
-          ? `${synced.length} soal berhasil diimport ke mata pelajaran "${targetSubject}" dan tersinkron otomatis ke ${syncedExamCount} paket ujian mapel tersebut.`
-          : `${synced.length} soal berhasil diimport dan tersinkron otomatis ke bank soal mata pelajaran "${targetSubject}".`
+          ? `${synced.length} soal ${bankLabel} berhasil diimport ke "${targetSubject}"${classLabel} dan tersinkron otomatis ke ${syncedExamCount} paket ${bankLabel} terkait.`
+          : `${synced.length} soal ${bankLabel} berhasil diimport dan tersinkron ke bank soal "${targetSubject}"${classLabel}.`
       );
       setImportPreview([]);
       setWordText('');
@@ -675,6 +932,21 @@ export function QuestionBankTab({
             ))}
           </select>
 
+          {allKnownClasses.length > 0 && (
+            <select
+              value={filterClass}
+              onChange={(e) => setFilterClass(e.target.value)}
+              className={`px-3 py-2 border rounded-xl text-xs font-semibold ${inputCls}`}
+            >
+              <option value="all">Semua Kelas</option>
+              {allKnownClasses.map((cls) => (
+                <option key={cls} value={cls}>
+                  Kelas {cls}
+                </option>
+              ))}
+            </select>
+          )}
+
           <select
             value={filterType}
             onChange={(e) => setFilterType(e.target.value)}
@@ -728,18 +1000,20 @@ export function QuestionBankTab({
                 assignedSubjectNameSet.has(normalizeSubjectName(filterSubject))
                   ? assignedSubjects.find(
                       (s) => normalizeSubjectName(s.name) === normalizeSubjectName(filterSubject)
-                    )?.name || defaultSubject
-                  : defaultSubject;
-              const normSubj = normalizeSubjectName(targetSubj);
+                    )?.name || ''
+                  : '';
+              const validForTarget = targetSubj ? getClassChoicesForSubject(targetSubj) : [];
+              const initialImportClasses =
+                filterClass !== 'all' && validForTarget.includes(filterClass)
+                  ? [filterClass]
+                  : [];
               setImportSubject(targetSubj);
+              setImportClassIds(initialImportClasses);
               setAutoSyncToExams(true);
               setSelectedSyncExamIds(
-                exams
-                  .filter(
-                    (ex) =>
-                      normalizeSubjectName(ex.subject) === normSubj && ex.status !== 'selesai'
-                  )
-                  .map((ex) => ex.id)
+                targetSubj
+                  ? computeMatchingSyncExams(targetSubj, initialImportClasses).map((ex) => ex.id)
+                  : []
               );
               setImportPreview([]);
               setImportStatus('');
@@ -762,7 +1036,9 @@ export function QuestionBankTab({
             className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-emerald-700 hover:bg-emerald-800 disabled:opacity-40 text-white text-xs font-bold shadow-xs cursor-pointer"
           >
             <Plus className="w-4 h-4" />
-            <span>Tambah Soal Baru</span>
+            <span>
+              {questionCategory === 'remedial' ? 'Tambah Soal Remedial' : 'Tambah Soal Ujian'}
+            </span>
           </button>
         </div>
       </div>
@@ -944,8 +1220,22 @@ export function QuestionBankTab({
                         <span className="px-2 py-0.5 rounded-md bg-slate-900 text-white">
                           #{index + 1}
                         </span>
+                        <span
+                          className={`px-2 py-0.5 rounded-md border ${
+                            getQuestionCategory(q) === 'remedial'
+                              ? 'bg-rose-500/15 text-rose-600 border-rose-500/30'
+                              : 'bg-sky-500/15 text-sky-600 border-sky-500/30'
+                          }`}
+                        >
+                          {getQuestionCategory(q) === 'remedial' ? 'Soal Remedial' : 'Soal Ujian'}
+                        </span>
                         <span className="px-2 py-0.5 rounded-md bg-emerald-600/15 text-emerald-600 border border-emerald-500/30">
                           {q.subject}
+                        </span>
+                        <span className="px-2 py-0.5 rounded-md bg-indigo-500/15 text-indigo-600 border border-indigo-500/30">
+                          {q.targetClassIds && q.targetClassIds.length > 0
+                            ? `Kelas: ${q.targetClassIds.join(', ')}`
+                            : 'Semua Kelas Mapel'}
                         </span>
                         {q.topic && (
                           <span className="px-2 py-0.5 rounded-md bg-blue-500/15 text-blue-500">
@@ -1371,9 +1661,20 @@ export function QuestionBankTab({
         <div className="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-xs flex items-center justify-center p-4">
           <div className={`w-full max-w-2xl max-h-[90vh] overflow-y-auto rounded-2xl border shadow-2xl p-5 space-y-4 ${cardBg}`}>
             <div className="flex items-center justify-between border-b border-slate-200/20 pb-3">
-              <h3 className="text-base font-extrabold">
-                {editingId ? 'Edit Butir Soal' : 'Tambah Soal Baru ke Bank Soal'}
-              </h3>
+              <div>
+                <h3 className="text-base font-extrabold">
+                  {editingId
+                    ? questionCategory === 'remedial'
+                      ? 'Edit Butir Soal Remedial'
+                      : 'Edit Butir Soal Ujian'
+                    : questionCategory === 'remedial'
+                    ? 'Tambah Soal Remedial Baru'
+                    : 'Tambah Soal Ujian Baru'}
+                </h3>
+                <p className="text-[11px] text-slate-400">
+                  Pilih Mata Pelajaran yang Anda ampu dan Kelas tujuan terlebih dahulu agar soal otomatis sinkron.
+                </p>
+              </div>
               <button
                 type="button"
                 onClick={() => setIsFormOpen(false)}
@@ -1387,21 +1688,50 @@ export function QuestionBankTab({
               <RefreshCw className="w-4 h-4 shrink-0 mt-0.5" />
               <span>
                 {editingId
-                  ? 'Mode Edit Real-Time: Perubahan teks, opsi, kunci, maupun bobot soal langsung tampil & terhitung otomatis meskipun ujian sedang dikerjakan siswa.'
-                  : 'Tanpa ACC Super Admin: Soal baru yang Anda tambahkan langsung masuk otomatis ke jadwal ujian aktif/draft untuk mata pelajaran yang dipilih.'}
+                  ? 'Mode Edit Real-Time: Perubahan teks, kelas, opsi, kunci, maupun bobot soal langsung tampil & terhitung otomatis.'
+                  : questionCategory === 'remedial'
+                  ? 'Soal Remedial tersimpan khusus untuk Ujian Remedial dan otomatis masuk ke jadwal Ujian Remedial sesuai mapel & kelas yang dipilih.'
+                  : 'Soal Ujian tersimpan khusus untuk Ujian Reguler dan otomatis masuk ke jadwal Ujian aktif/draft sesuai mapel & kelas yang dipilih.'}
               </span>
             </div>
 
             <form onSubmit={handleSaveForm} className="space-y-4 text-xs">
-              <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
+              <div className="p-3.5 rounded-xl border border-emerald-500/35 bg-emerald-500/5 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="font-extrabold text-emerald-600">
+                    Langkah 1 (Wajib): Pilih Mata Pelajaran &amp; Kelas Tujuan *
+                  </span>
+                  {isFormTargetReady && (
+                    <span className="text-[11px] font-bold text-emerald-600">
+                      {formMatchingExams.length > 0
+                        ? `Sinkron otomatis ke ${formMatchingExams.length} jadwal ${
+                            questionCategory === 'remedial' ? 'Remedial' : 'Ujian'
+                          }`
+                        : `Siap disimpan ke Bank Soal ${
+                            questionCategory === 'remedial' ? 'Remedial' : 'Ujian'
+                          }`}
+                    </span>
+                  )}
+                </div>
+
                 <div>
-                  <label className="block font-bold mb-1">Mata Pelajaran *</label>
+                  <label className="block font-bold mb-1">
+                    Mata Pelajaran {isSuperAdmin ? '' : '(Khusus Mapel yang Diampu)'} *
+                  </label>
                   <select
                     required
                     value={subject}
-                    onChange={(e) => setSubject(e.target.value)}
+                    onChange={(e) => {
+                      const nextSubj = e.target.value;
+                      setSubject(nextSubj);
+                      const validChoices = getClassChoicesForSubject(nextSubj);
+                      const validSet = new Set(validChoices);
+                      setSelectedClassIds((prev) => prev.filter((c) => validSet.has(c)));
+                      setFormError('');
+                    }}
                     className={`w-full px-3 py-2 border rounded-xl font-semibold ${inputCls}`}
                   >
+                    <option value="">-- Wajib Pilih Mata Pelajaran --</option>
                     {subjects.map((s) => (
                       <option key={s} value={s}>
                         {s}
@@ -1409,6 +1739,83 @@ export function QuestionBankTab({
                     ))}
                   </select>
                 </div>
+
+                <div>
+                  <div className="flex flex-wrap items-center justify-between gap-2 mb-1.5">
+                    <label className="font-bold">
+                      Kelas Tujuan * ({selectedClassIds.length} dipilih)
+                    </label>
+                    {subject && formClassChoices.length > 0 && (
+                      <div className="flex items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setSelectedClassIds(formClassChoices);
+                            setFormError('');
+                          }}
+                          className="text-[11px] font-bold text-emerald-600 hover:underline cursor-pointer"
+                        >
+                          Pilih Semua ({formClassChoices.length})
+                        </button>
+                        {selectedClassIds.length > 0 && (
+                          <button
+                            type="button"
+                            onClick={() => setSelectedClassIds([])}
+                            className="text-[11px] font-bold text-slate-400 hover:underline cursor-pointer"
+                          >
+                            Reset
+                          </button>
+                        )}
+                      </div>
+                    )}
+                  </div>
+
+                  {!subject ? (
+                    <p className="text-[11px] text-amber-600 font-semibold">
+                      Pilih Mata Pelajaran terlebih dahulu untuk menampilkan daftar kelas yang diajar.
+                    </p>
+                  ) : formClassChoices.length === 0 ? (
+                    <p className="text-[11px] text-slate-400">
+                      Belum ada daftar kelas terdaftar; soal akan berlaku untuk semua kelas mapel ini.
+                    </p>
+                  ) : (
+                    <div className="flex flex-wrap gap-1.5 max-h-28 overflow-y-auto">
+                      {formClassChoices.map((cls) => {
+                        const checked = selectedClassIds.includes(cls);
+                        return (
+                          <button
+                            key={cls}
+                            type="button"
+                            onClick={() => {
+                              setFormError('');
+                              setSelectedClassIds((prev) =>
+                                prev.includes(cls)
+                                  ? prev.filter((c) => c !== cls)
+                                  : [...prev, cls]
+                              );
+                            }}
+                            className={`px-2.5 py-1 rounded-lg border text-[11px] font-bold cursor-pointer transition ${
+                              checked
+                                ? 'bg-emerald-700 border-emerald-700 text-white'
+                                : 'border-slate-400/30 opacity-80 hover:opacity-100'
+                            }`}
+                          >
+                            {cls}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+              </div>
+
+              {formError && (
+                <div className="p-2.5 rounded-xl bg-rose-500/15 border border-rose-500/30 text-rose-500 font-bold">
+                  {formError}
+                </div>
+              )}
+
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                 <div>
                   <label className="block font-bold mb-1">Tipe Soal *</label>
                   <select
@@ -1647,8 +2054,8 @@ export function QuestionBankTab({
                 </button>
                 <button
                   type="submit"
-                  disabled={isSaving}
-                  className="px-5 py-2 rounded-xl bg-emerald-700 hover:bg-emerald-800 disabled:opacity-50 text-white font-bold cursor-pointer"
+                  disabled={isSaving || !isFormTargetReady || !prompt.trim()}
+                  className="px-5 py-2 rounded-xl bg-emerald-700 hover:bg-emerald-800 disabled:opacity-40 text-white font-bold cursor-pointer"
                 >
                   {isSaving ? 'Menyimpan...' : 'Simpan Soal'}
                 </button>
@@ -1663,10 +2070,19 @@ export function QuestionBankTab({
         <div className="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-xs flex items-center justify-center p-4">
           <div className={`w-full max-w-4xl max-h-[92vh] overflow-y-auto rounded-2xl border shadow-2xl p-5 space-y-4 ${cardBg}`}>
             <div className="flex items-center justify-between border-b border-slate-200/20 pb-3">
-              <h3 className="text-base font-extrabold flex items-center gap-2">
-                <Sparkles className="w-4 h-4 text-emerald-500" />
-                <span>Import Soal Massal (Excel, Word, JSON &amp; Analisis AI)</span>
-              </h3>
+              <div>
+                <h3 className="text-base font-extrabold flex items-center gap-2">
+                  <Sparkles className="w-4 h-4 text-emerald-500" />
+                  <span>
+                    {questionCategory === 'remedial'
+                      ? 'Import Soal Remedial (Excel, Word, JSON & Analisis AI)'
+                      : 'Import Soal Ujian (Excel, Word, JSON & Analisis AI)'}
+                  </span>
+                </h3>
+                <p className="text-[11px] text-slate-400 mt-0.5">
+                  Wajib pilih Mata Pelajaran dan Kelas tujuan terlebih dahulu sebelum upload atau proses soal.
+                </p>
+              </div>
               <button
                 type="button"
                 onClick={() => setIsImportOpen(false)}
@@ -1676,85 +2092,105 @@ export function QuestionBankTab({
               </button>
             </div>
 
-            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
-              {[
-                {
-                  id: 'excel' as const,
-                  label: 'Template Excel',
-                  icon: <FileSpreadsheet className="w-4 h-4" />,
-                },
-                {
-                  id: 'word' as const,
-                  label: 'Word (.docx)',
-                  icon: <FileText className="w-4 h-4" />,
-                },
-                {
-                  id: 'json' as const,
-                  label: 'Import JSON',
-                  icon: <FileJson className="w-4 h-4" />,
-                },
-                {
-                  id: 'ai' as const,
-                  label: 'Paste & Analisis AI',
-                  icon: <Wand2 className="w-4 h-4" />,
-                },
-              ].map((m) => (
-                <button
-                  key={m.id}
-                  type="button"
-                  onClick={() => {
-                    setImportMode(m.id);
-                    setImportStatus('');
-                    setImportError('');
-                  }}
-                  className={`py-2 px-3 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 border cursor-pointer ${
-                    importMode === m.id
-                      ? 'bg-emerald-700 text-white border-emerald-700'
-                      : 'border-slate-300/40 opacity-80 hover:opacity-100'
-                  }`}
-                >
-                  {m.icon}
-                  <span>{m.label}</span>
-                </button>
-              ))}
-            </div>
-
             <div className="text-xs space-y-3">
-              <div className="p-3.5 rounded-xl border border-emerald-500/35 bg-emerald-500/5 space-y-2.5">
+              <div className="p-3.5 rounded-xl border border-emerald-500/35 bg-emerald-500/5 space-y-3">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <label className="font-extrabold flex items-center gap-1.5 text-emerald-600">
                     <RefreshCw className="w-3.5 h-3.5" />
-                    <span>Mata Pelajaran Tujuan Import (Pilihan Super Admin) *</span>
+                    <span>
+                      Langkah 1 (Wajib): Pilih Mata Pelajaran &amp; Kelas Tujuan{' '}
+                      {isSuperAdmin ? '' : '(Sesuai Mapel Ampu)'} *
+                    </span>
                   </label>
                   {resolvedImportSubjectObj && (
                     <span className="px-2 py-0.5 rounded-md bg-emerald-600/15 text-emerald-600 font-mono text-[10px] font-extrabold">
-                      {resolvedImportSubjectObj.code} · Tersinkron Otomatis
+                      {resolvedImportSubjectObj.code} · {questionCategory === 'remedial' ? 'Remedial' : 'Ujian'}
                     </span>
                   )}
                 </div>
 
-                <select
-                  required
-                  value={resolvedImportSubject}
-                  onChange={(e) => handleChangeImportSubject(e.target.value)}
-                  className={`w-full px-3 py-2 border rounded-xl font-bold ${inputCls}`}
-                >
-                  {assignedSubjects.map((s) => (
-                    <option key={s.id} value={s.name}>
-                      [{s.code}] {s.name}
-                    </option>
-                  ))}
-                </select>
+                <div>
+                  <label className="block font-bold mb-1">Mata Pelajaran Tujuan *</label>
+                  <select
+                    required
+                    value={resolvedImportSubject}
+                    onChange={(e) => handleChangeImportSubject(e.target.value)}
+                    className={`w-full px-3 py-2 border rounded-xl font-bold ${inputCls}`}
+                  >
+                    <option value="">-- Wajib Pilih Mata Pelajaran Terlebih Dahulu --</option>
+                    {assignedSubjects.map((s) => (
+                      <option key={s.id} value={s.name}>
+                        [{s.code}] {s.name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
 
-                <p className="text-[11px] text-slate-400">
-                  {isSuperAdmin
-                    ? 'Seluruh soal hasil import akan otomatis disinkronkan ke mata pelajaran yang Anda pilih di atas.'
-                    : assignedSubjects.length === 1
-                    ? `Seluruh soal hasil import langsung tersinkron otomatis ke mata pelajaran "${resolvedImportSubject}" yang dipilihkan Super Admin untuk Anda.`
-                    : `Pilih salah satu dari ${assignedSubjects.length} mata pelajaran yang ditugaskan Super Admin kepada Anda.`}
-                </p>
+                <div>
+                  <div className="flex flex-wrap items-center justify-between gap-2 mb-1.5">
+                    <label className="font-bold">
+                      Kelas Tujuan Sinkronisasi * ({importClassIds.length} dipilih)
+                    </label>
+                    {resolvedImportSubject && importClassChoices.length > 0 && (
+                      <div className="flex items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() => handleUpdateImportClasses(importClassChoices)}
+                          className="text-[11px] font-bold text-emerald-600 hover:underline cursor-pointer"
+                        >
+                          Pilih Semua ({importClassChoices.length})
+                        </button>
+                        {importClassIds.length > 0 && (
+                          <button
+                            type="button"
+                            onClick={() => handleUpdateImportClasses([])}
+                            className="text-[11px] font-bold text-slate-400 hover:underline cursor-pointer"
+                          >
+                            Reset
+                          </button>
+                        )}
+                      </div>
+                    )}
+                  </div>
 
-                {syncCandidateExams.length > 0 ? (
+                  {!resolvedImportSubject ? (
+                    <p className="text-[11px] text-amber-600 font-semibold">
+                      Pilih Mata Pelajaran terlebih dahulu agar daftar kelas muncul dan sinkron otomatis.
+                    </p>
+                  ) : importClassChoices.length === 0 ? (
+                    <p className="text-[11px] text-slate-400">
+                      Belum ada daftar kelas terdaftar; soal akan disinkronkan ke seluruh kelas mapel ini.
+                    </p>
+                  ) : (
+                    <div className="flex flex-wrap gap-1.5 max-h-28 overflow-y-auto">
+                      {importClassChoices.map((cls) => {
+                        const checked = importClassIds.includes(cls);
+                        return (
+                          <button
+                            key={cls}
+                            type="button"
+                            onClick={() =>
+                              handleUpdateImportClasses(
+                                checked
+                                  ? importClassIds.filter((c) => c !== cls)
+                                  : [...importClassIds, cls]
+                              )
+                            }
+                            className={`px-2.5 py-1 rounded-lg border text-[11px] font-bold cursor-pointer transition ${
+                              checked
+                                ? 'bg-emerald-700 border-emerald-700 text-white'
+                                : 'border-slate-400/30 opacity-80 hover:opacity-100'
+                            }`}
+                          >
+                            {cls}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+
+                {isImportTargetReady && syncCandidateExams.length > 0 ? (
                   <div className="pt-2 border-t border-emerald-500/20 space-y-2">
                     <label className="inline-flex items-center gap-2 font-bold cursor-pointer">
                       <input
@@ -1764,7 +2200,9 @@ export function QuestionBankTab({
                         className="rounded text-emerald-600"
                       />
                       <span>
-                        Sinkronkan otomatis soal hasil import ke jadwal ujian mapel &ldquo;{resolvedImportSubject}&rdquo;
+                        Sinkronkan otomatis soal hasil import ke jadwal{' '}
+                        {questionCategory === 'remedial' ? 'Ujian Remedial' : 'Ujian'} mapel &ldquo;
+                        {resolvedImportSubject}&rdquo;
                       </span>
                     </label>
                     {autoSyncToExams && (
@@ -1805,11 +2243,65 @@ export function QuestionBankTab({
                       </div>
                     )}
                   </div>
-                ) : (
+                ) : isImportTargetReady ? (
                   <p className="text-[11px] text-slate-400 pt-1 border-t border-emerald-500/15">
-                    Soal akan tersimpan ke Bank Soal mapel &ldquo;{resolvedImportSubject}&rdquo; dan langsung ikut otomatis saat Super Admin membuat jadwal ujian untuk mapel ini.
+                    Soal akan tersimpan ke Bank Soal {questionCategory === 'remedial' ? 'Remedial' : 'Ujian'}{' '}
+                    mapel &ldquo;{resolvedImportSubject}&rdquo; ({importClassIds.join(', ') || 'Semua Kelas'})
+                    dan otomatis ikut saat jadwal {questionCategory === 'remedial' ? 'remedial' : 'ujian'} dibuat.
                   </p>
-                )}
+                ) : null}
+              </div>
+
+              {!isImportTargetReady && (
+                <div className="p-3 rounded-xl border border-amber-500/40 bg-amber-500/10 text-amber-600 font-bold flex items-center gap-2">
+                  <AlertTriangle className="w-4 h-4 shrink-0" />
+                  <span>
+                    Pilih Mata Pelajaran dan minimal 1 Kelas di Langkah 1 di atas terlebih dahulu sebelum mengunggah atau menganalisis soal.
+                  </span>
+                </div>
+              )}
+
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                {[
+                  {
+                    id: 'excel' as const,
+                    label: 'Template Excel',
+                    icon: <FileSpreadsheet className="w-4 h-4" />,
+                  },
+                  {
+                    id: 'word' as const,
+                    label: 'Word (.docx)',
+                    icon: <FileText className="w-4 h-4" />,
+                  },
+                  {
+                    id: 'json' as const,
+                    label: 'Import JSON',
+                    icon: <FileJson className="w-4 h-4" />,
+                  },
+                  {
+                    id: 'ai' as const,
+                    label: 'Paste & Analisis AI',
+                    icon: <Wand2 className="w-4 h-4" />,
+                  },
+                ].map((m) => (
+                  <button
+                    key={m.id}
+                    type="button"
+                    onClick={() => {
+                      setImportMode(m.id);
+                      setImportStatus('');
+                      setImportError('');
+                    }}
+                    className={`py-2 px-3 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 border cursor-pointer ${
+                      importMode === m.id
+                        ? 'bg-emerald-700 text-white border-emerald-700'
+                        : 'border-slate-300/40 opacity-80 hover:opacity-100'
+                    }`}
+                  >
+                    {m.icon}
+                    <span>{m.label}</span>
+                  </button>
+                ))}
               </div>
 
               {importMode === 'excel' && (
@@ -1834,8 +2326,9 @@ export function QuestionBankTab({
                     <input
                       type="file"
                       accept=".xlsx,.xls,.csv"
+                      disabled={!isImportTargetReady}
                       onChange={handleExcelFileChange}
-                      className="block w-full text-xs"
+                      className="block w-full text-xs disabled:opacity-40"
                     />
                   </div>
                 </div>
@@ -1850,8 +2343,9 @@ export function QuestionBankTab({
                     <input
                       type="file"
                       accept=".docx,.txt"
+                      disabled={!isImportTargetReady}
                       onChange={handleWordFileChange}
-                      className="block w-full text-xs"
+                      className="block w-full text-xs disabled:opacity-40"
                     />
                   </div>
                   <div>
@@ -1868,8 +2362,9 @@ export function QuestionBankTab({
                   </div>
                   <button
                     type="button"
+                    disabled={!isImportTargetReady}
                     onClick={handleParseWordText}
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-white font-bold cursor-pointer"
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 disabled:opacity-40 text-white font-bold cursor-pointer"
                   >
                     <CheckSquare className="w-3.5 h-3.5" />
                     <span>Proses Teks Soal</span>
@@ -1886,8 +2381,9 @@ export function QuestionBankTab({
                     <input
                       type="file"
                       accept=".json,application/json"
+                      disabled={!isImportTargetReady}
                       onChange={handleJsonFileChange}
-                      className="block w-full text-xs"
+                      className="block w-full text-xs disabled:opacity-40"
                     />
                   </div>
                   <div>
@@ -1904,8 +2400,9 @@ export function QuestionBankTab({
                   </div>
                   <button
                     type="button"
+                    disabled={!isImportTargetReady}
                     onClick={handleParseJsonText}
-                    className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white font-bold cursor-pointer"
+                    className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-emerald-700 hover:bg-emerald-800 disabled:opacity-40 text-white font-bold cursor-pointer"
                   >
                     <FileJson className="w-3.5 h-3.5" />
                     <span>Scan &amp; Validasi JSON</span>
@@ -1933,9 +2430,9 @@ export function QuestionBankTab({
                   />
                   <button
                     type="button"
-                    disabled={isAnalyzingAi || !aiRawText.trim()}
+                    disabled={!isImportTargetReady || isAnalyzingAi || !aiRawText.trim()}
                     onClick={handleAnalyzeWithAi}
-                    className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-emerald-700 hover:bg-emerald-800 disabled:opacity-50 text-white font-extrabold cursor-pointer"
+                    className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-emerald-700 hover:bg-emerald-800 disabled:opacity-40 text-white font-extrabold cursor-pointer"
                   >
                     <Sparkles className="w-4 h-4" />
                     <span>{isAnalyzingAi ? 'AI Sedang Menganalisis Soal...' : 'Analisis & Ekstrak Soal dengan AI'}</span>
@@ -2140,7 +2637,7 @@ export function QuestionBankTab({
                 </button>
                 <button
                   type="button"
-                  disabled={importPreview.length === 0 || isImporting || !resolvedImportSubject}
+                  disabled={importPreview.length === 0 || isImporting || !isImportTargetReady}
                   onClick={handleCommitImport}
                   className="px-5 py-2 rounded-xl bg-emerald-700 hover:bg-emerald-800 disabled:opacity-40 text-white font-bold cursor-pointer"
                 >

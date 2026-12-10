@@ -19,6 +19,7 @@ import {
   computeSuspicionScore,
   doesClassMatchExam,
   formatCountdown,
+  getExamScheduleWindowStatus,
   gradeAttempt,
   loadExamOfflineDraft,
   saveExamOfflineDraft,
@@ -54,6 +55,7 @@ interface StudentExamRunnerProps {
   schoolClasses?: SchoolClass[];
   questions: ExamQuestion[];
   attempts: ExamAttempt[];
+  examCategory?: 'reguler' | 'remedial';
   onSaveAttempt: (attempt: ExamAttempt) => Promise<void>;
   onActivityChange?: (detail: string) => void;
 }
@@ -68,9 +70,11 @@ export function StudentExamRunner({
   schoolClasses = [],
   questions,
   attempts,
+  examCategory = 'reguler',
   onSaveAttempt,
   onActivityChange,
 }: StudentExamRunnerProps) {
+  const isRemedialMode = examCategory === 'remedial';
   const [phase, setPhase] = useState<'list' | 'instructions' | 'active' | 'finished'>('list');
   const [selectedExamId, setSelectedExamId] = useState<string>('');
   const [tokenInput, setTokenInput] = useState('');
@@ -140,11 +144,21 @@ export function StudentExamRunner({
   const availableExams = useMemo(() => {
     if (!student) return [];
     return exams.filter((ex) => {
+      const exIsRemedial = ex.examCategory === 'remedial';
+      if (isRemedialMode !== exIsRemedial) return false;
       if (ex.status === 'draft') return false;
+      if (
+        isRemedialMode &&
+        Array.isArray(ex.eligibleStudentIds) &&
+        ex.eligibleStudentIds.length > 0 &&
+        !ex.eligibleStudentIds.includes(student.id)
+      ) {
+        return false;
+      }
       const matchedSub = examSubjects.find((s) => s.name === ex.subject);
       return doesClassMatchExam(student.classId, ex, matchedSub, schoolClasses);
     });
-  }, [exams, examSubjects, schoolClasses, student]);
+  }, [exams, examSubjects, schoolClasses, student, isRemedialMode]);
 
   const examQuestionsMap = useMemo(() => {
     const map = new Map<string, ExamQuestion>();
@@ -499,10 +513,14 @@ export function StudentExamRunner({
     }
   }, [onSaveAttempt]);
 
-  // Countdown Timer (1s interval) + Auto-submit at 00:00
+  // Countdown Timer (1s interval) + Auto-submit at 00:00 (skipped for untimed exams)
   useEffect(() => {
     if (phase !== 'active' || !selectedExam || !localAttempt) return;
     if (localAttempt.status === 'terkunci' || localAttempt.status === 'selesai') return;
+    if (selectedExam.isUntimedDuration) {
+      setRemainingSeconds(Number.MAX_SAFE_INTEGER);
+      return;
+    }
 
     const tick = () => {
       const rem = computeRemainingSeconds(selectedExam, attemptRef.current || undefined);
@@ -527,7 +545,9 @@ export function StudentExamRunner({
       const cur = attemptRef.current;
       if (!cur || !navigator.onLine) return;
       const nowIso = new Date().toISOString();
-      const rem = computeRemainingSeconds(selectedExam, cur);
+      const rem = selectedExam.isUntimedDuration
+        ? undefined
+        : computeRemainingSeconds(selectedExam, cur);
 
       let snapUrl: string | undefined;
       let snapAt: string | undefined;
@@ -875,6 +895,26 @@ export function StudentExamRunner({
       return;
     }
 
+    if (
+      !existing &&
+      selectedExam.examCategory === 'remedial' &&
+      !selectedExam.isFlexibleSchedule
+    ) {
+      const win = getExamScheduleWindowStatus(selectedExam);
+      if (win.state === 'upcoming') {
+        setTokenError(
+          `Ujian remedial belum dimulai. Jadwal dibuka pada ${selectedExam.scheduledStart.replace('T', ' ')}.`
+        );
+        return;
+      }
+      if (win.state === 'ended') {
+        setTokenError(
+          `Batas jadwal pengerjaan telah berakhir pada ${selectedExam.scheduledEnd.replace('T', ' ')}.`
+        );
+        return;
+      }
+    }
+
     // Check dual-session login if another activeSessionId is already alive recently
     if (
       existing?.activeSessionId &&
@@ -989,24 +1029,25 @@ export function StudentExamRunner({
 
   useEffect(() => {
     if (!onActivityChange) return;
+    const prefix = isRemedialMode ? 'Ujian Remedial' : 'Ujian';
     if (phase === 'list') {
-      onActivityChange('Daftar Ujian Online');
+      onActivityChange(isRemedialMode ? 'Daftar Ujian Remedial' : 'Daftar Ujian Online');
       return;
     }
     if (phase === 'instructions' && selectedExam) {
-      onActivityChange(`Persiapan Ujian: ${selectedExam.subject} — ${selectedExam.title}`);
+      onActivityChange(`Persiapan ${prefix}: ${selectedExam.subject} — ${selectedExam.title}`);
       return;
     }
     if (phase === 'active' && selectedExam) {
       onActivityChange(
-        `Mengerjakan Ujian: ${selectedExam.subject} — ${selectedExam.title} (Soal No. ${currentIdx + 1})`
+        `Mengerjakan ${prefix}: ${selectedExam.subject} — ${selectedExam.title} (Soal No. ${currentIdx + 1})`
       );
       return;
     }
     if (phase === 'finished' && selectedExam) {
-      onActivityChange(`Hasil Ujian: ${selectedExam.subject} — ${selectedExam.title}`);
+      onActivityChange(`Hasil ${prefix}: ${selectedExam.subject} — ${selectedExam.title}`);
     }
-  }, [phase, selectedExam, currentIdx, onActivityChange]);
+  }, [phase, selectedExam, currentIdx, onActivityChange, isRemedialMode]);
 
   if (!student) {
     return (
@@ -1033,16 +1074,24 @@ export function StudentExamRunner({
   if (phase === 'list') {
     return (
       <div className={pageCls}>
-        <div className="bg-gradient-to-r from-emerald-800 via-emerald-900 to-teal-950 text-white p-5 sm:p-6 rounded-2xl shadow-md flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+        <div
+          className={`${
+            isRemedialMode
+              ? 'bg-gradient-to-r from-rose-900 via-slate-900 to-emerald-950'
+              : 'bg-gradient-to-r from-emerald-800 via-emerald-900 to-teal-950'
+          } text-white p-5 sm:p-6 rounded-2xl shadow-md flex flex-col sm:flex-row sm:items-center justify-between gap-4`}
+        >
           <div>
             <span className="px-2.5 py-0.5 rounded-md bg-amber-400 text-emerald-950 text-[11px] font-extrabold uppercase">
-              Portal Ujian Online Siswa
+              {isRemedialMode ? 'Portal Ujian Remedial Siswa' : 'Portal Ujian Online Siswa'}
             </span>
             <h2 className="text-xl font-black mt-1.5">
-              Daftar Ujian — {student.name} ({student.classId})
+              {isRemedialMode ? 'Daftar Ujian Remedial' : 'Daftar Ujian'} — {student.name} ({student.classId})
             </h2>
             <p className="text-xs text-emerald-100/80">
-              Pilih jadwal ujian aktif di bawah ini. Jawaban tersimpan otomatis &amp; aman meski koneksi terputus sementara.
+              {isRemedialMode
+                ? 'Ujian remedial aktif yang dibuka oleh Admin sekolah. Jawaban tersimpan otomatis & aman.'
+                : 'Pilih jadwal ujian aktif di bawah ini. Jawaban tersimpan otomatis & aman meski koneksi terputus sementara.'}
             </p>
           </div>
           <button
@@ -1058,9 +1107,13 @@ export function StudentExamRunner({
         {availableExams.length === 0 ? (
           <div className={`p-10 rounded-2xl border text-center space-y-2 ${cardBg}`}>
             <Clock className="w-10 h-10 text-slate-400 mx-auto" />
-            <p className="text-sm font-bold">Belum Ada Jadwal Ujian Tersedia</p>
+            <p className="text-sm font-bold">
+              {isRemedialMode ? 'Belum Ada Jadwal Ujian Remedial Aktif' : 'Belum Ada Jadwal Ujian Tersedia'}
+            </p>
             <p className="text-xs text-slate-400">
-              Saat guru mengaktifkan ujian untuk kelas {student.classId}, jadwal akan muncul otomatis di sini.
+              {isRemedialMode
+                ? `Saat admin mengaktifkan ujian remedial untuk kelas ${student.classId}, jadwal akan muncul otomatis di sini.`
+                : `Saat guru mengaktifkan ujian untuk kelas ${student.classId}, jadwal akan muncul otomatis di sini.`}
             </p>
           </div>
         ) : (
@@ -1068,6 +1121,14 @@ export function StudentExamRunner({
             {availableExams.map((ex) => {
               const att = attempts.find((a) => a.id === `exa-${ex.id}__${student.id}`);
               const status = att?.status;
+              const schedWin =
+                isRemedialMode && !ex.isFlexibleSchedule
+                  ? getExamScheduleWindowStatus(ex)
+                  : { isWithinWindow: true, state: 'flexible' as const };
+              const canEnterNow =
+                status === 'sedang_mengerjakan' ||
+                status === 'terkunci' ||
+                schedWin.isWithinWindow;
 
               return (
                 <div
@@ -1088,7 +1149,11 @@ export function StudentExamRunner({
                             : status === 'sedang_mengerjakan'
                             ? 'bg-amber-500/15 text-amber-500'
                             : ex.status === 'aktif'
-                            ? 'bg-emerald-500/15 text-emerald-500'
+                            ? schedWin.state === 'upcoming'
+                              ? 'bg-amber-500/15 text-amber-500'
+                              : schedWin.state === 'ended'
+                              ? 'bg-slate-500/15 text-slate-400'
+                              : 'bg-emerald-500/15 text-emerald-500'
                             : 'bg-slate-500/15 text-slate-400'
                         }`}
                       >
@@ -1099,7 +1164,11 @@ export function StudentExamRunner({
                           : status === 'sedang_mengerjakan'
                           ? 'Sedang Dikerjakan'
                           : ex.status === 'aktif'
-                          ? 'Siap Dikerjakan'
+                          ? schedWin.state === 'upcoming'
+                            ? 'Belum Masuk Jadwal'
+                            : schedWin.state === 'ended'
+                            ? 'Jadwal Berakhir'
+                            : 'Siap Dikerjakan'
                           : 'Ditutup'}
                       </span>
                     </div>
@@ -1108,11 +1177,22 @@ export function StudentExamRunner({
                     <div className="text-xs text-slate-400 space-y-0.5">
                       <p>
                         Jumlah Soal: <strong>{ex.questionIds.length}</strong> · Durasi:{' '}
-                        <strong>{ex.durationMinutes} Menit</strong>
+                        <strong>
+                          {ex.isUntimedDuration
+                            ? 'Bebas Waktu (Tanpa Timer)'
+                            : `${ex.durationMinutes} Menit`}
+                        </strong>
                       </p>
                       <p>
-                        Jadwal: {ex.scheduledStart.replace('T', ' ')} s/d{' '}
-                        {ex.scheduledEnd.replace('T', ' ')}
+                        Jadwal:{' '}
+                        {ex.isFlexibleSchedule ? (
+                          <strong className="text-emerald-500">Bebas Kapan Saja</strong>
+                        ) : (
+                          <>
+                            {ex.scheduledStart.replace('T', ' ')} s/d{' '}
+                            {ex.scheduledEnd.replace('T', ' ')}
+                          </>
+                        )}
                       </p>
                       {status === 'selesai' && att && (
                         <p className="font-bold text-emerald-500 pt-1">
@@ -1140,6 +1220,12 @@ export function StudentExamRunner({
                     ) : ex.status === 'selesai' ? (
                       <span className="text-xs font-bold text-slate-400">
                         Jadwal ujian telah ditutup oleh guru.
+                      </span>
+                    ) : !canEnterNow ? (
+                      <span className="text-xs font-bold text-amber-500">
+                        {schedWin.state === 'upcoming'
+                          ? `Dibuka pada ${ex.scheduledStart.replace('T', ' ')}`
+                          : `Batas waktu berakhir pada ${ex.scheduledEnd.replace('T', ' ')}`}
                       </span>
                     ) : (
                       <button
@@ -1195,7 +1281,9 @@ export function StudentExamRunner({
         <div className="grid grid-cols-3 gap-2.5 text-center text-xs">
           <div className="p-3 rounded-xl border border-slate-500/20">
             <span className="text-slate-400 block text-[10px] font-bold uppercase">Durasi</span>
-            <p className="font-black text-base">{selectedExam.durationMinutes} mnt</p>
+            <p className="font-black text-base">
+              {selectedExam.isUntimedDuration ? 'Bebas' : `${selectedExam.durationMinutes} mnt`}
+            </p>
           </div>
           <div className="p-3 rounded-xl border border-slate-500/20">
             <span className="text-slate-400 block text-[10px] font-bold uppercase">Jumlah Soal</span>
@@ -1351,11 +1439,27 @@ export function StudentExamRunner({
             <span className="text-[11px] font-bold uppercase text-emerald-500">
               Nilai Sementara / Akhir
             </span>
-            <p className="text-3xl font-black text-emerald-500">{graded.finalGradePercent}</p>
+            <p className="text-3xl font-black text-emerald-500 tabular-nums">{graded.finalGradePercent}</p>
             <p className="text-xs opacity-80">
               Skor: {graded.totalScore} / {graded.maxPossibleScore}
               {hasEssay ? ' · (Soal Esai menunggu koreksi manual guru)' : ''}
             </p>
+            {isRemedialMode && typeof selectedExam.remedialPassingGrade === 'number' && (
+              <p className="text-xs font-bold pt-1">
+                Batas Lulus Remedial ({selectedExam.remedialPassingGrade}):{' '}
+                <span
+                  className={
+                    graded.finalGradePercent >= selectedExam.remedialPassingGrade
+                      ? 'text-emerald-500'
+                      : 'text-rose-500'
+                  }
+                >
+                  {graded.finalGradePercent >= selectedExam.remedialPassingGrade
+                    ? 'LULUS REMEDIAL'
+                    : 'BELUM MEMENUHI KKM'}
+                </span>
+              </p>
+            )}
           </div>
         ) : (
           <div className="p-4 rounded-2xl border border-slate-500/20 text-xs text-slate-400">
@@ -1525,16 +1629,22 @@ export function StudentExamRunner({
             {isDark ? <Sun className="w-4 h-4 text-amber-300" /> : <Moon className="w-4 h-4" />}
           </button>
 
-          {/* Countdown Timer */}
+          {/* Countdown Timer or Untimed Pill */}
           <div
             className={`px-3.5 py-1.5 rounded-xl font-mono text-sm font-black flex items-center gap-1.5 ${
-              remainingSeconds <= 300
+              selectedExam?.isUntimedDuration
+                ? 'bg-emerald-900 text-emerald-200'
+                : remainingSeconds <= 300
                 ? 'bg-rose-600 text-white animate-pulse'
                 : 'bg-slate-900 text-amber-300'
             }`}
           >
             <Clock className="w-4 h-4" />
-            <span>{formatCountdown(remainingSeconds)}</span>
+            <span>
+              {selectedExam?.isUntimedDuration
+                ? 'Bebas Waktu'
+                : formatCountdown(remainingSeconds)}
+            </span>
           </div>
 
           <button

@@ -72,17 +72,28 @@ export function ExamPortalView({
   onSaveStudentPortalConfig,
   onStudentActivityChange,
 }: ExamPortalViewProps) {
+  const regularExams = React.useMemo(
+    () => exams.filter((ex) => ex.examCategory !== 'remedial'),
+    [exams]
+  );
+
+  const regularQuestions = React.useMemo(
+    () => questions.filter((q) => q.questionCategory !== 'remedial'),
+    [questions]
+  );
+
   if (currentUser.role === 'siswa') {
     const student = students.find((s) => s.id === currentUser.studentId) || null;
     return (
       <StudentExamRunner
         currentUser={currentUser}
         student={student}
-        exams={exams}
+        exams={regularExams}
         examSubjects={examSubjects}
         schoolClasses={schoolClasses}
         questions={questions}
         attempts={attempts}
+        examCategory="reguler"
         onSaveAttempt={onSaveAttempt}
         onActivityChange={onStudentActivityChange}
       />
@@ -99,8 +110,8 @@ export function ExamPortalView({
       schoolClasses={schoolClasses}
       studentAccounts={studentAccounts}
       studentPortalConfig={studentPortalConfig}
-      questions={questions}
-      exams={exams}
+      questions={regularQuestions}
+      exams={regularExams}
       attempts={attempts}
       students={students}
       availableClasses={availableClasses}

@@ -44,6 +44,11 @@ export const STUDENT_MENU_OPTIONS: AdminMenuOption[] = [
     label: 'Data Remedial & Pelanggaran (Per Mapel)',
     description: 'Lihat nilai remedial, batas nilai lulus, status, dan pelanggaran pribadi per mata pelajaran.',
   },
+  {
+    id: 'ujian_remedial',
+    label: 'Ujian Remedial Siswa',
+    description: 'Mengerjakan ujian remedial online (hanya aktif jika diaktifkan oleh Admin).',
+  },
 ];
 
 export const DEFAULT_STUDENT_MENUS: string[] = [
@@ -152,6 +157,11 @@ export const TOGGLEABLE_ADMIN_MENUS: AdminMenuOption[] = [
     description: 'Lihat dan input peringkat kelas serta peringkat angkatan Ujian Semester.',
   },
   {
+    id: 'ujian_remedial',
+    label: 'Ujian Remedial (Kelola, Auto-Soal & Pantau)',
+    description: 'Kelola ujian remedial, sinkronkan soal otomatis dari mapel, aktifkan akses siswa, dan pantau hasil.',
+  },
+  {
     id: 'database',
     label: 'Database & Upload Bersama',
     description: 'Akses upload bersama & cadangan Excel.',
@@ -165,6 +175,7 @@ export const DEFAULT_REGULAR_ADMIN_MENUS: string[] = [
   'rekap',
   'ujian_soal',
   'ujian_pantau',
+  'ujian_remedial',
 ];
 
 export const DEFAULT_WALAS_MENUS: string[] = [
@@ -174,6 +185,7 @@ export const DEFAULT_WALAS_MENUS: string[] = [
   'rekap',
   'ujian_soal',
   'ujian_pantau',
+  'ujian_remedial',
 ];
 
 export const SUPER_ADMIN_ONLY_MENUS = new Set<string>([
@@ -235,6 +247,7 @@ export const DEFAULT_TEACHER_PORTAL_MENUS: string[] = [
   'pengumuman',
   'ujian_soal',
   'ujian_pantau',
+  'ujian_remedial',
 ];
 
 export function getUserAllowedMenus(
@@ -297,10 +310,16 @@ export function getUserAllowedMenus(
 
     if (!isApprovedAdmin) {
       if (Array.isArray(teacherAccount?.allowedMenus)) {
-        const guruMenus = teacherAccount.allowedMenus.filter((id) => GURU_MENU_IDS.has(id));
-        return new Set(guruMenus.length > 0 ? guruMenus : DEFAULT_TEACHER_GURU_MENUS);
+        const guruMenus = teacherAccount.allowedMenus.filter(
+          (id) => GURU_MENU_IDS.has(id) || id === 'ujian_soal' || id === 'ujian_remedial'
+        );
+        return new Set(
+          guruMenus.length > 0
+            ? guruMenus
+            : [...DEFAULT_TEACHER_GURU_MENUS, 'ujian_soal', 'ujian_remedial']
+        );
       }
-      return new Set(DEFAULT_TEACHER_GURU_MENUS);
+      return new Set([...DEFAULT_TEACHER_GURU_MENUS, 'ujian_soal', 'ujian_remedial']);
     }
 
     const filtered = configuredPool.filter(
@@ -368,6 +387,7 @@ export const ALL_SIDEBAR_MENU_META: SidebarMenuMeta[] = [
   { id: 'ujian_soal', label: 'Guru & Bank Soal', group: 'Admin' },
   { id: 'ujian_pantau', label: 'Pemantauan Ujian', group: 'Admin' },
   { id: 'ujian_rekap', label: 'Rekap Hasil Jawaban', group: 'Admin' },
+  { id: 'ujian_remedial', label: 'Ujian Remedial', group: 'Admin' },
   { id: 'ranking_semester', label: 'Cek & Input Ranking Semester', group: 'Admin' },
   { id: 'sync', label: 'Sinkronisasi API Pusat', group: 'Super Admin' },
   { id: 'student_admin', label: 'Pengaturan Akun Siswa', group: 'Admin' },

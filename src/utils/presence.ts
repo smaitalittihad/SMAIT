@@ -30,6 +30,7 @@ export const TAB_DISPLAY_LABELS: Record<string, string> = {
   ujian_soal: 'Guru & Bank Soal',
   ujian_pantau: 'Pemantauan Ujian & Skor Live',
   ujian_rekap: 'Rekap Hasil Jawaban Ujian',
+  ujian_remedial: 'Ujian Remedial',
   pengaturan_ujian: 'Pengaturan Ujian (Pusat)',
   ranking_semester: 'Cek Ranking Semester',
   sync: 'Sinkronisasi API Pusat',

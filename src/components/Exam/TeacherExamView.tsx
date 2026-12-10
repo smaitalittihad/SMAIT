@@ -20,12 +20,15 @@ import {
   getUserAllowedMenus,
 } from '../../utils/permissions';
 import {
+  doesQuestionMatchExamTarget,
   extractExamGradeLevel,
   formatSubjectTargetSummary,
   generateExamToken,
   getAvailableGradeLevels,
+  getQuestionCategory,
   resolveSubjectEffectiveClassIds,
 } from './examUtils';
+import { resolveTeacherAssignedSubjects } from '../../utils/subjectAttendance';
 import { QuestionBankTab } from './QuestionBankTab';
 import { ExamMonitorTab } from './ExamMonitorTab';
 import { SubjectManagerTab } from './SubjectManagerTab';
@@ -126,8 +129,13 @@ export function TeacherExamView({
   const isSuperAdmin = currentUser.role === 'super_admin';
   const myAllowedMenus = useMemo(() => getUserAllowedMenus(currentUser), [currentUser]);
   const canTeacherViewSchedule = isSuperAdmin || myAllowedMenus.has('ujian');
-  const canTeacherManageQuestions = isSuperAdmin || myAllowedMenus.has('ujian_soal');
-  const canTeacherMonitor = isSuperAdmin || myAllowedMenus.has('ujian_pantau');
+  const canTeacherManageQuestions =
+    isSuperAdmin || myAllowedMenus.has('ujian_soal') || initialSection === 'ujian_soal';
+  const canTeacherMonitor =
+    isSuperAdmin ||
+    myAllowedMenus.has('ujian_pantau') ||
+    initialSection === 'ujian_pantau' ||
+    initialSection === 'ujian_rekap';
 
   const sectionToTab = (
     sec: 'ujian' | 'ujian_soal' | 'ujian_pantau' | 'ujian_rekap' | 'pengaturan_ujian'
@@ -160,23 +168,71 @@ export function TeacherExamView({
     [availableClasses, schoolClasses]
   );
 
-  const assignedSubjects = useMemo(
-    () =>
-      isSuperAdmin
-        ? examSubjects
-        : examSubjects.filter((s) => s.teacherUserIds.includes(currentUser.id)),
-    [examSubjects, isSuperAdmin, currentUser.id]
+  const regularQuestions = useMemo(
+    () => questions.filter((q) => getQuestionCategory(q) === 'reguler'),
+    [questions]
   );
 
-  const assignedSubjectNames = useMemo(
-    () => assignedSubjects.map((s) => s.name),
-    [assignedSubjects]
+  const currentTeacher = useMemo(
+    () =>
+      currentUser.teacherId
+        ? teachers.find((t) => t.id === currentUser.teacherId) || null
+        : null,
+    [teachers, currentUser.teacherId]
   );
+
+  const assignedSubjectNames = useMemo(() => {
+    if (isSuperAdmin) {
+      return examSubjects.map((s) => s.name).filter(Boolean);
+    }
+    const set = new Map<string, string>();
+    const addName = (raw?: string) => {
+      const clean = (raw || '').trim();
+      if (!clean) return;
+      const key = clean.toLowerCase();
+      if (!set.has(key)) set.set(key, clean);
+    };
+    resolveTeacherAssignedSubjects(currentTeacher, teachers, examSubjects, false).forEach(
+      addName
+    );
+    examSubjects
+      .filter((s) => s.teacherUserIds.includes(currentUser.id))
+      .forEach((s) => addName(s.name));
+    return Array.from(set.values()).sort((a, b) => a.localeCompare(b));
+  }, [isSuperAdmin, currentTeacher, teachers, examSubjects, currentUser.id]);
 
   const assignedSubjectNameSet = useMemo(
     () => new Set(assignedSubjectNames.map((n) => n.trim().toLowerCase())),
     [assignedSubjectNames]
   );
+
+  const assignedSubjects = useMemo(() => {
+    if (isSuperAdmin) return examSubjects;
+    const byNorm = new Map<string, ExamSubject>();
+    examSubjects
+      .filter(
+        (s) =>
+          s.teacherUserIds.includes(currentUser.id) ||
+          assignedSubjectNameSet.has((s.name || '').trim().toLowerCase())
+      )
+      .forEach((s) => {
+        byNorm.set(s.name.trim().toLowerCase(), s);
+      });
+    assignedSubjectNames.forEach((name) => {
+      const k = name.trim().toLowerCase();
+      if (k && !byNorm.has(k)) {
+        byNorm.set(k, {
+          id: `sub-tch-${k}`,
+          code: name.slice(0, 6).toUpperCase(),
+          name,
+          teacherUserIds: [currentUser.id],
+          classIds: [],
+          createdAt: '',
+        });
+      }
+    });
+    return Array.from(byNorm.values()).sort((a, b) => a.name.localeCompare(b.name));
+  }, [examSubjects, isSuperAdmin, currentUser.id, assignedSubjectNameSet, assignedSubjectNames]);
 
   const visibleExams = useMemo(
     () =>
@@ -189,11 +245,11 @@ export function TeacherExamView({
   const visibleQuestions = useMemo(
     () =>
       isSuperAdmin
-        ? questions
-        : questions.filter((q) =>
+        ? regularQuestions
+        : regularQuestions.filter((q) =>
             assignedSubjectNameSet.has((q.subject || '').trim().toLowerCase())
           ),
-    [questions, isSuperAdmin, assignedSubjectNameSet]
+    [regularQuestions, isSuperAdmin, assignedSubjectNameSet]
   );
 
   useEffect(() => {
@@ -322,16 +378,27 @@ export function TeacherExamView({
     if (!isSuperAdmin) return;
     const firstSub = assignedSubjects[0];
     const defaultSubName = firstSub?.name || '';
-    const normDefaultSub = defaultSubName.trim().toLowerCase();
-    const matchingQs = normDefaultSub
-      ? visibleQuestions.filter((q) => (q.subject || '').trim().toLowerCase() === normDefaultSub)
-      : [];
-
     const resolvedClasses = resolveSubjectEffectiveClassIds(
       firstSub,
       availableClasses,
       schoolClasses
     );
+    const matchingQs = defaultSubName.trim()
+      ? visibleQuestions.filter((q) =>
+          doesQuestionMatchExamTarget(
+            q,
+            {
+              subject: defaultSubName,
+              examCategory: 'reguler',
+              targetClassIds: resolvedClasses,
+              targetGradeLevels: firstSub?.gradeLevels || [],
+            },
+            firstSub,
+            availableClasses,
+            schoolClasses
+          )
+        )
+      : [];
 
     setEditingExamId(null);
     setTitle('');
@@ -458,8 +525,10 @@ export function TeacherExamView({
 
   const selectedPointsTotal = useMemo(() => {
     const idSet = new Set(selectedQuestionIds);
-    return questions.filter((q) => idSet.has(q.id)).reduce((acc, q) => acc + (q.points || 0), 0);
-  }, [questions, selectedQuestionIds]);
+    return regularQuestions
+      .filter((q) => idSet.has(q.id))
+      .reduce((acc, q) => acc + (q.points || 0), 0);
+  }, [regularQuestions, selectedQuestionIds]);
 
   const staffTeachers = useMemo(
     () =>
@@ -589,7 +658,7 @@ export function TeacherExamView({
       {isSuperAdmin && effectiveActiveTab === 'mapel' && (
         <SubjectManagerTab
           examSubjects={examSubjects}
-          questions={questions}
+          questions={regularQuestions}
           users={users}
           teachers={teachers}
           availableClasses={availableClasses}
@@ -607,7 +676,7 @@ export function TeacherExamView({
           {!isSuperAdmin && (
             <SubjectManagerTab
               examSubjects={examSubjects}
-              questions={questions}
+              questions={regularQuestions}
               users={users}
               teachers={teachers}
               availableClasses={availableClasses}
@@ -619,9 +688,13 @@ export function TeacherExamView({
             />
           )}
           <QuestionBankTab
-            questions={questions}
+            questions={regularQuestions}
             exams={visibleExams}
             examSubjects={examSubjects}
+            assignedSubjectNames={assignedSubjectNames}
+            questionCategory="reguler"
+            availableClasses={availableClasses}
+            schoolClasses={schoolClasses}
             isSuperAdmin={isSuperAdmin}
             currentUserId={currentUser.id}
             currentUserName={currentUser.name}
@@ -1171,22 +1244,36 @@ export function TeacherExamView({
                         setSubject(nextSub);
                         const matched = examSubjects.find((s) => s.name === nextSub);
                         if (!editingExamId) {
-                          if (matched) {
-                            setTargetGradeLevels([...(matched.gradeLevels || [])]);
-                            setTargetClassIds(
-                              resolveSubjectEffectiveClassIds(
+                          const nextClasses = matched
+                            ? resolveSubjectEffectiveClassIds(
                                 matched,
                                 availableClasses,
                                 schoolClasses
                               )
-                            );
+                            : targetClassIds;
+                          const nextGrades = matched ? [...(matched.gradeLevels || [])] : targetGradeLevels;
+                          if (matched) {
+                            setTargetGradeLevels(nextGrades);
+                            setTargetClassIds(nextClasses);
                             setShowResultToStudent(Boolean(matched.allowStudentSeeScore));
                           }
                           setPickerSubjectFilter(nextSub);
-                          const normNext = nextSub.trim().toLowerCase();
                           setSelectedQuestionIds(
                             visibleQuestions
-                              .filter((q) => (q.subject || '').trim().toLowerCase() === normNext)
+                              .filter((q) =>
+                                doesQuestionMatchExamTarget(
+                                  q,
+                                  {
+                                    subject: nextSub,
+                                    examCategory: 'reguler',
+                                    targetClassIds: nextClasses,
+                                    targetGradeLevels: nextGrades,
+                                  },
+                                  matched,
+                                  availableClasses,
+                                  schoolClasses
+                                )
+                              )
                               .map((q) => q.id)
                           );
                         }

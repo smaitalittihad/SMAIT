@@ -367,9 +367,13 @@ export type ExamQuestionType = 'pg' | 'benar_salah' | 'isian' | 'esai';
 
 export type ExamDifficulty = 'mudah' | 'sedang' | 'sulit';
 
+export type ExamCategory = 'reguler' | 'remedial';
+
 export interface ExamQuestion {
   id: string;
   subject: string;
+  questionCategory?: ExamCategory;
+  targetClassIds?: string[];
   topic?: string;
   difficulty: ExamDifficulty;
   type: ExamQuestionType;
@@ -393,6 +397,12 @@ export interface ExamConfig {
   id: string;
   title: string;
   subject: string;
+  examCategory?: ExamCategory;
+  autoSyncSubjectQuestions?: boolean;
+  isFlexibleSchedule?: boolean;
+  isUntimedDuration?: boolean;
+  eligibleStudentIds?: string[];
+  remedialPassingGrade?: number;
   description?: string;
   instructions?: string;
   targetGradeLevels?: string[];

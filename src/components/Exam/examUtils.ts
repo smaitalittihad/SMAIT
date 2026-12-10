@@ -2,6 +2,7 @@ import * as XLSX from 'xlsx';
 import {
   ExamAttempt,
   ExamAttemptStatus,
+  ExamCategory,
   ExamConfig,
   ExamDifficulty,
   ExamQuestion,
@@ -185,12 +186,34 @@ export function computeRemainingSeconds(
   attempt: ExamAttempt | undefined,
   nowMs: number = Date.now()
 ): number {
+  if (exam.isUntimedDuration) return Number.MAX_SAFE_INTEGER;
   const totalSeconds = (exam.durationMinutes + (attempt?.extraTimeMinutes || 0)) * 60;
   if (!attempt?.startedAt) return totalSeconds;
   const startedMs = Date.parse(attempt.startedAt);
   if (Number.isNaN(startedMs)) return totalSeconds;
   const elapsedSeconds = Math.max(0, Math.floor((nowMs - startedMs) / 1000));
   return Math.max(0, totalSeconds - elapsedSeconds);
+}
+
+export function getExamScheduleWindowStatus(
+  exam: ExamConfig,
+  nowMs: number = Date.now()
+): {
+  isWithinWindow: boolean;
+  state: 'flexible' | 'upcoming' | 'open' | 'ended';
+} {
+  if (exam.isFlexibleSchedule) {
+    return { isWithinWindow: true, state: 'flexible' };
+  }
+  const startMs = exam.scheduledStart ? Date.parse(exam.scheduledStart) : Number.NaN;
+  const endMs = exam.scheduledEnd ? Date.parse(exam.scheduledEnd) : Number.NaN;
+  if (!Number.isNaN(startMs) && nowMs < startMs) {
+    return { isWithinWindow: false, state: 'upcoming' };
+  }
+  if (!Number.isNaN(endMs) && nowMs > endMs) {
+    return { isWithinWindow: false, state: 'ended' };
+  }
+  return { isWithinWindow: true, state: 'open' };
 }
 
 export function formatCountdown(seconds: number): string {
@@ -998,5 +1021,70 @@ export function formatSubjectTargetSummary(
   }
   return `Kelas: ${classIds.join(', ')}`;
 }
+
+export function getQuestionCategory(q: Pick<ExamQuestion, 'questionCategory'>): ExamCategory {
+  return q.questionCategory === 'remedial' ? 'remedial' : 'reguler';
+}
+
+export function getExamCategory(ex: Pick<ExamConfig, 'examCategory'>): ExamCategory {
+  return ex.examCategory === 'remedial' ? 'remedial' : 'reguler';
+}
+
+export function resolveExamEffectiveClassIds(
+  exam: Pick<ExamConfig, 'targetClassIds' | 'targetGradeLevels'>,
+  subjectObj: ExamSubject | undefined,
+  availableClasses: string[],
+  schoolClasses: SchoolClass[] = []
+): string[] {
+  const exLevels = (exam.targetGradeLevels || []).map((g) => g.trim().toUpperCase()).filter(Boolean);
+  const exClasses = (exam.targetClassIds || []).filter(Boolean);
+  if (exLevels.length > 0 || exClasses.length > 0) {
+    const byLevel =
+      exLevels.length > 0
+        ? availableClasses.filter((cls) => exLevels.includes(extractExamGradeLevel(cls, schoolClasses)))
+        : [];
+    return Array.from(new Set([...byLevel, ...exClasses]));
+  }
+  if (subjectObj) {
+    return resolveSubjectEffectiveClassIds(subjectObj, availableClasses, schoolClasses);
+  }
+  return [];
+}
+
+export function doesQuestionMatchExamTarget(
+  question: ExamQuestion,
+  exam: Pick<ExamConfig, 'subject' | 'examCategory' | 'targetClassIds' | 'targetGradeLevels'>,
+  subjectObj: ExamSubject | undefined,
+  availableClasses: string[],
+  schoolClasses: SchoolClass[] = []
+): boolean {
+  if (getQuestionCategory(question) !== getExamCategory(exam)) {
+    return false;
+  }
+  const qSub = (question.subject || '').trim().toLowerCase();
+  const exSub = (exam.subject || '').trim().toLowerCase();
+  if (!qSub || qSub !== exSub) {
+    return false;
+  }
+  const qClasses = (question.targetClassIds || []).filter(Boolean);
+  if (qClasses.length === 0) {
+    return true;
+  }
+  const exEffectiveClasses = resolveExamEffectiveClassIds(
+    exam,
+    subjectObj,
+    availableClasses,
+    schoolClasses
+  );
+  if (exEffectiveClasses.length === 0) {
+    if (subjectObj) {
+      return qClasses.some((cls) => doesClassMatchExamSubject(cls, subjectObj, schoolClasses));
+    }
+    return true;
+  }
+  const exSet = new Set(exEffectiveClasses);
+  return qClasses.some((cls) => exSet.has(cls));
+}
+
 
 

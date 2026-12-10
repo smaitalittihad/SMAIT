@@ -49,7 +49,9 @@ interface StudentDashboardViewProps {
   schoolClasses?: SchoolClass[];
   remedialRecords?: RemedialRecord[];
   remedialConfig?: RemedialConfig;
+  activeRemedialExamsCount?: number;
   onOpenExam?: () => void;
+  onOpenRemedialExam?: () => void;
   onOpenRanking?: () => void;
   onOpenSubjectRecap?: () => void;
   onOpenProfile?: () => void;
@@ -68,7 +70,9 @@ export function StudentDashboardView({
   schoolClasses = [],
   remedialRecords = [],
   remedialConfig = { defaultPassingGrade: 75, subjectPassingGrades: {} },
+  activeRemedialExamsCount = 0,
   onOpenExam,
+  onOpenRemedialExam,
   onOpenRanking,
   onOpenSubjectRecap,
   onOpenProfile,
@@ -80,6 +84,7 @@ export function StudentDashboardView({
     [currentUser, portalConfig, studentAccount]
   );
   const canOpenExam = allowedMenus.has('ujian') && Boolean(onOpenExam);
+  const canOpenRemedialExam = allowedMenus.has('ujian_remedial') && Boolean(onOpenRemedialExam);
   const canOpenRanking = allowedMenus.has('ranking_semester');
   const canOpenSubjectRecap = allowedMenus.has('rekap_mapel') && Boolean(onOpenSubjectRecap);
   const canOpenProfile = allowedMenus.has('profil_siswa') && Boolean(onOpenProfile);
@@ -235,6 +240,20 @@ export function StudentDashboardView({
               className="px-4 py-2.5 rounded-xl bg-amber-400 hover:bg-amber-300 text-emerald-950 text-xs font-black shadow-md transition cursor-pointer shrink-0"
             >
               Buka Ujian Online
+            </button>
+          )}
+          {canOpenRemedialExam && onOpenRemedialExam && (
+            <button
+              type="button"
+              onClick={onOpenRemedialExam}
+              className="inline-flex items-center justify-center gap-1.5 px-4 py-2.5 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-black shadow-md transition cursor-pointer shrink-0"
+            >
+              <span>Buka Ujian Remedial</span>
+              {activeRemedialExamsCount > 0 && (
+                <span className="px-1.5 py-0.5 rounded bg-white text-rose-700 text-[10px] font-extrabold tabular-nums">
+                  {activeRemedialExamsCount}
+                </span>
+              )}
             </button>
           )}
           <div className="bg-white/10 border border-white/15 rounded-xl px-4 py-2.5 text-xs space-y-1">

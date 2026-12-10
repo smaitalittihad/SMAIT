@@ -170,7 +170,13 @@ export function StudentAccountManagerView({
         ? allIds
         : []
       : enabled
-      ? Array.from(new Set([...DEFAULT_STUDENT_MENUS, ...(hasMapelCurrently ? ['rekap_mapel'] : [])]))
+      ? Array.from(
+          new Set([
+            ...DEFAULT_STUDENT_MENUS,
+            'ujian_remedial',
+            ...(hasMapelCurrently ? ['rekap_mapel'] : []),
+          ])
+        )
       : hasMapelCurrently
       ? ['rekap_mapel']
       : [];
