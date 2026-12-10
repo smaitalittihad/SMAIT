@@ -282,6 +282,7 @@ export interface StudentAccountRecord {
 export interface StudentPortalConfig {
   editableFields: StudentEditableField[];
   allowedStudentMenus?: string[]; // menus enabled for all siswa by admin/super_admin
+  remedialMenuConfigured?: boolean;
   adminNotificationsEnabled?: boolean;
   activityRecordingEnabled?: boolean;
   studentMonitoringEnabled?: boolean;
@@ -530,3 +531,31 @@ export interface SemesterRankRecord {
   updatedBy: string;
   updatedByRole?: UserRole;
 }
+
+export type RemedialInputMethod = 'manual' | 'excel' | 'json';
+
+export interface RemedialRecord {
+  id: string;
+  no?: number | string;
+  studentId?: string;
+  studentNis?: string;
+  studentName: string;
+  classId?: string;
+  subject: string;
+  score: number;
+  violation: string;
+  notes?: string;
+  inputMethod: RemedialInputMethod;
+  createdBy: string;
+  createdByUserId?: string;
+  createdAt: string;
+  updatedAt?: string;
+}
+
+export interface RemedialConfig {
+  defaultPassingGrade: number;
+  subjectPassingGrades?: Record<string, number>;
+  updatedAt?: string;
+  updatedBy?: string;
+}
+

@@ -36,6 +36,8 @@ import {
   TeacherAccountRecord,
   TeacherPortalConfig,
   MenuOrderConfig,
+  RemedialRecord,
+  RemedialConfig,
 } from '../types';
 import {
   STUDENTS_XII_1,
@@ -67,9 +69,11 @@ const EXAM_SUB_DOC_PREFIX = 'sub-';
 const RANK_DOC_PREFIX = 'rnk-';
 const TEACHER_DOC_PREFIX = 'tch-';
 const TEACHER_ACC_DOC_PREFIX = 'tchacc-';
+const REM_DOC_PREFIX = 'rem-';
 const STU_PORTAL_CONFIG_DOC_ID = 'student_portal_config';
 const TEACHER_PORTAL_CONFIG_DOC_ID = 'teacher_portal_config';
 const MENU_ORDER_CONFIG_DOC_ID = 'menu_order_config';
+const REMEDIAL_CONFIG_DOC_ID = 'remedial_config';
 
 function toUserDocId(userId: string): string {
   return userId.startsWith(USER_DOC_PREFIX) ? userId : `${USER_DOC_PREFIX}${userId}`;
@@ -147,6 +151,13 @@ function toTeacherAccountDocId(teacherId: string): string {
   return safe.startsWith(TEACHER_ACC_DOC_PREFIX)
     ? safe.slice(0, 124)
     : `${TEACHER_ACC_DOC_PREFIX}${safe}`.slice(0, 124);
+}
+
+function toRemedialDocId(id: string): string {
+  const safe = id.replace(/[^a-zA-Z0-9_-]/g, '_');
+  return safe.startsWith(REM_DOC_PREFIX)
+    ? safe.slice(0, 124)
+    : `${REM_DOC_PREFIX}${safe}`.slice(0, 124);
 }
 
 function stripUndefined<T>(obj: T): T {
@@ -903,6 +914,73 @@ export const FirestoreService = {
       },
       (error) => {
         handleFirestoreError(error, OperationType.LIST, COLLECTIONS.SETTINGS);
+      }
+    );
+  },
+
+  /**
+   * Real-time listener for remedial & violation records (settings/rem-*)
+   */
+  subscribeRemedialRecords(callback: (records: RemedialRecord[]) => void): () => void {
+    const colRef = collection(db, COLLECTIONS.SETTINGS);
+    return onSnapshot(
+      colRef,
+      (snapshot) => {
+        const items: RemedialRecord[] = [];
+        snapshot.forEach((d) => {
+          if (d.id.startsWith(REM_DOC_PREFIX)) {
+            const raw = d.data() as RemedialRecord & { _kind?: string };
+            const { _kind, ...remObj } = raw;
+            void _kind;
+            items.push({
+              ...remObj,
+              id: remObj.id || d.id.slice(REM_DOC_PREFIX.length),
+              score: typeof remObj.score === 'number' ? remObj.score : Number(remObj.score || 0),
+              violation: remObj.violation ?? '-',
+            });
+          }
+        });
+        items.sort((a, b) => (b.updatedAt || b.createdAt || '').localeCompare(a.updatedAt || a.createdAt || ''));
+        callback(items);
+      },
+      (error) => {
+        handleFirestoreError(error, OperationType.LIST, COLLECTIONS.SETTINGS);
+      }
+    );
+  },
+
+  /**
+   * Real-time listener for remedial passing grade configuration (settings/remedial_config)
+   */
+  subscribeRemedialConfig(callback: (config: RemedialConfig) => void): () => void {
+    const docRef = doc(db, COLLECTIONS.SETTINGS, REMEDIAL_CONFIG_DOC_ID);
+    return onSnapshot(
+      docRef,
+      (snapshot) => {
+        if (snapshot.exists()) {
+          const data = snapshot.data() as RemedialConfig & { _kind?: string };
+          callback({
+            defaultPassingGrade:
+              typeof data.defaultPassingGrade === 'number' && !Number.isNaN(data.defaultPassingGrade)
+                ? data.defaultPassingGrade
+                : 75,
+            subjectPassingGrades:
+              data.subjectPassingGrades && typeof data.subjectPassingGrades === 'object'
+                ? data.subjectPassingGrades
+                : {},
+            updatedAt: data.updatedAt,
+            updatedBy: data.updatedBy,
+          });
+        } else {
+          callback({ defaultPassingGrade: 75, subjectPassingGrades: {} });
+        }
+      },
+      (error) => {
+        handleFirestoreError(
+          error,
+          OperationType.GET,
+          `${COLLECTIONS.SETTINGS}/${REMEDIAL_CONFIG_DOC_ID}`
+        );
       }
     );
   },
@@ -2087,6 +2165,86 @@ export const FirestoreService = {
       await deleteDoc(doc(db, COLLECTIONS.SETTINGS, docId));
     } catch (error) {
       handleFirestoreError(error, OperationType.DELETE, `${COLLECTIONS.SETTINGS}/${docId}`);
+    }
+  },
+
+  /**
+   * Save or update a single remedial record
+   */
+  async saveRemedialRecord(record: RemedialRecord): Promise<void> {
+    const docId = toRemedialDocId(record.id);
+    try {
+      await setDoc(
+        doc(db, COLLECTIONS.SETTINGS, docId),
+        stripUndefined({ ...record, _kind: 'remedial_record' })
+      );
+    } catch (error) {
+      handleFirestoreError(error, OperationType.WRITE, `${COLLECTIONS.SETTINGS}/${docId}`);
+    }
+  },
+
+  /**
+   * Batch save or update remedial records (from Excel, JSON, or multi-row manual input)
+   */
+  async batchSaveRemedialRecords(records: RemedialRecord[]): Promise<void> {
+    try {
+      if (records.length === 0) return;
+      await commitBatchedWrites(
+        records.map((rec) => ({
+          type: 'set',
+          ref: doc(db, COLLECTIONS.SETTINGS, toRemedialDocId(rec.id)),
+          data: { ...rec, _kind: 'remedial_record' },
+        }))
+      );
+    } catch (error) {
+      handleFirestoreError(error, OperationType.WRITE, COLLECTIONS.SETTINGS);
+    }
+  },
+
+  /**
+   * Delete a single remedial record
+   */
+  async deleteRemedialRecord(id: string): Promise<void> {
+    const docId = toRemedialDocId(id);
+    try {
+      await deleteDoc(doc(db, COLLECTIONS.SETTINGS, docId));
+    } catch (error) {
+      handleFirestoreError(error, OperationType.DELETE, `${COLLECTIONS.SETTINGS}/${docId}`);
+    }
+  },
+
+  /**
+   * Bulk delete selected remedial records
+   */
+  async deleteRemedialRecordsBulk(ids: string[]): Promise<void> {
+    try {
+      if (ids.length === 0) return;
+      await commitBatchedWrites(
+        ids.map((id) => ({
+          type: 'delete',
+          ref: doc(db, COLLECTIONS.SETTINGS, toRemedialDocId(id)),
+        }))
+      );
+    } catch (error) {
+      handleFirestoreError(error, OperationType.DELETE, COLLECTIONS.SETTINGS);
+    }
+  },
+
+  /**
+   * Save remedial passing grade threshold configuration (Admin / Super Admin)
+   */
+  async saveRemedialConfig(config: RemedialConfig): Promise<void> {
+    try {
+      await setDoc(
+        doc(db, COLLECTIONS.SETTINGS, REMEDIAL_CONFIG_DOC_ID),
+        stripUndefined({ ...config, _kind: 'remedial_config' })
+      );
+    } catch (error) {
+      handleFirestoreError(
+        error,
+        OperationType.WRITE,
+        `${COLLECTIONS.SETTINGS}/${REMEDIAL_CONFIG_DOC_ID}`
+      );
     }
   },
 

@@ -1,5 +1,12 @@
 import React, { useMemo, useState } from 'react';
-import { AttendanceRecord, ExamSubject, Student, Teacher } from '../../types';
+import {
+  AttendanceRecord,
+  ExamSubject,
+  RemedialConfig,
+  RemedialRecord,
+  Student,
+  Teacher,
+} from '../../types';
 import {
   MONTH_NAMES_ID,
   computeStudentMonthMatrix,
@@ -11,6 +18,11 @@ import {
   toSubjectCategoryId,
 } from '../../utils/subjectAttendance';
 import {
+  getPassingGradeForSubject,
+  groupStudentRemedialBySubject,
+  hasRemedialViolation,
+} from '../../utils/remedial';
+import {
   BookMarked,
   ChevronRight,
   ArrowLeft,
@@ -20,6 +32,8 @@ import {
   CheckCircle2,
   AlertCircle,
   Clock,
+  ClipboardList,
+  AlertTriangle,
 } from 'lucide-react';
 
 interface StudentSubjectRecapViewProps {
@@ -27,6 +41,8 @@ interface StudentSubjectRecapViewProps {
   subjectRecords: AttendanceRecord[];
   teachers?: Teacher[];
   examSubjects?: ExamSubject[];
+  remedialRecords?: RemedialRecord[];
+  remedialConfig?: RemedialConfig;
 }
 
 export function StudentSubjectRecapView({
@@ -34,6 +50,8 @@ export function StudentSubjectRecapView({
   subjectRecords,
   teachers = [],
   examSubjects = [],
+  remedialRecords = [],
+  remedialConfig = { defaultPassingGrade: 75, subjectPassingGrades: {} },
 }: StudentSubjectRecapViewProps) {
   const now = new Date();
   const [selectedSubject, setSelectedSubject] = useState<string | null>(null);
@@ -49,6 +67,11 @@ export function StudentSubjectRecapView({
       (r) => r.studentId === student.id && isSubjectAttendanceCategoryId(r.categoryId)
     );
   }, [subjectRecords, student]);
+
+  const remedialBySubjectKey = useMemo(() => {
+    const groups = groupStudentRemedialBySubject(remedialRecords, student, remedialConfig);
+    return new Map(groups.map((g) => [g.subjectKey, g]));
+  }, [remedialRecords, student, remedialConfig]);
 
   // Distinct subject names available for this student
   const availableSubjects = useMemo(() => {
@@ -67,6 +90,8 @@ export function StudentSubjectRecapView({
       addSubject(r.categoryName || fallback);
     });
 
+    remedialBySubjectKey.forEach((g) => addSubject(g.subjectName));
+
     if (student) {
       examSubjects.forEach((es) => {
         if (!es.classIds || es.classIds.length === 0 || es.classIds.includes(student.classId)) {
@@ -80,7 +105,7 @@ export function StudentSubjectRecapView({
       .forEach((t) => (t.subjects || []).forEach((s) => addSubject(s)));
 
     return Array.from(map.values()).sort((a, b) => a.localeCompare(b));
-  }, [mySubjectRecords, examSubjects, teachers, student]);
+  }, [mySubjectRecords, remedialBySubjectKey, examSubjects, teachers, student]);
 
   const filteredSubjectList = useMemo(() => {
     const q = subjectSearch.trim().toLowerCase();
@@ -235,29 +260,45 @@ export function StudentSubjectRecapView({
             </div>
           ) : (
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
-              {filteredSubjectList.map((subjectName) => (
-                <button
-                  key={subjectName}
-                  type="button"
-                  onClick={() => setSelectedSubject(subjectName)}
-                  className="group p-4 rounded-2xl bg-slate-50/70 hover:bg-emerald-50 border border-slate-200 hover:border-emerald-400 text-left transition flex items-center justify-between gap-3 cursor-pointer shadow-2xs"
-                >
-                  <div className="flex items-center gap-3 min-w-0">
-                    <div className="w-10 h-10 rounded-xl bg-emerald-100 text-emerald-800 group-hover:bg-emerald-700 group-hover:text-white flex items-center justify-center shrink-0 transition">
-                      <BookMarked className="w-5 h-5" />
+              {filteredSubjectList.map((subjectName) => {
+                const remGroup = remedialBySubjectKey.get(normalizeSubjectKey(subjectName));
+                return (
+                  <button
+                    key={subjectName}
+                    type="button"
+                    onClick={() => setSelectedSubject(subjectName)}
+                    className="group p-4 rounded-2xl bg-slate-50/70 hover:bg-emerald-50 border border-slate-200 hover:border-emerald-400 text-left transition flex items-center justify-between gap-3 cursor-pointer shadow-2xs"
+                  >
+                    <div className="flex items-center gap-3 min-w-0">
+                      <div className="w-10 h-10 rounded-xl bg-emerald-100 text-emerald-800 group-hover:bg-emerald-700 group-hover:text-white flex items-center justify-center shrink-0 transition">
+                        <BookMarked className="w-5 h-5" />
+                      </div>
+                      <div className="min-w-0">
+                        <p className="text-sm font-extrabold text-slate-900 truncate">
+                          {subjectName}
+                        </p>
+                        <p className="text-[11px] text-slate-500 group-hover:text-emerald-700 truncate">
+                          Tekan untuk lihat rekap presensi
+                        </p>
+                        {remGroup && (
+                          <span
+                            className={`inline-flex mt-1 px-2 py-0.5 rounded text-[10px] font-bold tabular-nums ${
+                              remGroup.remedialCount > 0
+                                ? 'bg-rose-100 text-rose-700'
+                                : 'bg-emerald-100 text-emerald-700'
+                            }`}
+                          >
+                            {remGroup.remedialCount > 0
+                              ? `Remedial (${remGroup.latestScore})`
+                              : `Lulus (${remGroup.latestScore})`}
+                          </span>
+                        )}
+                      </div>
                     </div>
-                    <div className="min-w-0">
-                      <p className="text-sm font-extrabold text-slate-900 truncate">
-                        {subjectName}
-                      </p>
-                      <p className="text-[11px] text-slate-500 group-hover:text-emerald-700 truncate">
-                        Tekan untuk lihat rekap presensi
-                      </p>
-                    </div>
-                  </div>
-                  <ChevronRight className="w-4 h-4 text-slate-400 group-hover:text-emerald-700 shrink-0 transition-transform group-hover:translate-x-0.5" />
-                </button>
-              ))}
+                    <ChevronRight className="w-4 h-4 text-slate-400 group-hover:text-emerald-700 shrink-0 transition-transform group-hover:translate-x-0.5" />
+                  </button>
+                );
+              })}
             </div>
           )}
         </div>
@@ -377,6 +418,83 @@ export function StudentSubjectRecapView({
               <p className="text-xl font-black">{summaryStats.pct}%</p>
             </div>
           </div>
+
+          {/* Remedial & Violation Block for Selected Subject (if any) */}
+          {(() => {
+            const remGroup = remedialBySubjectKey.get(normalizeSubjectKey(selectedSubject));
+            if (!remGroup || remGroup.records.length === 0) return null;
+            return (
+              <div className="bg-white rounded-2xl border border-slate-200/80 shadow-sm overflow-hidden">
+                <div className="px-4 py-3 bg-slate-50 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2 text-xs">
+                  <span className="font-bold text-slate-800 flex items-center gap-1.5">
+                    <ClipboardList className="w-4 h-4 text-rose-600" />
+                    <span>
+                      Data Remedial &amp; Pelanggaran — {selectedSubject}
+                    </span>
+                  </span>
+                  <span className="font-mono text-slate-600 tabular-nums">
+                    Batas Nilai Lulus: <b>{remGroup.passingGrade}</b>
+                  </span>
+                </div>
+                <div className="overflow-x-auto">
+                  <table className="w-full text-xs text-left">
+                    <thead className="bg-slate-50 text-slate-600 font-bold border-b border-slate-200">
+                      <tr>
+                        <th className="p-3 w-12">No</th>
+                        <th className="p-3 text-right">Nilai</th>
+                        <th className="p-3">Status</th>
+                        <th className="p-3">Pelanggaran</th>
+                        <th className="p-3">Catatan</th>
+                        <th className="p-3">Guru</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100 tabular-nums">
+                      {remGroup.records.map((rec, idx) => {
+                        const threshold = getPassingGradeForSubject(rec.subject, remedialConfig);
+                        const isLulus = rec.score >= threshold;
+                        const hasViol = hasRemedialViolation(rec.violation);
+                        return (
+                          <tr key={rec.id} className="hover:bg-slate-50">
+                            <td className="p-3 font-mono text-slate-500">{rec.no ?? idx + 1}</td>
+                            <td className="p-3 text-right font-mono font-extrabold">
+                              <span className={isLulus ? 'text-emerald-700' : 'text-rose-600'}>
+                                {rec.score}
+                              </span>
+                            </td>
+                            <td className="p-3">
+                              <span
+                                className={`px-2 py-0.5 rounded text-[10px] font-bold uppercase ${
+                                  isLulus
+                                    ? 'bg-emerald-100 text-emerald-800'
+                                    : 'bg-rose-100 text-rose-800'
+                                }`}
+                              >
+                                {isLulus ? 'LULUS' : 'REMEDIAL'}
+                              </span>
+                            </td>
+                            <td className="p-3">
+                              {hasViol ? (
+                                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-amber-50 border border-amber-200 text-amber-800 text-[11px] font-medium">
+                                  <AlertTriangle className="w-3 h-3 shrink-0" />
+                                  {rec.violation}
+                                </span>
+                              ) : (
+                                <span className="text-slate-400">-</span>
+                              )}
+                            </td>
+                            <td className="p-3 text-slate-600">{rec.notes || '-'}</td>
+                            <td className="p-3 text-slate-700 font-medium">
+                              {rec.createdBy || '-'}
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            );
+          })()}
 
           {/* Individual 1-Row Monthly Matrix (1-31) */}
           {viewMode === 'monthly' && monthlyComputation && (

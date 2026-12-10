@@ -9,6 +9,7 @@ export const TAB_DISPLAY_LABELS: Record<string, string> = {
   dashboard_guru: 'Dashboard Guru',
   presensi_mapel: 'Presensi Mata Pelajaran',
   rekap_mapel: 'Rekap Presensi Mapel',
+  remedial: 'Remedial & Pelanggaran',
   walas: 'Menu Wali Kelas',
   scanner: 'Pindai QR Code',
   presensi: 'Presensi Harian',

@@ -39,6 +39,11 @@ export const STUDENT_MENU_OPTIONS: AdminMenuOption[] = [
     label: 'Edit Profil & Password Siswa',
     description: 'Edit biodata pribadi siswa (sesuai izin Super Admin) dan ubah password akun.',
   },
+  {
+    id: 'remedial',
+    label: 'Data Remedial & Pelanggaran (Per Mapel)',
+    description: 'Lihat nilai remedial, batas nilai lulus, status, dan pelanggaran pribadi per mata pelajaran.',
+  },
 ];
 
 export const DEFAULT_STUDENT_MENUS: string[] = [
@@ -46,6 +51,7 @@ export const DEFAULT_STUDENT_MENUS: string[] = [
   'ujian',
   'ranking_semester',
   'profil_siswa',
+  'remedial',
 ];
 
 /**
@@ -177,6 +183,7 @@ export const GURU_MENU_IDS = new Set<string>([
   'dashboard_guru',
   'presensi_mapel',
   'rekap_mapel',
+  'remedial',
 ]);
 
 export const GURU_MENU_OPTIONS: AdminMenuOption[] = [
@@ -195,6 +202,11 @@ export const GURU_MENU_OPTIONS: AdminMenuOption[] = [
     label: 'Rekap Presensi Mapel (PDF/XLS)',
     description: 'Rekapan lengkap bulanan 1-31, per-siswa & semester khusus mapel pilihan admin.',
   },
+  {
+    id: 'remedial',
+    label: 'Data Remedial & Pelanggaran',
+    description: 'Input nilai remedial & pelanggaran siswa per mapel (tulis langsung, Excel, atau JSON).',
+  },
 ];
 
 export const TEACHER_PORTAL_MENU_OPTIONS: AdminMenuOption[] = [
@@ -206,6 +218,7 @@ export const DEFAULT_TEACHER_GURU_MENUS: string[] = [
   'dashboard_guru',
   'presensi_mapel',
   'rekap_mapel',
+  'remedial',
 ];
 
 export const DEFAULT_TEACHER_PORTAL_MENUS: string[] = [
@@ -231,12 +244,20 @@ export function getUserAllowedMenus(
   if (user.role === 'siswa') {
     const allowedSet = new Set(STUDENT_MENU_OPTIONS.map((m) => m.id));
     if (Array.isArray(studentAccount?.allowedMenus)) {
-      return new Set(studentAccount.allowedMenus.filter((id) => allowedSet.has(id)));
+      const sSet = new Set(studentAccount.allowedMenus.filter((id) => allowedSet.has(id)));
+      if (studentPortalConfig?.remedialMenuConfigured !== true) {
+        sSet.add('remedial');
+      }
+      return sSet;
     }
     if (Array.isArray(studentPortalConfig?.allowedStudentMenus)) {
-      return new Set(
+      const gSet = new Set(
         studentPortalConfig.allowedStudentMenus.filter((id) => allowedSet.has(id))
       );
+      if (studentPortalConfig.remedialMenuConfigured !== true) {
+        gSet.add('remedial');
+      }
+      return gSet;
     }
     return new Set(DEFAULT_STUDENT_MENUS);
   }
@@ -246,6 +267,7 @@ export function getUserAllowedMenus(
       ...TOGGLEABLE_ADMIN_MENUS.map((m) => m.id),
       'presensi_mapel',
       'rekap_mapel',
+      'remedial',
       'pengaturan_ujian',
       'siswa',
       'guru',
@@ -292,7 +314,11 @@ export function getUserAllowedMenus(
   }
 
   const defaultForRole =
-    user.role === 'walas' ? DEFAULT_WALAS_MENUS : DEFAULT_REGULAR_ADMIN_MENUS;
+    user.role === 'walas'
+      ? DEFAULT_WALAS_MENUS
+      : user.role === 'guru'
+      ? [...DEFAULT_REGULAR_ADMIN_MENUS, 'remedial']
+      : DEFAULT_REGULAR_ADMIN_MENUS;
 
   if (Array.isArray(user.allowedMenus)) {
     const configured = user.allowedMenus.filter(
@@ -316,6 +342,7 @@ export const ALL_SIDEBAR_MENU_META: SidebarMenuMeta[] = [
   { id: 'dashboard_guru', label: 'Dashboard Guru', group: 'Guru' },
   { id: 'presensi_mapel', label: 'Presensi Mata Pelajaran', group: 'Guru' },
   { id: 'rekap_mapel', label: 'Rekap Presensi Mapel', group: 'Guru' },
+  { id: 'remedial', label: 'Remedial & Pelanggaran', group: 'Guru' },
   { id: 'dashboard', label: 'Dashboard & Monitoring', group: 'Admin' },
   { id: 'walas', label: 'Menu Wali Kelas (Walas)', group: 'Admin' },
   { id: 'scanner', label: 'Pindai QR Code', group: 'Admin' },

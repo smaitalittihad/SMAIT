@@ -2,6 +2,8 @@ import React, { useState, useMemo } from 'react';
 import {
   AttendanceRecord,
   AttendanceCategory,
+  RemedialConfig,
+  RemedialRecord,
   SchoolClass,
   SemesterRankRecord,
   Student,
@@ -19,6 +21,10 @@ import { extractGradeLevel } from '../Ranking/SemesterRankingView';
 import { getUserAllowedMenus } from '../../utils/permissions';
 import { hasUploadedPhoto } from '../../utils/imageUtils';
 import {
+  groupStudentRemedialBySubject,
+  hasRemedialViolation,
+} from '../../utils/remedial';
+import {
   GraduationCap,
   Megaphone,
   Sparkles,
@@ -27,6 +33,8 @@ import {
   Calendar,
   Trophy,
   BookMarked,
+  ClipboardList,
+  AlertTriangle,
 } from 'lucide-react';
 
 interface StudentDashboardViewProps {
@@ -39,10 +47,13 @@ interface StudentDashboardViewProps {
   personalAnnouncement?: StudentPersonalAnnouncement | null;
   semesterRanks?: SemesterRankRecord[];
   schoolClasses?: SchoolClass[];
+  remedialRecords?: RemedialRecord[];
+  remedialConfig?: RemedialConfig;
   onOpenExam?: () => void;
   onOpenRanking?: () => void;
   onOpenSubjectRecap?: () => void;
   onOpenProfile?: () => void;
+  onOpenRemedial?: () => void;
 }
 
 export function StudentDashboardView({
@@ -55,10 +66,13 @@ export function StudentDashboardView({
   personalAnnouncement,
   semesterRanks = [],
   schoolClasses = [],
+  remedialRecords = [],
+  remedialConfig = { defaultPassingGrade: 75, subjectPassingGrades: {} },
   onOpenExam,
   onOpenRanking,
   onOpenSubjectRecap,
   onOpenProfile,
+  onOpenRemedial,
 }: StudentDashboardViewProps) {
   const now = new Date();
   const allowedMenus = useMemo(
@@ -69,6 +83,16 @@ export function StudentDashboardView({
   const canOpenRanking = allowedMenus.has('ranking_semester');
   const canOpenSubjectRecap = allowedMenus.has('rekap_mapel') && Boolean(onOpenSubjectRecap);
   const canOpenProfile = allowedMenus.has('profil_siswa') && Boolean(onOpenProfile);
+  const canOpenRemedial = allowedMenus.has('remedial') && Boolean(onOpenRemedial);
+
+  const myRemedialGroups = useMemo(
+    () => groupStudentRemedialBySubject(remedialRecords, student, remedialConfig),
+    [remedialRecords, student, remedialConfig]
+  );
+  const totalRemedialNeeded = useMemo(
+    () => myRemedialGroups.reduce((acc, g) => acc + g.remedialCount, 0),
+    [myRemedialGroups]
+  );
   const [selectedMonth, setSelectedMonth] = useState<number>(now.getMonth() + 1);
   const [selectedYear, setSelectedYear] = useState<number>(now.getFullYear());
   const [selectedCategory, setSelectedCategory] = useState<string>('all');
@@ -189,6 +213,21 @@ export function StudentDashboardView({
               <span>Cek Ranking Semester</span>
             </button>
           )}
+          {canOpenRemedial && onOpenRemedial && (
+            <button
+              type="button"
+              onClick={onOpenRemedial}
+              className="inline-flex items-center justify-center gap-1.5 px-4 py-2.5 rounded-xl bg-white/15 hover:bg-white/25 border border-white/25 text-white text-xs font-black shadow-md transition cursor-pointer shrink-0"
+            >
+              <ClipboardList className="w-4 h-4 text-rose-300" />
+              <span>Data Remedial</span>
+              {totalRemedialNeeded > 0 && (
+                <span className="px-1.5 py-0.5 rounded bg-rose-500 text-white text-[10px] font-bold tabular-nums">
+                  {totalRemedialNeeded}
+                </span>
+              )}
+            </button>
+          )}
           {canOpenExam && onOpenExam && (
             <button
               type="button"
@@ -272,6 +311,94 @@ export function StudentDashboardView({
           </div>
         );
       })()}
+
+      {/* Per-Subject Remedial & Violations Quick Card */}
+      {allowedMenus.has('remedial') && myRemedialGroups.length > 0 && (
+        <div className="bg-white p-5 rounded-2xl border border-slate-200 shadow-xs space-y-3.5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <div className="inline-flex items-center gap-1.5 text-xs font-extrabold text-slate-800 uppercase tracking-wider">
+                <ClipboardList className="w-4 h-4 text-rose-600" />
+                <span>Data Remedial &amp; Pelanggaran Per Mata Pelajaran</span>
+              </div>
+              <p className="text-xs text-slate-500 mt-0.5">
+                Menampilkan nilai dan catatan pelanggaran terbaru per mata pelajaran yang sudah diinput guru.
+              </p>
+            </div>
+            {onOpenRemedial && (
+              <button
+                type="button"
+                onClick={onOpenRemedial}
+                className="px-3.5 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold cursor-pointer shrink-0"
+              >
+                Lihat Detail Per Mapel
+              </button>
+            )}
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
+            {myRemedialGroups.map((group) => {
+              const latest = group.records[0];
+              const isRemedial = group.remedialCount > 0;
+              const hasViol = latest ? hasRemedialViolation(latest.violation) : false;
+              return (
+                <div
+                  key={group.subjectKey}
+                  className={`p-3.5 rounded-xl border ${
+                    isRemedial
+                      ? 'bg-rose-50/60 border-rose-200'
+                      : 'bg-emerald-50/50 border-emerald-200'
+                  }`}
+                >
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="min-w-0">
+                      <p className="text-xs font-extrabold text-slate-900 truncate">
+                        {group.subjectName}
+                      </p>
+                      <p className="text-[11px] text-slate-500 tabular-nums mt-0.5">
+                        Batas Lulus: <span className="font-mono font-bold">{group.passingGrade}</span>
+                      </p>
+                    </div>
+                    <span
+                      className={`px-2 py-0.5 rounded text-[10px] font-bold uppercase shrink-0 ${
+                        isRemedial
+                          ? 'bg-rose-600 text-white'
+                          : 'bg-emerald-600 text-white'
+                      }`}
+                    >
+                      {isRemedial ? 'Remedial' : 'Lulus'}
+                    </span>
+                  </div>
+                  {latest && (
+                    <div className="mt-2.5 pt-2 border-t border-slate-200/70 flex items-center justify-between gap-2 text-xs">
+                      <span className="text-slate-600">
+                        Nilai:{' '}
+                        <span
+                          className={`font-mono font-black tabular-nums ${
+                            latest.score >= group.passingGrade
+                              ? 'text-emerald-700'
+                              : 'text-rose-600'
+                          }`}
+                        >
+                          {latest.score}
+                        </span>
+                      </span>
+                      {hasViol ? (
+                        <span className="inline-flex items-center gap-1 text-[11px] text-amber-800 font-medium truncate">
+                          <AlertTriangle className="w-3 h-3 shrink-0" />
+                          <span className="truncate">{latest.violation}</span>
+                        </span>
+                      ) : (
+                        <span className="text-[11px] text-slate-400">Tanpa pelanggaran</span>
+                      )}
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
 
       {/* Announcements Strip: Global + Personal */}
       {(hasGlobalAnnouncement || hasPersonalAnnouncement) && (

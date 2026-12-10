@@ -130,13 +130,16 @@ export function StudentAccountManagerView({
       });
   }, [activeStudents, classFilter, statusFilter, searchQuery, onlineStudentIds]);
 
-  const globalStudentMenus = useMemo(
-    () =>
-      Array.isArray(portalConfig.allowedStudentMenus)
-        ? portalConfig.allowedStudentMenus
-        : DEFAULT_STUDENT_MENUS,
-    [portalConfig.allowedStudentMenus]
-  );
+  const globalStudentMenus = useMemo(() => {
+    if (Array.isArray(portalConfig.allowedStudentMenus)) {
+      const list = [...portalConfig.allowedStudentMenus];
+      if (portalConfig.remedialMenuConfigured !== true && !list.includes('remedial')) {
+        list.push('remedial');
+      }
+      return list;
+    }
+    return DEFAULT_STUDENT_MENUS;
+  }, [portalConfig.allowedStudentMenus, portalConfig.remedialMenuConfigured]);
 
   const showToast = (msg: string) => {
     setFeedback(msg);
@@ -154,6 +157,7 @@ export function StudentAccountManagerView({
     await onSavePortalConfig({
       ...portalConfig,
       allowedStudentMenus: next,
+      remedialMenuConfigured: true,
     });
     showToast('Menu portal untuk seluruh siswa berhasil diperbarui.');
   };
@@ -174,6 +178,7 @@ export function StudentAccountManagerView({
     await onSavePortalConfig({
       ...portalConfig,
       allowedStudentMenus: nextMenus,
+      remedialMenuConfigured: true,
     });
     showToast(
       enabled

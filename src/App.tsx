@@ -35,6 +35,8 @@ import {
   TeacherAccountRecord,
   TeacherPortalConfig,
   MenuOrderConfig,
+  RemedialRecord,
+  RemedialConfig,
 } from './types';
 import { StorageService } from './services/storage';
 import { ApiSyncService } from './services/apiSyncService';
@@ -101,6 +103,8 @@ import { TeacherDashboardView } from './components/Teachers/TeacherDashboardView
 import { TeacherSubjectAttendanceView } from './components/Teachers/TeacherSubjectAttendanceView';
 import { StudentSubjectRecapView } from './components/StudentPortal/StudentSubjectRecapView';
 import { StudentProfileView } from './components/StudentPortal/StudentProfileView';
+import { RemedialView } from './components/Remedial/RemedialView';
+import { StudentRemedialView } from './components/StudentPortal/StudentRemedialView';
 
 const DEFAULT_ORGANIZATIONS: StudentOrganization[] = [
   {
@@ -157,6 +161,11 @@ export default function App() {
       // ignore localStorage read error
     }
     return { menuOrder: DEFAULT_SIDEBAR_MENU_ORDER };
+  });
+  const [remedialRecords, setRemedialRecords] = useState<RemedialRecord[]>([]);
+  const [remedialConfig, setRemedialConfig] = useState<RemedialConfig>({
+    defaultPassingGrade: 75,
+    subjectPassingGrades: {},
   });
 
   // Sync & UI States
@@ -1074,6 +1083,14 @@ export default function App() {
       }
     });
 
+    const unsubRemedialRecords = FirestoreService.subscribeRemedialRecords((remoteRemedial) => {
+      setRemedialRecords(remoteRemedial);
+    });
+
+    const unsubRemedialConfig = FirestoreService.subscribeRemedialConfig((remoteCfg) => {
+      setRemedialConfig(remoteCfg);
+    });
+
     return () => {
       active = false;
       unsubUsers();
@@ -1098,6 +1115,8 @@ export default function App() {
       unsubTeacherAccounts();
       unsubTeacherPortalConfig();
       unsubMenuOrderConfig();
+      unsubRemedialRecords();
+      unsubRemedialConfig();
     };
   }, []);
 
@@ -2392,6 +2411,39 @@ export default function App() {
     await FirestoreService.deleteSemesterRank(id).catch(console.warn);
   }, []);
 
+  // Remedial & Violation Handlers
+  const handleSaveRemedialRecord = useCallback(async (record: RemedialRecord) => {
+    setRemedialRecords((prev) => {
+      const exists = prev.some((r) => r.id === record.id);
+      return exists ? prev.map((r) => (r.id === record.id ? record : r)) : [record, ...prev];
+    });
+    await FirestoreService.saveRemedialRecord(record).catch(console.warn);
+  }, []);
+
+  const handleBatchSaveRemedialRecords = useCallback(async (recordsToSave: RemedialRecord[]) => {
+    if (recordsToSave.length === 0) return;
+    const idSet = new Set(recordsToSave.map((r) => r.id));
+    setRemedialRecords((prev) => [...recordsToSave, ...prev.filter((r) => !idSet.has(r.id))]);
+    await FirestoreService.batchSaveRemedialRecords(recordsToSave).catch(console.warn);
+  }, []);
+
+  const handleDeleteRemedialRecord = useCallback(async (id: string) => {
+    setRemedialRecords((prev) => prev.filter((r) => r.id !== id));
+    await FirestoreService.deleteRemedialRecord(id).catch(console.warn);
+  }, []);
+
+  const handleDeleteRemedialRecordsBulk = useCallback(async (ids: string[]) => {
+    if (ids.length === 0) return;
+    const idSet = new Set(ids);
+    setRemedialRecords((prev) => prev.filter((r) => !idSet.has(r.id)));
+    await FirestoreService.deleteRemedialRecordsBulk(ids).catch(console.warn);
+  }, []);
+
+  const handleSaveRemedialConfig = useCallback(async (cfg: RemedialConfig) => {
+    setRemedialConfig(cfg);
+    await FirestoreService.saveRemedialConfig(cfg).catch(console.warn);
+  }, []);
+
   // WhatsApp Handlers
   const handleSendSingleWhatsApp = useCallback((record: AttendanceRecord) => {
     const updated: AttendanceRecord = {
@@ -3416,6 +3468,8 @@ export default function App() {
               }
               semesterRanks={semesterRanks}
               schoolClasses={schoolClasses}
+              remedialRecords={remedialRecords}
+              remedialConfig={remedialConfig}
               onOpenExam={canAccessTab('ujian') ? () => setCurrentTab('ujian') : undefined}
               onOpenRanking={
                 canAccessTab('ranking_semester')
@@ -3427,6 +3481,9 @@ export default function App() {
               }
               onOpenProfile={
                 canAccessTab('profil_siswa') ? () => setCurrentTab('profil_siswa') : undefined
+              }
+              onOpenRemedial={
+                canAccessTab('remedial') ? () => setCurrentTab('remedial') : undefined
               }
             />
           )}
@@ -3502,6 +3559,8 @@ export default function App() {
                 subjectRecords={subjectAttendanceRecords}
                 teachers={teachers}
                 examSubjects={examSubjects}
+                remedialRecords={remedialRecords}
+                remedialConfig={remedialConfig}
               />
             ) : (
               <MonthlyRecapMatrix
@@ -3514,6 +3573,33 @@ export default function App() {
                 subjectMode
                 subjectOwnerName={currentTeacher?.name || currentUser.name}
                 assignedSubjectNames={assignedTeacherSubjects}
+              />
+            )
+          )}
+
+          {effectiveTab === 'remedial' && canAccessTab('remedial') && (
+            currentUser.role === 'siswa' ? (
+              <StudentRemedialView
+                student={students.find((s) => s.id === currentUser.studentId) || null}
+                records={remedialRecords}
+                config={remedialConfig}
+                examSubjects={examSubjects}
+                teachers={teachers}
+              />
+            ) : (
+              <RemedialView
+                currentUser={currentUser}
+                assignedSubjects={assignedTeacherSubjects}
+                examSubjects={examSubjects}
+                students={students}
+                records={remedialRecords}
+                config={remedialConfig}
+                isSuperAdmin={isSuperAdmin}
+                onSaveRecord={handleSaveRemedialRecord}
+                onBatchSaveRecords={handleBatchSaveRemedialRecords}
+                onDeleteRecord={handleDeleteRemedialRecord}
+                onDeleteRecordsBulk={handleDeleteRemedialRecordsBulk}
+                onSaveConfig={handleSaveRemedialConfig}
               />
             )
           )}

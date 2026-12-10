@@ -48,6 +48,7 @@ import {
   GripVertical,
   RotateCcw,
   Check,
+  ClipboardList,
 } from 'lucide-react';
 
 interface SidebarProps {
@@ -147,6 +148,13 @@ export function Sidebar({
       label: 'Rekap Presensi Mapel',
       icon: <Table2 className="w-4 h-4 text-amber-400" />,
       badge: currentUser.role === 'siswa' ? 'Pribadi' : 'PDF/XLS',
+      superAdminOnly: false,
+    },
+    {
+      id: 'remedial',
+      label: currentUser.role === 'siswa' ? 'Remedial & Nilai Mapel' : 'Remedial & Pelanggaran',
+      icon: <ClipboardList className="w-4 h-4 text-rose-400" />,
+      badge: currentUser.role === 'siswa' ? 'Per Mapel' : 'Nilai',
       superAdminOnly: false,
     },
     {
@@ -338,7 +346,8 @@ export function Sidebar({
           item.id === 'profil_siswa' ||
           item.id === 'ujian' ||
           item.id === 'ranking_semester' ||
-          item.id === 'rekap_mapel') &&
+          item.id === 'rekap_mapel' ||
+          item.id === 'remedial') &&
         allowedMenus.has(item.id)
       );
     }
