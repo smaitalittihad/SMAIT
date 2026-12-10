@@ -3987,6 +3987,7 @@ export default function App() {
                 currentUser={currentUser}
                 assignedSubjects={assignedTeacherSubjects}
                 examSubjects={examSubjects}
+                teachers={teachers}
                 students={students}
                 schoolClasses={schoolClasses}
                 records={remedialRecords}

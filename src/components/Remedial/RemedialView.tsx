@@ -7,21 +7,33 @@ import {
   RemedialRecord,
   SchoolClass,
   Student,
+  Teacher,
   User,
 } from '../../types';
+import {
+  computeRemedialSubjectCompleteness,
+  RemedialSubjectCompletenessItem,
+  RemedialSubjectCompletenessStatus,
+} from '../../utils/remedial';
 import { normalizeSubjectKey } from '../../utils/subjectAttendance';
 import { doesClassMatchExamSubject } from '../Exam/examUtils';
 import {
   AlertTriangle,
+  ArrowRightLeft,
   BookOpen,
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
+  ClipboardCheck,
   ClipboardList,
   Code2,
   Download,
   Edit3,
+  Eye,
   FileJson,
   FileSpreadsheet,
   Filter,
+  GripVertical,
   Loader2,
   PenLine,
   Plus,
@@ -30,6 +42,7 @@ import {
   Settings2,
   Trash2,
   Upload,
+  Users,
   X,
 } from 'lucide-react';
 
@@ -37,6 +50,7 @@ interface RemedialViewProps {
   currentUser: User;
   assignedSubjects: string[];
   examSubjects: ExamSubject[];
+  teachers?: Teacher[];
   students: Student[];
   schoolClasses?: SchoolClass[];
   records: RemedialRecord[];
@@ -132,10 +146,31 @@ function pickFieldValue(
   return undefined;
 }
 
+function scoreNameSimilarity(rawInputName: string, studentName: string): number {
+  const a = rawInputName.trim().toLowerCase().replace(/[^a-z0-9\s]/g, ' ').replace(/\s+/g, ' ');
+  const b = studentName.trim().toLowerCase().replace(/[^a-z0-9\s]/g, ' ').replace(/\s+/g, ' ');
+  if (!a || !b) return 0;
+  if (a === b) return 100;
+  if (b.includes(a) || a.includes(b)) return 75;
+
+  const tokensA = a.split(' ').filter((t) => t.length >= 2);
+  const tokensB = b.split(' ').filter((t) => t.length >= 2);
+  if (tokensA.length === 0 || tokensB.length === 0) return 0;
+
+  let matches = 0;
+  for (const ta of tokensA) {
+    if (tokensB.some((tb) => tb === ta || tb.startsWith(ta) || ta.startsWith(tb))) {
+      matches += 1;
+    }
+  }
+  return Math.round((matches / Math.max(tokensA.length, tokensB.length)) * 65);
+}
+
 export function RemedialView({
   currentUser,
   assignedSubjects,
   examSubjects,
+  teachers = [],
   students,
   schoolClasses = [],
   records,
@@ -151,6 +186,10 @@ export function RemedialView({
     isSuperAdmin ||
     (currentUser.isAdmin === true &&
       currentUser.approvalStatus !== 'pending' &&
+      currentUser.approvalStatus !== 'rejected') ||
+    (!currentUser.teacherId &&
+      currentUser.role !== 'siswa' &&
+      currentUser.approvalStatus !== 'pending' &&
       currentUser.approvalStatus !== 'rejected');
 
   const activeStudents = useMemo(
@@ -158,7 +197,7 @@ export function RemedialView({
     [students]
   );
 
-  // Resolve available subjects cleanly for Guru Mata Pelajaran & Super Admin
+  // Resolve available subjects cleanly for Guru Mata Pelajaran & Approved Admin
   const availableSubjects = useMemo(() => {
     const map = new Map<string, string>();
     const add = (name: string) => {
@@ -170,28 +209,45 @@ export function RemedialView({
 
     assignedSubjects.forEach(add);
 
-    if (!isSuperAdmin) {
+    if (!isApprovedAdmin) {
+      const teacherIdSet = new Set<string>([currentUser.id]);
+      if (currentUser.teacherId) {
+        teacherIdSet.add(currentUser.teacherId);
+        teacherIdSet.add(`tchacc-${currentUser.teacherId}`);
+      }
       examSubjects.forEach((sub) => {
-        if (sub.teacherUserIds.includes(currentUser.id)) {
+        if (sub.teacherUserIds.some((id) => teacherIdSet.has(id))) {
           add(sub.name);
         }
       });
     } else {
+      examSubjects.forEach((sub) => add(sub.name));
+      teachers
+        .filter((t) => t.status === 'aktif')
+        .forEach((t) => (t.subjects || []).forEach(add));
       records.forEach((r) => add(r.subject));
     }
 
     return Array.from(map.values()).sort((a, b) => a.localeCompare(b));
-  }, [assignedSubjects, examSubjects, currentUser.id, isSuperAdmin, records]);
+  }, [
+    assignedSubjects,
+    examSubjects,
+    teachers,
+    currentUser.id,
+    currentUser.teacherId,
+    isApprovedAdmin,
+    records,
+  ]);
 
   const [selectedSubjectFilter, setSelectedSubjectFilter] = useState<string>(() =>
-    isSuperAdmin ? 'all' : availableSubjects[0] || ''
+    isApprovedAdmin ? 'all' : availableSubjects[0] || ''
   );
   const [inputSubject, setInputSubject] = useState<string>(() => availableSubjects[0] || '');
   const [customSubjectInput, setCustomSubjectInput] = useState<string>('');
   const [useCustomSubject, setUseCustomSubject] = useState<boolean>(false);
 
   const effectiveInputSubject = useMemo(() => {
-    if (isSuperAdmin && useCustomSubject) {
+    if (isApprovedAdmin && useCustomSubject) {
       return customSubjectInput.trim();
     }
     if (inputSubject && availableSubjects.includes(inputSubject)) {
@@ -206,7 +262,7 @@ export function RemedialView({
     }
     return availableSubjects[0] || '';
   }, [
-    isSuperAdmin,
+    isApprovedAdmin,
     useCustomSubject,
     customSubjectInput,
     inputSubject,
@@ -216,13 +272,15 @@ export function RemedialView({
 
   const effectiveFilterSubject = useMemo(() => {
     if (selectedSubjectFilter === 'all') {
-      return isSuperAdmin || availableSubjects.length > 1 ? 'all' : availableSubjects[0] || 'all';
+      return isApprovedAdmin || availableSubjects.length > 1
+        ? 'all'
+        : availableSubjects[0] || 'all';
     }
     if (availableSubjects.includes(selectedSubjectFilter)) {
       return selectedSubjectFilter;
     }
-    return isSuperAdmin ? 'all' : availableSubjects[0] || '';
-  }, [selectedSubjectFilter, isSuperAdmin, availableSubjects]);
+    return isApprovedAdmin ? 'all' : availableSubjects[0] || '';
+  }, [selectedSubjectFilter, isApprovedAdmin, availableSubjects]);
 
   // Passing grade helper
   const getPassingGradeForSubject = (subjectName: string): number => {
@@ -375,16 +433,99 @@ export function RemedialView({
   const [isDeleting, setIsDeleting] = useState<boolean>(false);
   const [toast, setToast] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
 
-  // Scope visible records: Super Admin sees all; Guru Mapel sees records matching their assigned subjects
+  // Admin completeness monitoring states
+  const [showCompletenessMonitor, setShowCompletenessMonitor] = useState<boolean>(true);
+  const [completenessFilter, setCompletenessFilter] = useState<
+    'all' | RemedialSubjectCompletenessStatus
+  >('all');
+  const [completenessSearch, setCompletenessSearch] = useState<string>('');
+  const [inspectingSubjectKey, setInspectingSubjectKey] = useState<string | null>(null);
+  const [modalClassFilter, setModalClassFilter] = useState<string>('all');
+  const [modalStudentSearch, setModalStudentSearch] = useState<string>('');
+  const [modalDetailTab, setModalDetailTab] = useState<
+    'pair_match' | 'missing_students' | 'incomplete_rows'
+  >('missing_students');
+  const [draggedRecordId, setDraggedRecordId] = useState<string | null>(null);
+  const [selectedPairRecordId, setSelectedPairRecordId] = useState<string | null>(null);
+  const [dropTargetStudentId, setDropTargetStudentId] = useState<string | null>(null);
+  const [isPairingRecord, setIsPairingRecord] = useState<boolean>(false);
+
+  // Scope visible records: Approved Admin sees all; Guru Mapel sees records matching their assigned subjects
   const teacherSubjectKeySet = useMemo(
     () => new Set(availableSubjects.map((s) => normalizeSubjectKey(s))),
     [availableSubjects]
   );
 
   const scopedRecords = useMemo(() => {
-    if (isSuperAdmin) return records;
+    if (isApprovedAdmin) return records;
     return records.filter((r) => teacherSubjectKeySet.has(normalizeSubjectKey(r.subject)));
-  }, [records, isSuperAdmin, teacherSubjectKeySet]);
+  }, [records, isApprovedAdmin, teacherSubjectKeySet]);
+
+  // Completeness calculation across subjects, teachers, classes, and active students
+  const allSubjectCompleteness = useMemo(
+    () =>
+      computeRemedialSubjectCompleteness({
+        examSubjects,
+        teachers,
+        students,
+        schoolClasses,
+        records,
+        config,
+        extraSubjectNames: availableSubjects,
+      }),
+    [examSubjects, teachers, students, schoolClasses, records, config, availableSubjects]
+  );
+
+  const viewerCompletenessList = useMemo(() => {
+    if (isApprovedAdmin) return allSubjectCompleteness;
+    return allSubjectCompleteness.filter((item) => teacherSubjectKeySet.has(item.subjectKey));
+  }, [allSubjectCompleteness, isApprovedAdmin, teacherSubjectKeySet]);
+
+  const completenessByKey = useMemo(() => {
+    const map = new Map<string, RemedialSubjectCompletenessItem>();
+    allSubjectCompleteness.forEach((item) => map.set(item.subjectKey, item));
+    return map;
+  }, [allSubjectCompleteness]);
+
+  const completenessSummary = useMemo(() => {
+    const belumInput = viewerCompletenessList.filter((i) => i.status === 'belum_input');
+    const belumLengkap = viewerCompletenessList.filter((i) => i.status === 'belum_lengkap');
+    const lengkap = viewerCompletenessList.filter((i) => i.status === 'lengkap');
+    const totalMissingStudentEntries = viewerCompletenessList.reduce(
+      (acc, i) => acc + i.missingStudents.length,
+      0
+    );
+    return {
+      totalSubjects: viewerCompletenessList.length,
+      belumInput,
+      belumLengkap,
+      lengkap,
+      totalMissingStudentEntries,
+    };
+  }, [viewerCompletenessList]);
+
+  const filteredAdminCompleteness = useMemo(() => {
+    const kw = completenessSearch.trim().toLowerCase();
+    return viewerCompletenessList.filter((item) => {
+      if (completenessFilter !== 'all' && item.status !== completenessFilter) {
+        return false;
+      }
+      if (!kw) return true;
+      const teacherText = item.assignedTeachers.map((t) => t.name.toLowerCase()).join(' ');
+      const classText = item.targetClasses.join(' ').toLowerCase();
+      return (
+        item.subjectName.toLowerCase().includes(kw) ||
+        teacherText.includes(kw) ||
+        classText.includes(kw)
+      );
+    });
+  }, [viewerCompletenessList, completenessFilter, completenessSearch]);
+
+  const inspectingSubject = useMemo(
+    () =>
+      inspectingSubjectKey ? completenessByKey.get(inspectingSubjectKey) || null : null,
+    [inspectingSubjectKey, completenessByKey]
+  );
 
   const matchedInputExamSubject = useMemo(() => {
     if (!effectiveInputSubject) return undefined;
@@ -602,7 +743,7 @@ export function RemedialView({
     if (availableSubjects.includes(rec.subject)) {
       setUseCustomSubject(false);
       setInputSubject(rec.subject);
-    } else if (isSuperAdmin) {
+    } else if (isApprovedAdmin) {
       setUseCustomSubject(true);
       setCustomSubjectInput(rec.subject);
     }
@@ -765,7 +906,7 @@ export function RemedialView({
     }
 
     // Check guru permission if imported rows include subjectOverride
-    if (!isSuperAdmin) {
+    if (!isApprovedAdmin) {
       const unauthorizedRow = validRows.find((r) => {
         const sub = r.subjectOverride || fallbackSubject;
         return !teacherSubjectKeySet.has(normalizeSubjectKey(sub));
@@ -925,6 +1066,192 @@ export function RemedialView({
     URL.revokeObjectURL(url);
   };
 
+  const handleSelectSubjectQuick = (subjectName: string) => {
+    setUseCustomSubject(false);
+    setInputSubject(subjectName);
+    setSelectedSubjectFilter(subjectName);
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
+  const handleOpenInspectSubject = (item: RemedialSubjectCompletenessItem) => {
+    setInspectingSubjectKey(item.subjectKey);
+    setModalClassFilter('all');
+    setModalStudentSearch('');
+    setDraggedRecordId(null);
+    setSelectedPairRecordId(null);
+    setDropTargetStudentId(null);
+    if (item.incompleteRecords.length > 0 && item.missingStudents.length > 0) {
+      setModalDetailTab('pair_match');
+    } else if (item.missingStudents.length === 0 && item.incompleteRecords.length > 0) {
+      setModalDetailTab('incomplete_rows');
+    } else {
+      setModalDetailTab('missing_students');
+    }
+  };
+
+  const handlePairRecordToStudent = async (
+    sourceRecord: RemedialRecord,
+    targetStudent: Student
+  ) => {
+    if (isPairingRecord) return;
+    setIsPairingRecord(true);
+    try {
+      const nameChanged =
+        sourceRecord.studentName.trim().toLowerCase() !==
+        targetStudent.name.trim().toLowerCase();
+      const updatedRecord: RemedialRecord = {
+        ...sourceRecord,
+        studentId: targetStudent.id,
+        studentNis: targetStudent.nis,
+        studentName: targetStudent.name,
+        classId: targetStudent.classId,
+        notes:
+          sourceRecord.notes ||
+          (nameChanged ? `Dicocokkan dari input: "${sourceRecord.studentName}"` : undefined),
+        updatedAt: new Date().toISOString(),
+      };
+      await onSaveRecord(updatedRecord);
+      setDraggedRecordId(null);
+      setSelectedPairRecordId(null);
+      setDropTargetStudentId(null);
+      setToast({
+        type: 'success',
+        text: `Nilai ${sourceRecord.score} ("${sourceRecord.studentName}") berhasil dipasang ke ${targetStudent.name} (${targetStudent.classId}).`,
+      });
+    } catch {
+      setToast({
+        type: 'error',
+        text: 'Gagal memasangkan data inputan ke siswa.',
+      });
+    } finally {
+      setIsPairingRecord(false);
+    }
+  };
+
+  const handleQuickInputMissingStudent = (subjectName: string, stu: Student) => {
+    setInspectingSubjectKey(null);
+    setUseCustomSubject(false);
+    setInputSubject(subjectName);
+    setSelectedSubjectFilter(subjectName);
+    setInputMode('manual');
+    setEditingRecordId(null);
+    setFormNo('');
+    setFormName(stu.name);
+    setFormClass(stu.classId || '');
+    setFormScore('');
+    setFormViolation('');
+    setFormNotes('');
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
+  const handleExportCompletenessExcel = (itemsToExport: RemedialSubjectCompletenessItem[]) => {
+    if (itemsToExport.length === 0) {
+      setToast({ type: 'error', text: 'Belum ada data mapel untuk diexport.' });
+      return;
+    }
+
+    const summaryRows = itemsToExport.map((item, idx) => ({
+      no: idx + 1,
+      mata_pelajaran: item.subjectName,
+      status_input:
+        item.status === 'belum_input'
+          ? 'BELUM INPUT NILAI'
+          : item.status === 'belum_lengkap'
+          ? 'BELUM LENGKAP'
+          : 'LENGKAP',
+      guru_pengampu:
+        item.assignedTeachers.length > 0
+          ? item.assignedTeachers.map((t) => t.name).join(', ')
+          : 'Belum ditetapkan',
+      target_siswa: item.targetStudents.length,
+      sudah_diinput: item.recordedTargetStudentCount,
+      belum_diinput: item.missingStudents.length,
+      persen_lengkap: `${item.completionPercent}%`,
+      kelas_belum_diinput:
+        item.classesWithoutAnyInput.length > 0
+          ? item.classesWithoutAnyInput.join(', ')
+          : '-',
+      catatan_tidak_cocok: item.incompleteRecords.length,
+    }));
+
+    const missingRows: Array<Record<string, unknown>> = [];
+    itemsToExport.forEach((item) => {
+      const teacherNames =
+        item.assignedTeachers.length > 0
+          ? item.assignedTeachers.map((t) => t.name).join(', ')
+          : 'Belum ditetapkan';
+      item.missingStudents.forEach((stu) => {
+        missingRows.push({
+          mata_pelajaran: item.subjectName,
+          guru_pengampu: teacherNames,
+          kelas: stu.classId,
+          nis: stu.nis,
+          nama_siswa: stu.name,
+          keterangan:
+            item.status === 'belum_input'
+              ? 'Mapel belum memasukkan nilai remedial sama sekali'
+              : 'Siswa belum memiliki nilai remedial',
+        });
+      });
+      item.incompleteRecords.forEach(({ record, reasons }) => {
+        missingRows.push({
+          mata_pelajaran: item.subjectName,
+          guru_pengampu: teacherNames,
+          kelas: record.classId || '-',
+          nis: record.studentNis || '-',
+          nama_siswa: record.studentName,
+          keterangan: `Baris perlu dilengkapi: ${reasons.join('; ')}`,
+        });
+      });
+    });
+
+    const wb = XLSX.utils.book_new();
+    const wsSummary = XLSX.utils.json_to_sheet(summaryRows);
+    wsSummary['!cols'] = [
+      { wch: 5 },
+      { wch: 24 },
+      { wch: 20 },
+      { wch: 28 },
+      { wch: 13 },
+      { wch: 13 },
+      { wch: 13 },
+      { wch: 13 },
+      { wch: 28 },
+      { wch: 18 },
+    ];
+    XLSX.utils.book_append_sheet(wb, wsSummary, 'Rekap Status Mapel');
+
+    const wsMissing = XLSX.utils.json_to_sheet(
+      missingRows.length > 0
+        ? missingRows
+        : [
+            {
+              mata_pelajaran: '-',
+              guru_pengampu: '-',
+              kelas: '-',
+              nis: '-',
+              nama_siswa: '-',
+              keterangan: 'Semua data sudah lengkap',
+            },
+          ]
+    );
+    wsMissing['!cols'] = [
+      { wch: 24 },
+      { wch: 26 },
+      { wch: 12 },
+      { wch: 14 },
+      { wch: 28 },
+      { wch: 42 },
+    ];
+    XLSX.utils.book_append_sheet(wb, wsMissing, 'Data Belum Lengkap');
+
+    const suffix =
+      itemsToExport.length === 1
+        ? itemsToExport[0].subjectName.replace(/[^a-zA-Z0-9]+/g, '_')
+        : 'Semua_Mapel';
+    XLSX.writeFile(wb, `Kelengkapan_Nilai_Remedial_${suffix}.xlsx`);
+  };
+
   // Selection & Delete Handlers
   const allFilteredSelected =
     filteredRecords.length > 0 && filteredRecords.every((r) => selectedIds.has(r.id));
@@ -971,7 +1298,7 @@ export function RemedialView({
   };
 
   // Empty guard for non-admin teacher with no assigned subjects
-  if (!isSuperAdmin && availableSubjects.length === 0) {
+  if (!isApprovedAdmin && availableSubjects.length === 0) {
     return (
       <div className="bg-white border border-slate-200 rounded-xl p-8 text-center max-w-2xl mx-auto">
         <div className="w-12 h-12 rounded-xl bg-amber-50 border border-amber-200 text-amber-700 flex items-center justify-center mx-auto mb-4">
@@ -1195,6 +1522,108 @@ export function RemedialView({
         )}
       </div>
 
+      {/* Keterangan Mapel yang Belum Memasukkan Nilai Remedial */}
+      {viewerCompletenessList.length > 0 && (
+        <div
+          className={`rounded-xl border p-4 space-y-2.5 ${
+            completenessSummary.belumInput.length > 0
+              ? 'bg-rose-50/70 border-rose-200'
+              : completenessSummary.belumLengkap.length > 0
+              ? 'bg-amber-50/70 border-amber-200'
+              : 'bg-emerald-50/70 border-emerald-200'
+          }`}
+        >
+          <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
+            <div className="flex items-start gap-2.5">
+              {completenessSummary.belumInput.length > 0 ? (
+                <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
+              ) : completenessSummary.belumLengkap.length > 0 ? (
+                <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+              ) : (
+                <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
+              )}
+              <div className="text-xs space-y-0.5">
+                {completenessSummary.belumInput.length > 0 ? (
+                  <>
+                    <p className="font-bold text-rose-900">
+                      Keterangan: {completenessSummary.belumInput.length} Mata Pelajaran Belum Memasukkan Nilai Remedial
+                    </p>
+                    <p className="text-rose-700">
+                      {isApprovedAdmin
+                        ? 'Mapel di bawah belum memiliki satu pun catatan nilai remedial. Klik nama mapel untuk memilih atau pantau siapa saja yang belum lengkap di panel Admin.'
+                        : 'Silakan pilih mapel yang belum memiliki nilai remedial di bawah ini untuk mulai menginput data.'}
+                    </p>
+                  </>
+                ) : completenessSummary.belumLengkap.length > 0 ? (
+                  <>
+                    <p className="font-bold text-amber-900">
+                      Semua mapel sudah mulai input, namun {completenessSummary.belumLengkap.length} mapel masih belum lengkap
+                    </p>
+                    <p className="text-amber-800">
+                      Masih terdapat kelas target yang kosong atau siswa yang belum memiliki catatan nilai remedial.
+                    </p>
+                  </>
+                ) : (
+                  <p className="font-bold text-emerald-900">
+                    Seluruh mata pelajaran ({completenessSummary.totalSubjects} mapel) sudah memasukkan nilai remedial secara lengkap.
+                  </p>
+                )}
+              </div>
+            </div>
+
+            {isApprovedAdmin && (
+              <button
+                type="button"
+                onClick={() => setShowCompletenessMonitor((prev) => !prev)}
+                className="px-3 py-1.5 rounded-lg bg-white border border-slate-300 hover:bg-slate-50 text-slate-800 text-xs font-semibold inline-flex items-center gap-1.5 self-start sm:self-auto cursor-pointer whitespace-nowrap shrink-0"
+              >
+                <ClipboardCheck className="w-3.5 h-3.5 text-emerald-700" />
+                <span>{showCompletenessMonitor ? 'Sembunyikan Pantauan Admin' : 'Buka Pantauan Admin'}</span>
+              </button>
+            )}
+          </div>
+
+          {completenessSummary.belumInput.length > 0 && (
+            <div className="flex flex-wrap gap-1.5 pt-0.5">
+              {completenessSummary.belumInput.map((item) => {
+                const teacherHint =
+                  isApprovedAdmin && item.assignedTeachers.length > 0
+                    ? ` · ${item.assignedTeachers.map((t) => t.name).join(', ')}`
+                    : '';
+                return (
+                  <button
+                    key={item.subjectKey}
+                    type="button"
+                    onClick={() => {
+                      if (isApprovedAdmin) {
+                        handleOpenInspectSubject(item);
+                      } else {
+                        handleSelectSubjectQuick(item.subjectName);
+                      }
+                    }}
+                    className="px-2.5 py-1 rounded-lg bg-white hover:bg-rose-100/70 border border-rose-200 text-rose-800 text-[11px] font-semibold inline-flex items-center gap-1.5 transition cursor-pointer"
+                    title={
+                      isApprovedAdmin
+                        ? 'Klik untuk melihat detail guru, kelas, dan siswa yang belum diinput'
+                        : 'Klik untuk memilih mapel ini di form input'
+                    }
+                  >
+                    <span className="w-1.5 h-1.5 rounded-full bg-rose-500 shrink-0" />
+                    <span>{item.subjectName}</span>
+                    {teacherHint && (
+                      <span className="text-rose-600 font-normal">{teacherHint}</span>
+                    )}
+                    <span className="text-[10px] font-mono text-rose-600 bg-rose-50 px-1.5 py-0.5 rounded">
+                      0/{item.targetStudents.length}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      )}
+
       {/* KPI Summary Strip */}
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
         <div className="bg-white border border-slate-200 rounded-xl px-4 py-3.5">
@@ -1230,6 +1659,267 @@ export function RemedialView({
           </p>
         </div>
       </div>
+
+      {/* Admin Completeness Monitor Panel */}
+      {isApprovedAdmin && (
+        <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+          <div className="px-4 py-3.5 bg-slate-50 border-b border-slate-200 flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3">
+            <div className="flex items-start gap-2.5">
+              <div className="w-8 h-8 rounded-lg bg-slate-900 text-white flex items-center justify-center shrink-0">
+                <Users className="w-4 h-4" />
+              </div>
+              <div>
+                <h2 className="text-sm font-bold text-slate-900">
+                  Pantauan Admin: Kelengkapan Mapel &amp; Data Siapa yang Belum Lengkap
+                </h2>
+                <p className="text-[11px] text-slate-500 mt-0.5">
+                  Pantau mapel yang belum memasukkan nilai remedial, guru pengampu, kelas kosong, dan daftar siswa yang datanya belum lengkap.
+                </p>
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() => handleExportCompletenessExcel(viewerCompletenessList)}
+                className="px-3 py-1.5 rounded-lg border border-emerald-200 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+              >
+                <FileSpreadsheet className="w-3.5 h-3.5" />
+                Export Laporan Belum Lengkap
+              </button>
+              <button
+                type="button"
+                onClick={() => setShowCompletenessMonitor((prev) => !prev)}
+                className="px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 text-xs font-semibold inline-flex items-center gap-1 cursor-pointer"
+              >
+                {showCompletenessMonitor ? (
+                  <>
+                    <ChevronUp className="w-3.5 h-3.5" />
+                    Tutup
+                  </>
+                ) : (
+                  <>
+                    <ChevronDown className="w-3.5 h-3.5" />
+                    Buka ({completenessSummary.belumInput.length + completenessSummary.belumLengkap.length} Perlu Cek)
+                  </>
+                )}
+              </button>
+            </div>
+          </div>
+
+          {showCompletenessMonitor && (
+            <div className="p-4 space-y-4">
+              {/* Filter & Search Bar */}
+              <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {(
+                    [
+                      {
+                        id: 'all',
+                        label: `Semua Mapel (${completenessSummary.totalSubjects})`,
+                        activeCls: 'bg-slate-900 border-slate-900 text-white',
+                      },
+                      {
+                        id: 'belum_input',
+                        label: `Belum Input (${completenessSummary.belumInput.length})`,
+                        activeCls: 'bg-rose-600 border-rose-600 text-white',
+                      },
+                      {
+                        id: 'belum_lengkap',
+                        label: `Belum Lengkap (${completenessSummary.belumLengkap.length})`,
+                        activeCls: 'bg-amber-600 border-amber-600 text-white',
+                      },
+                      {
+                        id: 'lengkap',
+                        label: `Lengkap (${completenessSummary.lengkap.length})`,
+                        activeCls: 'bg-emerald-700 border-emerald-700 text-white',
+                      },
+                    ] as const
+                  ).map((tab) => (
+                    <button
+                      key={tab.id}
+                      type="button"
+                      onClick={() => setCompletenessFilter(tab.id)}
+                      className={`px-3 py-1.5 rounded-lg border text-xs font-semibold transition cursor-pointer tabular-nums ${
+                        completenessFilter === tab.id
+                          ? tab.activeCls
+                          : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-50'
+                      }`}
+                    >
+                      {tab.label}
+                    </button>
+                  ))}
+                </div>
+
+                <div className="relative">
+                  <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                  <input
+                    type="text"
+                    placeholder="Cari mapel, guru pengampu, atau kelas..."
+                    value={completenessSearch}
+                    onChange={(e) => setCompletenessSearch(e.target.value)}
+                    className="pl-8 pr-3 py-1.5 text-xs bg-slate-50 border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-emerald-500 w-full sm:w-64"
+                  />
+                </div>
+              </div>
+
+              {filteredAdminCompleteness.length === 0 ? (
+                <div className="p-6 text-center border border-dashed border-slate-200 rounded-xl text-xs text-slate-500">
+                  Tidak ada mata pelajaran yang sesuai filter pantauan.
+                </div>
+              ) : (
+                <div className="overflow-x-auto border border-slate-200 rounded-xl">
+                  <table className="w-full text-left border-collapse text-xs">
+                    <thead>
+                      <tr className="bg-slate-50 border-b border-slate-200 text-[11px] font-bold uppercase tracking-wider text-slate-500">
+                        <th className="px-3.5 py-2.5">Mata Pelajaran</th>
+                        <th className="px-3.5 py-2.5">Guru Pengampu</th>
+                        <th className="px-3.5 py-2.5">Kelengkapan Siswa</th>
+                        <th className="px-3.5 py-2.5">Status</th>
+                        <th className="px-3.5 py-2.5">Keterangan Data Belum Lengkap</th>
+                        <th className="px-3.5 py-2.5 text-right">Aksi Admin</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100">
+                      {filteredAdminCompleteness.map((item) => {
+                        const previewMissingClasses = item.classesWithoutAnyInput.slice(0, 3);
+                        const extraMissingClassCount =
+                          item.classesWithoutAnyInput.length - previewMissingClasses.length;
+                        return (
+                          <tr key={item.subjectKey} className="hover:bg-slate-50/80">
+                            <td className="px-3.5 py-2.5 align-top">
+                              <div className="font-bold text-slate-900">{item.subjectName}</div>
+                              <div className="text-[11px] text-slate-500 tabular-nums mt-0.5">
+                                KKM {item.passingGrade} · {item.targetClasses.length} kelas ·{' '}
+                                {item.targetStudents.length} siswa target
+                              </div>
+                            </td>
+                            <td className="px-3.5 py-2.5 align-top">
+                              {item.assignedTeachers.length > 0 ? (
+                                <div className="space-y-0.5">
+                                  {item.assignedTeachers.map((t) => (
+                                    <div key={t.id} className="font-medium text-slate-800">
+                                      {t.name}
+                                      {t.badgeNumber && (
+                                        <span className="ml-1 text-[10px] font-mono text-slate-400">
+                                          ({t.badgeNumber})
+                                        </span>
+                                      )}
+                                    </div>
+                                  ))}
+                                </div>
+                              ) : (
+                                <span className="text-amber-700 font-medium">
+                                  Belum ada guru mapel
+                                </span>
+                              )}
+                            </td>
+                            <td className="px-3.5 py-2.5 align-top min-w-[160px]">
+                              <div className="flex items-center justify-between text-[11px] font-semibold tabular-nums mb-1">
+                                <span className="text-slate-700">
+                                  {item.recordedTargetStudentCount}/{item.targetStudents.length} siswa
+                                </span>
+                                <span className="font-mono text-slate-500">
+                                  {item.completionPercent}%
+                                </span>
+                              </div>
+                              <div className="h-1.5 rounded-full bg-slate-200 overflow-hidden">
+                                <div
+                                  className={`h-full rounded-full transition-all ${
+                                    item.status === 'belum_input'
+                                      ? 'bg-rose-500'
+                                      : item.status === 'belum_lengkap'
+                                      ? 'bg-amber-500'
+                                      : 'bg-emerald-600'
+                                  }`}
+                                  style={{ width: `${Math.min(100, Math.max(0, item.completionPercent))}%` }}
+                                />
+                              </div>
+                              <div className="text-[11px] text-slate-500 mt-1 tabular-nums">
+                                {item.records.length} catatan ({item.remedialCount} rem · {item.passedCount} lulus)
+                              </div>
+                            </td>
+                            <td className="px-3.5 py-2.5 align-top whitespace-nowrap">
+                              {item.status === 'belum_input' ? (
+                                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-rose-50 border border-rose-200 text-rose-700 text-[11px] font-bold">
+                                  Belum Input Nilai
+                                </span>
+                              ) : item.status === 'belum_lengkap' ? (
+                                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-amber-50 border border-amber-200 text-amber-800 text-[11px] font-bold">
+                                  Belum Lengkap
+                                </span>
+                              ) : (
+                                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-emerald-50 border border-emerald-200 text-emerald-700 text-[11px] font-bold">
+                                  Lengkap
+                                </span>
+                              )}
+                            </td>
+                            <td className="px-3.5 py-2.5 align-top max-w-xs">
+                              {item.status === 'belum_input' ? (
+                                <span className="text-rose-700 font-medium">
+                                  Belum memasukkan nilai mapel remedial sama sekali ({item.targetStudents.length} siswa belum dinilai)
+                                </span>
+                              ) : item.status === 'belum_lengkap' ? (
+                                <div className="space-y-0.5 text-[11px] text-slate-700">
+                                  {item.missingStudents.length > 0 && (
+                                    <p className="font-semibold text-amber-800 tabular-nums">
+                                      {item.missingStudents.length} siswa belum memiliki nilai remedial
+                                    </p>
+                                  )}
+                                  {item.classesWithoutAnyInput.length > 0 && (
+                                    <p className="text-slate-600">
+                                      Kelas belum diinput: {previewMissingClasses.join(', ')}
+                                      {extraMissingClassCount > 0
+                                        ? ` (+${extraMissingClassCount} kelas)`
+                                        : ''}
+                                    </p>
+                                  )}
+                                  {item.incompleteRecords.length > 0 && (
+                                    <p className="text-rose-700">
+                                      {item.incompleteRecords.length} baris input belum lengkap (kelas/NIS tidak cocok)
+                                    </p>
+                                  )}
+                                </div>
+                              ) : (
+                                <span className="text-emerald-700 font-medium">
+                                  Seluruh kelas &amp; siswa target telah tercatat
+                                </span>
+                              )}
+                            </td>
+                            <td className="px-3.5 py-2.5 align-top text-right whitespace-nowrap">
+                              <div className="inline-flex items-center gap-1.5">
+                                <button
+                                  type="button"
+                                  onClick={() => handleOpenInspectSubject(item)}
+                                  className="px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-100 text-slate-800 text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer"
+                                >
+                                  <Eye className="w-3.5 h-3.5 text-slate-600" />
+                                  <span>
+                                    {item.missingStudents.length > 0 || item.incompleteRecords.length > 0
+                                      ? 'Lihat Siapa Belum Lengkap'
+                                      : 'Detail'}
+                                  </span>
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => handleSelectSubjectQuick(item.subjectName)}
+                                  className="px-2.5 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-[11px] font-semibold cursor-pointer"
+                                >
+                                  Pilih Mapel
+                                </button>
+                              </div>
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+      )}
 
       {/* 3-Format Input Panel */}
       <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
@@ -1276,7 +1966,7 @@ export function RemedialView({
           {/* Target Subject Selector for Input */}
           <div className="flex flex-wrap items-center gap-2">
             <span className="text-xs font-semibold text-slate-600">Mapel Input:</span>
-            {isSuperAdmin && useCustomSubject ? (
+            {isApprovedAdmin && useCustomSubject ? (
               <div className="flex items-center gap-1.5">
                 <input
                   type="text"
@@ -1310,13 +2000,25 @@ export function RemedialView({
                   {availableSubjects.length === 0 && (
                     <option value="">-- Pilih / Tambah Mapel --</option>
                   )}
-                  {availableSubjects.map((sub) => (
-                    <option key={sub} value={sub}>
-                      {sub}
-                    </option>
-                  ))}
+                  {availableSubjects.map((sub) => {
+                    const info = completenessByKey.get(normalizeSubjectKey(sub));
+                    const suffix =
+                      info?.status === 'belum_input'
+                        ? ' (Belum Input)'
+                        : info?.status === 'belum_lengkap'
+                        ? ` (${info.recordedTargetStudentCount}/${info.targetStudents.length})`
+                        : info?.status === 'lengkap'
+                        ? ' (Lengkap)'
+                        : '';
+                    return (
+                      <option key={sub} value={sub}>
+                        {sub}
+                        {suffix}
+                      </option>
+                    );
+                  })}
                 </select>
-                {isSuperAdmin && (
+                {isApprovedAdmin && (
                   <button
                     type="button"
                     onClick={() => setUseCustomSubject(true)}
@@ -1841,14 +2543,24 @@ export function RemedialView({
                 }}
                 className="px-2.5 py-1.5 text-xs bg-white border border-slate-300 rounded-lg font-medium focus:outline-none focus:ring-2 focus:ring-emerald-500"
               >
-                {(isSuperAdmin || availableSubjects.length > 1) && (
+                {(isApprovedAdmin || availableSubjects.length > 1) && (
                   <option value="all">Semua Mapel</option>
                 )}
-                {availableSubjects.map((sub) => (
-                  <option key={sub} value={sub}>
-                    {sub}
-                  </option>
-                ))}
+                {availableSubjects.map((sub) => {
+                  const info = completenessByKey.get(normalizeSubjectKey(sub));
+                  const suffix =
+                    info?.status === 'belum_input'
+                      ? ' (Belum Input)'
+                      : info?.status === 'belum_lengkap'
+                      ? ` (${info.recordedTargetStudentCount}/${info.targetStudents.length})`
+                      : '';
+                  return (
+                    <option key={sub} value={sub}>
+                      {sub}
+                      {suffix}
+                    </option>
+                  );
+                })}
               </select>
             </div>
 
@@ -2091,6 +2803,634 @@ export function RemedialView({
                 {isDeleting && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
                 Ya, Hapus
               </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Admin Detail Modal: Data Siapa yang Belum Lengkap + Drag & Drop Pairing */}
+      {isApprovedAdmin && inspectingSubject && (
+        <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-3 sm:p-5">
+          <div className="bg-white border border-slate-200 rounded-2xl max-w-5xl w-full max-h-[90vh] flex flex-col shadow-2xl overflow-hidden">
+            {/* Modal Header */}
+            <div className="px-5 py-4 bg-slate-50 border-b border-slate-200 flex items-start justify-between gap-3">
+              <div className="space-y-1">
+                <div className="flex flex-wrap items-center gap-2">
+                  <h3 className="text-base font-extrabold text-slate-900">
+                    Detail Kelengkapan Nilai Remedial: {inspectingSubject.subjectName}
+                  </h3>
+                  {inspectingSubject.status === 'belum_input' ? (
+                    <span className="px-2 py-0.5 rounded bg-rose-50 border border-rose-200 text-rose-700 text-[11px] font-bold">
+                      Belum Input Nilai
+                    </span>
+                  ) : inspectingSubject.status === 'belum_lengkap' ? (
+                    <span className="px-2 py-0.5 rounded bg-amber-50 border border-amber-200 text-amber-800 text-[11px] font-bold">
+                      Belum Lengkap
+                    </span>
+                  ) : (
+                    <span className="px-2 py-0.5 rounded bg-emerald-50 border border-emerald-200 text-emerald-700 text-[11px] font-bold">
+                      Lengkap
+                    </span>
+                  )}
+                </div>
+                <p className="text-xs text-slate-600">
+                  Guru Pengampu:{' '}
+                  <span className="font-semibold text-slate-800">
+                    {inspectingSubject.assignedTeachers.length > 0
+                      ? inspectingSubject.assignedTeachers
+                          .map((t) =>
+                            t.badgeNumber ? `${t.name} (${t.badgeNumber})` : t.name
+                          )
+                          .join(', ')
+                      : 'Belum ditetapkan di Kelola Guru / Mata Pelajaran'}
+                  </span>
+                  {' · '}
+                  <span className="tabular-nums">
+                    Tercatat {inspectingSubject.recordedTargetStudentCount}/
+                    {inspectingSubject.targetStudents.length} siswa (
+                    {inspectingSubject.completionPercent}%)
+                  </span>
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setInspectingSubjectKey(null)}
+                className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-200/70 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            {/* Modal Body */}
+            <div className="p-5 overflow-y-auto space-y-4 flex-1">
+              {/* Per-Class Completeness Strip */}
+              {inspectingSubject.classBreakdown.length > 0 && (
+                <div className="space-y-1.5">
+                  <p className="text-[11px] font-bold uppercase tracking-wider text-slate-500">
+                    Status Per Kelas Target (Klik kelas untuk memfilter)
+                  </p>
+                  <div className="flex flex-wrap gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => setModalClassFilter('all')}
+                      className={`px-2.5 py-1 rounded-lg border text-[11px] font-semibold cursor-pointer ${
+                        modalClassFilter === 'all'
+                          ? 'bg-slate-900 border-slate-900 text-white'
+                          : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-50'
+                      }`}
+                    >
+                      Semua Kelas ({inspectingSubject.missingStudents.length} belum ada nilai)
+                    </button>
+                    {inspectingSubject.classBreakdown.map((cb) => {
+                      const active = modalClassFilter === cb.classId;
+                      const isEmpty = cb.recordedStudents === 0 && cb.totalStudents > 0;
+                      const isDone = cb.missingStudents.length === 0 && cb.totalStudents > 0;
+                      return (
+                        <button
+                          key={cb.classId}
+                          type="button"
+                          onClick={() => setModalClassFilter(cb.classId)}
+                          className={`px-2.5 py-1 rounded-lg border text-[11px] font-semibold tabular-nums cursor-pointer ${
+                            active
+                              ? 'bg-slate-900 border-slate-900 text-white'
+                              : isEmpty
+                              ? 'bg-rose-50 border-rose-200 text-rose-700 hover:bg-rose-100'
+                              : isDone
+                              ? 'bg-emerald-50 border-emerald-200 text-emerald-700 hover:bg-emerald-100'
+                              : 'bg-amber-50 border-amber-200 text-amber-800 hover:bg-amber-100'
+                          }`}
+                        >
+                          {cb.classId}: {cb.recordedStudents}/{cb.totalStudents}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+
+              {/* Modal Sub-Tabs + Search */}
+              <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2.5 pt-1 border-t border-slate-100">
+                <div className="inline-flex flex-wrap p-1 rounded-lg bg-slate-100 border border-slate-200 self-start gap-1">
+                  <button
+                    type="button"
+                    onClick={() => setModalDetailTab('pair_match')}
+                    className={`px-3 py-1.5 rounded-md text-xs font-semibold cursor-pointer tabular-nums inline-flex items-center gap-1.5 ${
+                      modalDetailTab === 'pair_match'
+                        ? 'bg-white text-slate-900 shadow-xs'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    <ArrowRightLeft className="w-3.5 h-3.5 text-emerald-700" />
+                    Cocokkan (Drag &amp; Drop) ({inspectingSubject.incompleteRecords.length} →{' '}
+                    {inspectingSubject.missingStudents.length})
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setModalDetailTab('missing_students')}
+                    className={`px-3 py-1.5 rounded-md text-xs font-semibold cursor-pointer tabular-nums ${
+                      modalDetailTab === 'missing_students'
+                        ? 'bg-white text-slate-900 shadow-xs'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    Siswa Belum Ada Nilai ({inspectingSubject.missingStudents.length})
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setModalDetailTab('incomplete_rows')}
+                    className={`px-3 py-1.5 rounded-md text-xs font-semibold cursor-pointer tabular-nums ${
+                      modalDetailTab === 'incomplete_rows'
+                        ? 'bg-white text-slate-900 shadow-xs'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    Inputan Belum Cocok ({inspectingSubject.incompleteRecords.length})
+                  </button>
+                </div>
+
+                {(modalDetailTab === 'missing_students' || modalDetailTab === 'pair_match') && (
+                  <div className="relative">
+                    <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                    <input
+                      type="text"
+                      placeholder="Cari nama atau NIS siswa..."
+                      value={modalStudentSearch}
+                      onChange={(e) => setModalStudentSearch(e.target.value)}
+                      className="pl-8 pr-3 py-1.5 text-xs bg-slate-50 border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-emerald-500 w-full sm:w-56"
+                    />
+                  </div>
+                )}
+              </div>
+
+              {/* Tab Content: Side-by-Side Drag & Drop Pairing */}
+              {modalDetailTab === 'pair_match' && (() => {
+                const activeSourceRecord =
+                  inspectingSubject.incompleteRecords.find(
+                    (r) => r.record.id === (draggedRecordId || selectedPairRecordId)
+                  )?.record || null;
+
+                const kw = modalStudentSearch.trim().toLowerCase();
+                const visibleMissing = inspectingSubject.missingStudents
+                  .filter((s) => {
+                    if (modalClassFilter !== 'all' && s.classId.trim() !== modalClassFilter) {
+                      return false;
+                    }
+                    if (!kw) return true;
+                    return (
+                      s.name.toLowerCase().includes(kw) ||
+                      s.nis.toLowerCase().includes(kw) ||
+                      s.classId.toLowerCase().includes(kw)
+                    );
+                  })
+                  .slice()
+                  .sort((a, b) => {
+                    if (!activeSourceRecord) return 0;
+                    const sa = scoreNameSimilarity(activeSourceRecord.studentName, a.name);
+                    const sb = scoreNameSimilarity(activeSourceRecord.studentName, b.name);
+                    if (sa !== sb) return sb - sa;
+                    return a.classId.localeCompare(b.classId) || a.name.localeCompare(b.name);
+                  });
+
+                return (
+                  <div className="space-y-3">
+                    <div className="px-3.5 py-2.5 rounded-xl bg-emerald-50/70 border border-emerald-200 text-xs text-emerald-900 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
+                      <span>
+                        <span className="font-bold">Cara cepat:</span> Seret (drag) kartu di sebelah kiri (<span className="font-semibold">Inputan Belum Cocok</span>) lalu lepaskan (drop) ke kartu siswa di sebelah kanan (<span className="font-semibold">Siswa Belum Ada Nilai</span>), atau klik kartu kiri lalu klik tombol <span className="font-semibold">Pasangkan</span>.
+                      </span>
+                      {selectedPairRecordId && activeSourceRecord && (
+                        <button
+                          type="button"
+                          onClick={() => setSelectedPairRecordId(null)}
+                          className="text-[11px] font-bold text-emerald-800 underline shrink-0 cursor-pointer"
+                        >
+                          Batal Pilih ({activeSourceRecord.studentName})
+                        </button>
+                      )}
+                    </div>
+
+                    <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+                      {/* Left Column: Draggable Unmatched Inputs */}
+                      <div className="border border-slate-200 rounded-xl overflow-hidden flex flex-col bg-slate-50/50">
+                        <div className="px-3.5 py-2.5 bg-slate-100 border-b border-slate-200 flex items-center justify-between">
+                          <span className="text-xs font-bold text-slate-800">
+                            1. Inputan Belum Cocok ({inspectingSubject.incompleteRecords.length})
+                          </span>
+                          <span className="text-[11px] text-slate-500">Seret ke kanan</span>
+                        </div>
+
+                        {inspectingSubject.incompleteRecords.length === 0 ? (
+                          <div className="p-6 text-center text-xs text-slate-500">
+                            <CheckCircle2 className="w-6 h-6 text-emerald-600 mx-auto mb-1.5" />
+                            <p className="font-semibold text-slate-700">
+                              Tidak ada inputan yang belum cocok.
+                            </p>
+                            <p className="mt-0.5 text-[11px]">
+                              Semua baris nilai sudah terhubung dengan data siswa.
+                            </p>
+                          </div>
+                        ) : (
+                          <div className="p-2.5 space-y-2 max-h-[380px] overflow-y-auto">
+                            {inspectingSubject.incompleteRecords.map(({ record, reasons }) => {
+                              const isDragging = draggedRecordId === record.id;
+                              const isSelected = selectedPairRecordId === record.id;
+                              const isLulus = record.score >= inspectingSubject.passingGrade;
+                              return (
+                                <div
+                                  key={record.id}
+                                  draggable={!isPairingRecord}
+                                  onDragStart={(e) => {
+                                    e.dataTransfer.effectAllowed = 'move';
+                                    e.dataTransfer.setData('text/plain', record.id);
+                                    setDraggedRecordId(record.id);
+                                  }}
+                                  onDragEnd={() => {
+                                    setDraggedRecordId(null);
+                                    setDropTargetStudentId(null);
+                                  }}
+                                  onClick={() =>
+                                    setSelectedPairRecordId((prev) =>
+                                      prev === record.id ? null : record.id
+                                    )
+                                  }
+                                  className={`p-3 rounded-xl border bg-white transition select-none cursor-grab active:cursor-grabbing ${
+                                    isDragging
+                                      ? 'opacity-60 border-emerald-500 ring-2 ring-emerald-300'
+                                      : isSelected
+                                      ? 'border-emerald-600 ring-2 ring-emerald-400 bg-emerald-50/40'
+                                      : 'border-slate-200 hover:border-slate-300 hover:shadow-xs'
+                                  }`}
+                                >
+                                  <div className="flex items-start justify-between gap-2">
+                                    <div className="flex items-start gap-2 min-w-0">
+                                      <GripVertical className="w-4 h-4 text-slate-400 shrink-0 mt-0.5" />
+                                      <div className="min-w-0">
+                                        <p className="text-xs font-bold text-slate-900 truncate">
+                                          {record.studentName}
+                                        </p>
+                                        <p className="text-[11px] text-slate-500">
+                                          Kelas input:{' '}
+                                          <span className="font-semibold text-slate-700">
+                                            {record.classId || 'Kosong'}
+                                          </span>
+                                          {record.studentNis ? ` · NIS ${record.studentNis}` : ''}
+                                        </p>
+                                      </div>
+                                    </div>
+
+                                    <span
+                                      className={`px-2 py-0.5 rounded font-mono text-xs font-bold tabular-nums shrink-0 border ${
+                                        isLulus
+                                          ? 'bg-emerald-50 border-emerald-200 text-emerald-700'
+                                          : 'bg-rose-50 border-rose-200 text-rose-700'
+                                      }`}
+                                    >
+                                      Nilai: {record.score}
+                                    </span>
+                                  </div>
+
+                                  <div className="mt-2 flex flex-wrap items-center justify-between gap-2 pl-6">
+                                    <span className="text-[11px] text-rose-700">
+                                      {reasons.join(' · ')}
+                                    </span>
+                                    <div
+                                      className="flex items-center gap-1"
+                                      onClick={(e) => e.stopPropagation()}
+                                    >
+                                      <button
+                                        type="button"
+                                        onClick={() => {
+                                          setInspectingSubjectKey(null);
+                                          handleStartEdit(record);
+                                        }}
+                                        className="px-2 py-0.5 rounded border border-slate-200 bg-slate-50 hover:bg-slate-100 text-[11px] font-semibold text-slate-700 cursor-pointer"
+                                      >
+                                        Edit
+                                      </button>
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          setDeleteTarget({
+                                            mode: 'single',
+                                            id: record.id,
+                                            label: `${record.studentName} (${record.subject})`,
+                                          })
+                                        }
+                                        className="px-2 py-0.5 rounded border border-rose-200 bg-rose-50 hover:bg-rose-100 text-[11px] font-semibold text-rose-700 cursor-pointer"
+                                      >
+                                        Hapus
+                                      </button>
+                                    </div>
+                                  </div>
+                                </div>
+                              );
+                            })}
+                          </div>
+                        )}
+                      </div>
+
+                      {/* Right Column: Drop Targets (Students Without Grade) */}
+                      <div className="border border-slate-200 rounded-xl overflow-hidden flex flex-col bg-slate-50/50">
+                        <div className="px-3.5 py-2.5 bg-slate-100 border-b border-slate-200 flex items-center justify-between">
+                          <span className="text-xs font-bold text-slate-800">
+                            2. Siswa Belum Ada Nilai ({visibleMissing.length})
+                          </span>
+                          <span className="text-[11px] text-slate-500">
+                            {draggedRecordId || selectedPairRecordId
+                              ? 'Lepaskan / Pasangkan ke sini'
+                              : 'Area Drop Target'}
+                          </span>
+                        </div>
+
+                        {visibleMissing.length === 0 ? (
+                          <div className="p-6 text-center text-xs text-slate-500">
+                            <CheckCircle2 className="w-6 h-6 text-emerald-600 mx-auto mb-1.5" />
+                            <p className="font-semibold text-slate-700">
+                              {inspectingSubject.missingStudents.length === 0
+                                ? 'Semua siswa target sudah memiliki nilai.'
+                                : 'Tidak ada siswa yang cocok dengan filter.'}
+                            </p>
+                          </div>
+                        ) : (
+                          <div className="p-2.5 space-y-2 max-h-[380px] overflow-y-auto">
+                            {visibleMissing.map((stu) => {
+                              const isDropHover = dropTargetStudentId === stu.id;
+                              const similarity = activeSourceRecord
+                                ? scoreNameSimilarity(activeSourceRecord.studentName, stu.name)
+                                : 0;
+                              const isSuggestedMatch = similarity >= 45;
+
+                              return (
+                                <div
+                                  key={stu.id}
+                                  onDragOver={(e) => {
+                                    e.preventDefault();
+                                    e.dataTransfer.dropEffect = 'move';
+                                    if (dropTargetStudentId !== stu.id) {
+                                      setDropTargetStudentId(stu.id);
+                                    }
+                                  }}
+                                  onDragLeave={() => {
+                                    if (dropTargetStudentId === stu.id) {
+                                      setDropTargetStudentId(null);
+                                    }
+                                  }}
+                                  onDrop={(e) => {
+                                    e.preventDefault();
+                                    const droppedId =
+                                      e.dataTransfer.getData('text/plain') || draggedRecordId;
+                                    const sourceItem = inspectingSubject.incompleteRecords.find(
+                                      (r) => r.record.id === droppedId
+                                    )?.record;
+                                    setDropTargetStudentId(null);
+                                    setDraggedRecordId(null);
+                                    if (sourceItem) {
+                                      handlePairRecordToStudent(sourceItem, stu);
+                                    }
+                                  }}
+                                  className={`p-3 rounded-xl border transition ${
+                                    isDropHover
+                                      ? 'bg-emerald-50 border-emerald-500 ring-2 ring-emerald-400'
+                                      : isSuggestedMatch
+                                      ? 'bg-amber-50/70 border-amber-300'
+                                      : 'bg-white border-slate-200 hover:border-slate-300'
+                                  }`}
+                                >
+                                  <div className="flex items-center justify-between gap-2">
+                                    <div className="min-w-0">
+                                      <div className="flex flex-wrap items-center gap-1.5">
+                                        <p className="text-xs font-bold text-slate-900 truncate">
+                                          {stu.name}
+                                        </p>
+                                        {isSuggestedMatch && (
+                                          <span className="px-1.5 py-0.5 rounded bg-amber-100 border border-amber-300 text-amber-800 text-[10px] font-bold">
+                                            Mirip Nama
+                                          </span>
+                                        )}
+                                      </div>
+                                      <p className="text-[11px] text-slate-500 font-mono">
+                                        {stu.classId} · NIS {stu.nis}
+                                      </p>
+                                    </div>
+
+                                    {isDropHover && activeSourceRecord ? (
+                                      <span className="px-2.5 py-1 rounded-lg bg-emerald-600 text-white text-[11px] font-bold shrink-0">
+                                        Lepaskan: Nilai {activeSourceRecord.score}
+                                      </span>
+                                    ) : activeSourceRecord ? (
+                                      <button
+                                        type="button"
+                                        disabled={isPairingRecord}
+                                        onClick={() =>
+                                          handlePairRecordToStudent(activeSourceRecord, stu)
+                                        }
+                                        className="px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-[11px] font-semibold shrink-0 cursor-pointer"
+                                      >
+                                        {isPairingRecord
+                                          ? 'Menyimpan...'
+                                          : `Pasangkan (${activeSourceRecord.score})`}
+                                      </button>
+                                    ) : (
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          handleQuickInputMissingStudent(
+                                            inspectingSubject.subjectName,
+                                            stu
+                                          )
+                                        }
+                                        className="px-2.5 py-1 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-700 text-[11px] font-semibold inline-flex items-center gap-1 shrink-0 cursor-pointer"
+                                      >
+                                        <PenLine className="w-3 h-3" />
+                                        Input Nilai
+                                      </button>
+                                    )}
+                                  </div>
+                                </div>
+                              );
+                            })}
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+                );
+              })()}
+
+              {/* Tab Content: Missing Students */}
+              {modalDetailTab === 'missing_students' && (() => {
+                const kw = modalStudentSearch.trim().toLowerCase();
+                const visibleMissing = inspectingSubject.missingStudents.filter((s) => {
+                  if (modalClassFilter !== 'all' && s.classId.trim() !== modalClassFilter) {
+                    return false;
+                  }
+                  if (!kw) return true;
+                  return (
+                    s.name.toLowerCase().includes(kw) ||
+                    s.nis.toLowerCase().includes(kw) ||
+                    s.classId.toLowerCase().includes(kw)
+                  );
+                });
+
+                if (visibleMissing.length === 0) {
+                  return (
+                    <div className="p-8 text-center border border-slate-200 rounded-xl bg-emerald-50/50">
+                      <CheckCircle2 className="w-7 h-7 text-emerald-600 mx-auto mb-2" />
+                      <p className="text-xs font-bold text-emerald-900">
+                        {inspectingSubject.missingStudents.length === 0
+                          ? 'Semua siswa target pada mata pelajaran ini sudah memiliki catatan nilai remedial.'
+                          : 'Tidak ada siswa belum lengkap yang cocok dengan pencarian / filter kelas ini.'}
+                      </p>
+                    </div>
+                  );
+                }
+
+                return (
+                  <div className="overflow-x-auto border border-slate-200 rounded-xl">
+                    <table className="w-full text-left border-collapse text-xs">
+                      <thead>
+                        <tr className="bg-slate-50 border-b border-slate-200 text-[11px] font-bold uppercase tracking-wider text-slate-500">
+                          <th className="px-3.5 py-2.5 w-12">No</th>
+                          <th className="px-3.5 py-2.5">NIS</th>
+                          <th className="px-3.5 py-2.5">Nama Siswa</th>
+                          <th className="px-3.5 py-2.5">Kelas</th>
+                          <th className="px-3.5 py-2.5">Keterangan</th>
+                          <th className="px-3.5 py-2.5 text-right">Aksi</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100">
+                        {visibleMissing.map((stu, idx) => (
+                          <tr key={stu.id} className="hover:bg-slate-50/80">
+                            <td className="px-3.5 py-2 font-mono tabular-nums text-slate-500">
+                              {idx + 1}
+                            </td>
+                            <td className="px-3.5 py-2 font-mono text-slate-600">
+                              {stu.nis}
+                            </td>
+                            <td className="px-3.5 py-2 font-semibold text-slate-900">
+                              {stu.name}
+                            </td>
+                            <td className="px-3.5 py-2 font-medium text-slate-700">
+                              {stu.classId}
+                            </td>
+                            <td className="px-3.5 py-2">
+                              <span className="inline-flex px-2 py-0.5 rounded bg-rose-50 border border-rose-200 text-rose-700 text-[11px] font-semibold">
+                                {inspectingSubject.status === 'belum_input'
+                                  ? 'Mapel belum input nilai'
+                                  : 'Belum ada nilai remedial'}
+                              </span>
+                            </td>
+                            <td className="px-3.5 py-2 text-right">
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  handleQuickInputMissingStudent(
+                                    inspectingSubject.subjectName,
+                                    stu
+                                  )
+                                }
+                                className="px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer"
+                              >
+                                <PenLine className="w-3 h-3" />
+                                Input Nilai
+                              </button>
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                );
+              })()}
+
+              {/* Tab Content: Incomplete Existing Records */}
+              {modalDetailTab === 'incomplete_rows' && (
+                inspectingSubject.incompleteRecords.length === 0 ? (
+                  <div className="p-8 text-center border border-slate-200 rounded-xl bg-slate-50">
+                    <p className="text-xs font-semibold text-slate-700">
+                      Seluruh baris nilai yang sudah masuk telah terhubung rapi dengan data siswa aktif dan kelas.
+                    </p>
+                  </div>
+                ) : (
+                  <div className="overflow-x-auto border border-slate-200 rounded-xl">
+                    <table className="w-full text-left border-collapse text-xs">
+                      <thead>
+                        <tr className="bg-slate-50 border-b border-slate-200 text-[11px] font-bold uppercase tracking-wider text-slate-500">
+                          <th className="px-3.5 py-2.5">Nama di Input</th>
+                          <th className="px-3.5 py-2.5">Kelas</th>
+                          <th className="px-3.5 py-2.5 text-right">Nilai</th>
+                          <th className="px-3.5 py-2.5">Kekurangan Data</th>
+                          <th className="px-3.5 py-2.5 text-right">Aksi</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100">
+                        {inspectingSubject.incompleteRecords.map(({ record, reasons }) => (
+                          <tr key={record.id} className="hover:bg-slate-50/80">
+                            <td className="px-3.5 py-2 font-semibold text-slate-900">
+                              {record.studentName}
+                            </td>
+                            <td className="px-3.5 py-2 text-slate-600">
+                              {record.classId || (
+                                <span className="text-rose-600 font-semibold">Kosong</span>
+                              )}
+                            </td>
+                            <td className="px-3.5 py-2 text-right font-mono font-bold tabular-nums">
+                              {record.score}
+                            </td>
+                            <td className="px-3.5 py-2 text-rose-700">
+                              {reasons.join(' · ')}
+                            </td>
+                            <td className="px-3.5 py-2 text-right">
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setInspectingSubjectKey(null);
+                                  handleStartEdit(record);
+                                }}
+                                className="px-2.5 py-1 rounded-lg border border-slate-300 bg-white hover:bg-slate-100 text-slate-800 text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer"
+                              >
+                                <Edit3 className="w-3 h-3" />
+                                Edit Baris
+                              </button>
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )
+              )}
+            </div>
+
+            {/* Modal Footer */}
+            <div className="px-5 py-3.5 bg-slate-50 border-t border-slate-200 flex flex-wrap items-center justify-between gap-2">
+              <button
+                type="button"
+                onClick={() => handleExportCompletenessExcel([inspectingSubject])}
+                className="px-3.5 py-1.5 rounded-lg border border-emerald-200 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+              >
+                <FileSpreadsheet className="w-3.5 h-3.5" />
+                Export Excel Mapel Ini
+              </button>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    const name = inspectingSubject.subjectName;
+                    setInspectingSubjectKey(null);
+                    handleSelectSubjectQuick(name);
+                  }}
+                  className="px-3.5 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold cursor-pointer"
+                >
+                  Pilih Mapel Ini
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setInspectingSubjectKey(null)}
+                  className="px-3.5 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-100 text-slate-700 text-xs font-semibold cursor-pointer"
+                >
+                  Tutup
+                </button>
+              </div>
             </div>
           </div>
         </div>
